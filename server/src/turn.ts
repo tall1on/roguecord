@@ -79,11 +79,17 @@ export function parseUdpTurnUrls(rawUrls: string | undefined): string[] {
 export function getClientIceConfig(env: NodeJS.ProcessEnv = process.env): ClientIceConfig {
   const rawUrlsSetting = env.TURN_URLS?.trim();
   if (rawUrlsSetting && TURN_DISABLED_VALUES.has(rawUrlsSetting.toLowerCase())) {
+    console.info('[TURN][server] TURN disabled by TURN_URLS', { value: rawUrlsSetting });
     return {};
   }
 
-  const rawUrls = rawUrlsSetting || buildDefaultTurnUrl(env);
+  const defaultUrl = rawUrlsSetting ? '' : buildDefaultTurnUrl(env);
+  const rawUrls = rawUrlsSetting || defaultUrl;
   if (!rawUrls) {
+    console.info('[TURN][server] TURN disabled (no TURN_URLS and no public MEDIASOUP_ANNOUNCED_IP)', {
+      TURN_URLS: rawUrlsSetting || null,
+      MEDIASOUP_ANNOUNCED_IP: env.MEDIASOUP_ANNOUNCED_IP?.trim() || null
+    });
     return {};
   }
 
@@ -112,6 +118,15 @@ export function getClientIceConfig(env: NodeJS.ProcessEnv = process.env): Client
   } else {
     console.warn(`[TURN] Invalid TURN_ICE_TRANSPORT_POLICY "${env.TURN_ICE_TRANSPORT_POLICY}"; using "relay".`);
   }
+
+  console.info('[TURN][server] Resolved ICE config', {
+    source: rawUrlsSetting ? 'TURN_URLS' : 'default-from-MEDIASOUP_ANNOUNCED_IP',
+    urls,
+    username,
+    credentialPresent: Boolean(credential),
+    credentialLength: credential.length,
+    iceTransportPolicy
+  });
 
   return {
     iceServers: [{ urls, username, credential }],

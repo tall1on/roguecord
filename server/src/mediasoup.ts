@@ -1,6 +1,8 @@
 import * as mediasoup from 'mediasoup';
 import type {
   Worker,
+  WorkerLogLevel,
+  WorkerLogTag,
   Router,
   Transport,
   WebRtcTransport,
@@ -33,17 +35,35 @@ const VIDEO_MAX_BITRATE_AV1_KBPS = parsePositiveIntEnv('MEDIA_VIDEO_MAX_BITRATE_
 const TRANSPORT_MAX_INCOMING_BITRATE_BPS = parsePositiveIntEnv('MEDIA_WEBRTC_MAX_INCOMING_BITRATE_BPS', 50000000);
 const TRANSPORT_INITIAL_OUTGOING_BITRATE_BPS = parsePositiveIntEnv('MEDIA_WEBRTC_INITIAL_OUTGOING_BITRATE_BPS', 100000000);
 
+const MEDIASOUP_LOG_LEVELS: WorkerLogLevel[] = ['debug', 'warn', 'error', 'none'];
+
 export async function createWorker(): Promise<Worker> {
+  const requestedLogLevel = (process.env.MEDIASOUP_LOG_LEVEL || 'debug').trim().toLowerCase() as WorkerLogLevel;
+  const logLevel: WorkerLogLevel = MEDIASOUP_LOG_LEVELS.includes(requestedLogLevel) ? requestedLogLevel : 'debug';
+  const logTags: WorkerLogTag[] = [
+    'info',
+    'ice',
+    'dtls',
+    'rtp',
+    'srtp',
+    'rtcp',
+    'rtx',
+    'bwe',
+    'score',
+    'simulcast',
+    'svc',
+    'codec',
+  ];
+
   worker = await mediasoup.createWorker({
-    logLevel: 'warn',
-    logTags: [
-      'info',
-      'ice',
-      'dtls',
-      'rtp',
-      'srtp',
-      'rtcp',
-    ],
+    logLevel,
+    logTags,
+  });
+
+  console.log('[WebRTC][server][mediasoup] worker created', {
+    pid: worker.pid,
+    logLevel,
+    logTags,
   });
 
   worker.on('died', () => {
@@ -124,6 +144,7 @@ export async function createRouter(): Promise<Router> {
 export interface Peer {
   id: string;
   transports: Map<string, WebRtcTransport>;
+  transportDirections: Map<string, 'send' | 'recv'>;
   producers: Map<string, Producer>;
   consumers: Map<string, Consumer>;
   isMuted?: boolean;
@@ -170,6 +191,7 @@ export function getPeer(room: Room, peerId: string): Peer {
     peer = {
       id: peerId,
       transports: new Map(),
+      transportDirections: new Map(),
       producers: new Map(),
       consumers: new Map(),
       isMuted: false,
@@ -180,11 +202,27 @@ export function getPeer(room: Room, peerId: string): Peer {
   return peer;
 }
 
-export async function createWebRtcTransport(router: Router): Promise<WebRtcTransport> {
+export async function createWebRtcTransport(
+  router: Router,
+  context: Record<string, unknown> = {}
+): Promise<WebRtcTransport> {
   // For remote servers, you MUST set MEDIASOUP_ANNOUNCED_IP to your public IP or domain name.
   // MEDIASOUP_LISTEN_IP defaults to 0.0.0.0 to listen on all interfaces.
   const listenIp = process.env.MEDIASOUP_LISTEN_IP || '0.0.0.0';
   const announcedAddress = process.env.MEDIASOUP_ANNOUNCED_IP || '127.0.0.1';
+  const portRange = { min: 10000, max: 10100 };
+
+  console.log('[WebRTC][server][mediasoup] Creating WebRtcTransport', {
+    ...context,
+    listenIp,
+    announcedAddress,
+    listenInfos: [{ protocol: 'udp', ip: listenIp, announcedAddress, portRange }],
+    enableUdp: true,
+    enableTcp: false,
+    preferUdp: true,
+    initialAvailableOutgoingBitrate: TRANSPORT_INITIAL_OUTGOING_BITRATE_BPS,
+    maxIncomingBitrate: TRANSPORT_MAX_INCOMING_BITRATE_BPS,
+  });
 
   const transport = await router.createWebRtcTransport({
     listenInfos: [
@@ -192,7 +230,7 @@ export async function createWebRtcTransport(router: Router): Promise<WebRtcTrans
         protocol: 'udp',
         ip: listenIp,
         announcedAddress: announcedAddress,
-        portRange: { min: 10000, max: 10100 }
+        portRange
       }
     ],
     enableUdp: true,
@@ -201,10 +239,67 @@ export async function createWebRtcTransport(router: Router): Promise<WebRtcTrans
     initialAvailableOutgoingBitrate: TRANSPORT_INITIAL_OUTGOING_BITRATE_BPS,
   });
 
+  const logContext = { ...context, transportId: transport.id };
+  console.log('[WebRTC][server][mediasoup] WebRtcTransport created', {
+    ...logContext,
+    iceRole: transport.iceRole,
+    iceParameters: {
+      usernameFragment: transport.iceParameters.usernameFragment,
+      iceLite: transport.iceParameters.iceLite,
+      passwordLength: transport.iceParameters.password?.length ?? 0,
+    },
+    iceCandidates: transport.iceCandidates,
+    dtlsParameters: {
+      role: transport.dtlsParameters.role,
+      fingerprints: transport.dtlsParameters.fingerprints.map((fingerprint) => ({
+        algorithm: fingerprint.algorithm,
+        valuePrefix: fingerprint.value.slice(0, 16),
+      })),
+    },
+  });
+
+  transport.on('icestatechange', (iceState) => {
+    console.log('[WebRTC][server][mediasoup] transport icestatechange', {
+      ...logContext,
+      iceState,
+      selectedTuple: transport.iceSelectedTuple ?? null,
+    });
+  });
+  transport.on('iceselectedtuplechange', (tuple) => {
+    console.log('[WebRTC][server][mediasoup] transport iceselectedtuplechange', {
+      ...logContext,
+      tuple,
+    });
+  });
+  transport.on('dtlsstatechange', (dtlsState) => {
+    console.log('[WebRTC][server][mediasoup] transport dtlsstatechange', {
+      ...logContext,
+      dtlsState,
+    });
+  });
+  transport.on('sctpstatechange', (sctpState) => {
+    console.log('[WebRTC][server][mediasoup] transport sctpstatechange', {
+      ...logContext,
+      sctpState,
+    });
+  });
+  transport.observer.on('close', () => {
+    console.log('[WebRTC][server][mediasoup] transport observer close', {
+      ...logContext,
+      iceState: transport.iceState,
+      dtlsState: transport.dtlsState,
+    });
+  });
+
   try {
     await transport.setMaxIncomingBitrate(TRANSPORT_MAX_INCOMING_BITRATE_BPS);
+    console.log('[WebRTC][server][mediasoup] transport max incoming bitrate set', {
+      ...logContext,
+      maxIncomingBitrate: TRANSPORT_MAX_INCOMING_BITRATE_BPS,
+    });
   } catch (error) {
     console.warn('[Mediasoup] Failed to set max incoming bitrate for WebRTC transport', {
+      ...logContext,
       maxIncomingBitrate: TRANSPORT_MAX_INCOMING_BITRATE_BPS,
       error,
     });

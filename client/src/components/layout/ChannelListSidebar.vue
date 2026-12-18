@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Car, LocateFixed, Hash, Volume2, Settings, Link, Trash2, Plus, MicOff, Headphones, PhoneOff, Mic, Rss, MonitorUp, Folder, ChevronDown, ChevronRight, Moon, MinusCircle, Circle, EyeOff } from 'lucide-vue-next'
+import { Car, LocateFixed, Hash, Volume2, Settings, Link, Trash2, Plus, MicOff, Headphones, PhoneOff, Mic, Rss, MonitorUp, Folder, ChevronDown, ChevronRight, Moon, MinusCircle, Circle, EyeOff, Activity } from 'lucide-vue-next'
 import AppAvatar from '../common/AppAvatar.vue'
 import { useChatStore, type Channel, type PresenceStatus, type User } from '../../stores/chat'
 import { useWebRtcStore } from '../../stores/webrtc'
@@ -29,9 +29,17 @@ const webrtcStore = useWebRtcStore()
 const driveStore = useDriveStore()
 
 const CallDurationLabel = defineAsyncComponent(() => import('../voice/CallDurationLabel.vue'))
+const VoiceRoomAnalyticsModal = defineAsyncComponent(() => import('../voice/VoiceRoomAnalyticsModal.vue'))
 
 const showVoiceStats = ref(false)
+const showRoomAnalytics = ref(false)
 const voiceStatsContainerRef = ref<HTMLElement | null>(null)
+
+const openRoomAnalytics = () => {
+  showVoiceStats.value = false
+  showRoomAnalytics.value = true
+  webrtcStore.requestRoomAnalytics()
+}
 
 const contextMenuVisible = ref(false)
 const contextMenuX = ref(0)
@@ -643,6 +651,7 @@ const handleClickOutside = (event: MouseEvent) => {
 watch(() => webrtcStore.activeVoiceChannelId, (newVal) => {
   if (!newVal) {
     showVoiceStats.value = false
+    showRoomAnalytics.value = false
   }
   closeVoiceMemberMenu()
 })
@@ -1155,6 +1164,15 @@ const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.ha
               <span class="text-zinc-300">{{ formattedBandwidth }}</span>
             </div>
           </div>
+
+          <button
+            type="button"
+            class="flex w-full items-center justify-center gap-2 rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-white"
+            @click.stop="openRoomAnalytics"
+          >
+            <Activity class="w-3.5 h-3.5" />
+            Full Room Analytics
+          </button>
         </div>
       </div>
     </div>
@@ -1206,6 +1224,12 @@ const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.ha
         <span class="w-2.5 h-2.5 rounded-full" :class="getPresenceStatusColorClass(option.value)"></span>
       </button>
     </div>
+    <VoiceRoomAnalyticsModal
+      v-if="showRoomAnalytics"
+      v-model:visible="showRoomAnalytics"
+      :channel-id="webrtcStore.activeVoiceChannelId"
+      :channel-name="chatStore.activeServerChannels.find(c => c.id === webrtcStore.activeVoiceChannelId)?.name || 'Voice Channel'"
+    />
   </aside>
 </template>
 

@@ -233,6 +233,7 @@ All variables are optional and have safe code defaults. The defaults below are t
 | `PORT` | HTTP/WebSocket port. | `1337` |
 | `MEDIASOUP_LISTEN_IP` | Mediasoup bind IP for WebRTC traffic (`0.0.0.0` for external access). | `0.0.0.0` |
 | `MEDIASOUP_ANNOUNCED_IP` | Public IP/host that clients use to reach Mediasoup. | `127.0.0.1` |
+| `MEDIASOUP_LOG_LEVEL` | Mediasoup worker log level: `debug`, `warn`, `error`, or `none`. `debug` prints detailed ICE/DTLS/RTP logs. | `debug` |
 
 **Media / WebRTC bitrate** (all parsed as positive integers; invalid values log a warning and fall back to the default)
 
@@ -361,6 +362,18 @@ TURN_ICE_TRANSPORT_POLICY=relay
 
 Media path with relay policy: client → `YOUR_TURN_HOST:3478/udp` → Coturn relay port (`49152–65535/udp`) → mediasoup (`MEDIASOUP_ANNOUNCED_IP:10000–10100/udp`).
 
+### 3. Debug logs and room analytics
+
+Detailed WebRTC logging is enabled by default:
+
+- **Server console** (`npm run dev` / Docker logs): every line is prefixed with `[WebRTC][server][...]` or `[TURN][server]`. It logs the resolved TURN config (without credentials), mediasoup transport creation and candidates, ICE/DTLS state changes, selected ICE tuples, `transport.connect()` results/errors, producer/consumer creation, score/layer changes and client stats reports. Mediasoup worker logs are also at `debug` level (`MEDIASOUP_LOG_LEVEL=debug`).
+- **Client browser console**: every line is prefixed with `[WebRTC][client][...]`. Look for `building mediasoup-client transport options` (ICE servers, policy and candidates), `icecandidateerror` (TURN auth/reachability failures), `connectionstatechange`, `selected pair`, `produce`/`consume` events, remote track mute/unmute and speaking detector changes. Credentials are never logged.
+- **Coturn**: `sudo journalctl -u coturn -f` (uncomment `verbose` in `turnserver.conf` for more detail). Check for TURN Allocate requests and 401/403 auth failures.
+
+If clients cannot connect through TURN, the usual causes are: `MEDIASOUP_ANNOUNCED_IP` is not reachable from the Coturn host, Coturn is behind NAT without `external-ip`, UDP `3478` or `49152–65535` is blocked, the TURN hostname resolves to a proxy instead of the server, or `TURN_USERNAME`/`TURN_PASSWORD` do not match `user=` in `turnserver.conf`.
+
+**Room analytics:** while connected to voice, open the Voice Connection popover (click the voice panel in the channel sidebar) and press **Full Room Analytics**. The popup polls all connected participants and shows pseudonymous participant IDs with anonymized IP addresses, relay/direct status, server ICE/DTLS states and selected tuples, mediasoup producer/consumer stats, client-reported ICE candidate pairs, RTT, bitrates, packet loss, jitter, codecs, and audio/video stream details. IP addresses are masked server-side (`203.0.x.x`, `2001:db8:xxxx:xxxx:xxxx:xxxx`) before being sent to clients.
+
 ## Docker (server only)
 
 The repo ships a multi-stage [`Dockerfile`](Dockerfile:1) that builds a server-only image (Node.js + the mediasoup native worker + the emoji SVG assets the server serves) and an example [`docker-compose.yml`](docker-compose.yml:1).
@@ -474,6 +487,8 @@ After S3 is activated, RogueCord migrates existing `data_dir` files to S3 in the
 <summary><strong>Voice connects but participants can't hear each other</strong></summary>
 
 Mediasoup media uses UDP-only ports `10000–10100`. Make sure that range is open in your firewall and that `MEDIASOUP_ANNOUNCED_IP` is set to a public IP/hostname clients (and Coturn, if used) can reach. Behind NAT, the announced IP must be your public address — not `127.0.0.1`. TCP media fallback is disabled; configure Coturn as described in [TURN Relay (Coturn, UDP only)](#turn-relay-coturn-udp-only) if clients need relayed UDP media.
+
+For diagnosis, inspect the prefixed logs described in [Debug logs and room analytics](#3-debug-logs-and-room-analytics), open the **Full Room Analytics** popup from the voice bandwidth popover, and check `sudo journalctl -u coturn -f`. If Coturn is behind NAT, make sure `external-ip` is set and UDP `3478` plus the relay range are open.
 </details>
 
 <details>

@@ -85,6 +85,12 @@ import {
 import { getOrCreateRoom, getPeer, createWebRtcTransport, rooms } from '../mediasoup';
 import { getClientIceConfig } from '../turn';
 import { logVoiceCallEnded } from '../voice/callTimer';
+import {
+  buildVoiceRoomAnalytics,
+  clearVoiceChannelStats,
+  removeVoiceClientStats,
+  storeVoiceClientStats
+} from '../voiceAnalytics';
 import crypto from 'node:crypto';
 import { consumeAdminKey, setAdminKeyEnabled } from '../admin';
 import fs from 'node:fs';
@@ -2029,6 +2035,12 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
       case 'get_producers':
         await handleGetProducers(client, payload);
         break;
+      case 'voice_client_stats':
+        handleVoiceClientStats(client, payload);
+        break;
+      case 'get_voice_room_analytics':
+        await handleGetVoiceRoomAnalytics(client, payload);
+        break;
       case 'submit_admin_key':
         await handleSubmitAdminKey(client, payload);
         break;
@@ -2812,6 +2824,7 @@ const handleDeleteChannel = async (client: ClientConnection, payload: { channel_
         if (channel.type === 'drive') room.router.close();
         rooms.delete(channel_id);
       }
+      clearVoiceChannelStats(channel_id);
     }
 
     if (channel.type === 'folder') {
@@ -4006,6 +4019,14 @@ const handleJoinVoiceChannel = async (client: ClientConnection, payload: { chann
   const { channel_id, isMuted = false, isDeafened = false } = payload;
   if (!channel_id) return;
 
+  console.log('[WebRTC][server][voice] join_voice_channel request', {
+    userId,
+    channel_id,
+    isMuted,
+    isDeafened,
+    clientIp: client.ipAddress ?? null,
+  });
+
   const user = await getUserById(userId);
   if (!user || client.ws.readyState !== 1) return;
   const resolvedJoiner = await getResolvedUser(user.id);
@@ -4045,6 +4066,17 @@ const handleJoinVoiceChannel = async (client: ClientConnection, payload: { chann
   
   peer.isMuted = isMuted;
   peer.isDeafened = isDeafened;
+
+  console.log('[WebRTC][server][voice] peer admitted to room', {
+    userId,
+    channel_id,
+    channelType: channel.type,
+    roomPeers: room.peers.size,
+    roomPeerIds: Array.from(room.peers.keys()),
+    callStartedAt: room.callStartedAt,
+    isMuted: peer.isMuted,
+    isDeafened: peer.isDeafened,
+  });
 
   // Call-start detection (idempotent): callStartedAt is null ONLY when this is the first member of an empty channel.
   // Re-joins by an existing member, or additional members joining an active call, leave it untouched (timer persists).
@@ -4087,6 +4119,16 @@ const handleJoinVoiceChannel = async (client: ClientConnection, payload: { chann
   }
 
   if (channel.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) return;
+  console.log('[WebRTC][server][voice] sending voice_channel_joined', {
+    userId,
+    channel_id,
+    usersCount: users.length,
+    started_at: room.callStartedAt,
+    rtpCapabilities: {
+      codecs: (room.router.rtpCapabilities?.codecs || []).map((codec: any) => codec.mimeType),
+      headerExtensionsCount: room.router.rtpCapabilities?.headerExtensions?.length ?? 0,
+    },
+  });
   client.ws.send(JSON.stringify({
     type: 'voice_channel_joined',
     payload: {
@@ -4110,20 +4152,73 @@ const handleJoinVoiceChannel = async (client: ClientConnection, payload: { chann
 const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { channel_id: string, direction: 'send' | 'recv' }) => {
   if (!client.userId) return;
   const { channel_id, direction } = payload;
+  console.log('[WebRTC][server][transport] create_webrtc_transport request', {
+    userId: client.userId,
+    channel_id,
+    direction,
+    clientIp: client.ipAddress ?? null,
+  });
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][transport] create_webrtc_transport ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+      direction,
+    });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
-  const transport = await createWebRtcTransport(room.router);
+  let transport;
+  try {
+    transport = await createWebRtcTransport(room.router, {
+      channel_id,
+      userId: client.userId,
+      direction,
+    });
+  } catch (error) {
+    console.error('[WebRTC][server][transport] createWebRtcTransport failed', {
+      userId: client.userId,
+      channel_id,
+      direction,
+      error,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'webrtc_error',
+      payload: { channel_id, stage: 'create_transport', message: (error as Error).message }
+    }));
+    return;
+  }
   if (room.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) {
+    console.warn('[WebRTC][server][transport] closing transport after drive admission changed', {
+      userId: client.userId,
+      channel_id,
+      direction,
+      transportId: transport.id,
+    });
     transport.close();
     return;
   }
   
   peer.transports.set(transport.id, transport);
+  peer.transportDirections.set(transport.id, direction);
 
   const iceConfig = getClientIceConfig();
+  console.log('[WebRTC][server][transport] sending webrtc_transport_created', {
+    userId: client.userId,
+    channel_id,
+    direction,
+    transportId: transport.id,
+    peerTransportCount: peer.transports.size,
+    iceCandidates: transport.iceCandidates,
+    iceServers: (iceConfig.iceServers || []).map((server) => ({
+      urls: server.urls,
+      username: server.username,
+      credentialPresent: Boolean(server.credential),
+    })),
+    iceTransportPolicy: iceConfig.iceTransportPolicy ?? null,
+  });
   client.ws.send(JSON.stringify({
     type: 'webrtc_transport_created',
     payload: {
@@ -4143,15 +4238,77 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
 const handleConnectWebRtcTransport = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, dtlsParameters: any }) => {
   if (!client.userId) return;
   const { channel_id, transport_id, dtlsParameters } = payload;
+  console.log('[WebRTC][server][transport] connect_webrtc_transport request', {
+    userId: client.userId,
+    channel_id,
+    transport_id,
+    dtlsRole: dtlsParameters?.role ?? null,
+    dtlsFingerprints: Array.isArray(dtlsParameters?.fingerprints)
+      ? dtlsParameters.fingerprints.map((fingerprint: any) => ({
+        algorithm: fingerprint?.algorithm,
+        valuePrefix: typeof fingerprint?.value === 'string' ? fingerprint.value.slice(0, 16) : null,
+      }))
+      : [],
+  });
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][transport] connect ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+    });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
   const transport = peer.transports.get(transport_id);
-  if (!transport) return;
+  if (!transport) {
+    console.warn('[WebRTC][server][transport] connect ignored: transport not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      peerTransports: Array.from(peer.transports.keys()),
+    });
+    return;
+  }
 
-  await transport.connect({ dtlsParameters });
+  console.log('[WebRTC][server][transport] connecting mediasoup transport', {
+    userId: client.userId,
+    channel_id,
+    transport_id,
+    iceStateBefore: transport.iceState,
+    dtlsStateBefore: transport.dtlsState,
+    selectedTupleBefore: transport.iceSelectedTuple ?? null,
+  });
+
+  try {
+    await transport.connect({ dtlsParameters });
+  } catch (error) {
+    console.error('[WebRTC][server][transport] mediasoup transport.connect failed', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      iceState: transport.iceState,
+      dtlsState: transport.dtlsState,
+      selectedTuple: transport.iceSelectedTuple ?? null,
+      error,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'webrtc_error',
+      payload: { channel_id, transport_id, stage: 'connect_transport', message: (error as Error).message }
+    }));
+    return;
+  }
+
+  console.log('[WebRTC][server][transport] mediasoup transport connected', {
+    userId: client.userId,
+    channel_id,
+    transport_id,
+    iceState: transport.iceState,
+    dtlsState: transport.dtlsState,
+    selectedTuple: transport.iceSelectedTuple ?? null,
+  });
   
   client.ws.send(JSON.stringify({
     type: 'webrtc_transport_connected',
@@ -4162,27 +4319,129 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
 const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: 'mic' | 'screen' | 'camera', request_id?: string }) => {
   if (!client.userId) return;
   const { channel_id, transport_id, kind, rtpParameters, source = 'mic', request_id } = payload;
+  console.log('[WebRTC][server][producer] produce request', {
+    userId: client.userId,
+    channel_id,
+    transport_id,
+    kind,
+    source,
+    request_id: request_id ?? null,
+    mid: rtpParameters?.mid ?? null,
+    codecs: (rtpParameters?.codecs || []).map((codec: any) => codec?.mimeType),
+    encodings: (rtpParameters?.encodings || []).map((encoding: any) => ({
+      ssrc: encoding?.ssrc ?? null,
+      rid: encoding?.rid ?? null,
+      scaleResolutionDownBy: encoding?.scaleResolutionDownBy ?? null,
+      maxBitrate: encoding?.maxBitrate ?? null,
+      maxFramerate: encoding?.maxFramerate ?? null,
+    })),
+  });
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][producer] produce ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      kind,
+      source,
+    });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
   const transport = peer.transports.get(transport_id);
-  if (!transport) return;
-
-  const producer = await transport.produce({
-    kind,
-    rtpParameters,
-    appData: {
+  if (!transport) {
+    console.warn('[WebRTC][server][producer] produce ignored: transport not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      kind,
       source,
-      userId: client.userId
-    }
+      peerTransports: Array.from(peer.transports.keys()),
+    });
+    return;
+  }
+
+  console.log('[WebRTC][server][producer] producing on transport', {
+    userId: client.userId,
+    channel_id,
+    transport_id,
+    kind,
+    source,
+    transportIceState: transport.iceState,
+    transportDtlsState: transport.dtlsState,
+    selectedTuple: transport.iceSelectedTuple ?? null,
   });
+
+  let producer;
+  try {
+    producer = await transport.produce({
+      kind,
+      rtpParameters,
+      appData: {
+        source,
+        userId: client.userId
+      }
+    });
+  } catch (error) {
+    console.error('[WebRTC][server][producer] transport.produce failed', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      kind,
+      source,
+      transportIceState: transport.iceState,
+      transportDtlsState: transport.dtlsState,
+      error,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'webrtc_error',
+      payload: { channel_id, transport_id, stage: 'produce', kind, source, message: (error as Error).message }
+    }));
+    return;
+  }
   if (room.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) {
+    console.warn('[WebRTC][server][producer] closing producer after drive admission changed', {
+      userId: client.userId,
+      channel_id,
+      producerId: producer.id,
+    });
     producer.close();
     return;
   }
   peer.producers.set(producer.id, producer);
+
+  const producerContext = {
+    userId: client.userId,
+    channel_id,
+    producerId: producer.id,
+    kind: producer.kind,
+    source,
+    transport_id,
+  };
+  if (typeof producer.on === 'function') {
+    producer.on('score', (scores) => {
+      console.log('[WebRTC][server][producer] score', { ...producerContext, scores });
+    });
+    producer.on('videoorientationchange', (orientation) => {
+      console.log('[WebRTC][server][producer] videoorientationchange', { ...producerContext, orientation });
+    });
+    producer.on('transportclose', () => {
+      console.log('[WebRTC][server][producer] transportclose', producerContext);
+    });
+  }
+  if (typeof producer.observer?.on === 'function') {
+    producer.observer.on('pause', () => {
+      console.log('[WebRTC][server][producer] paused', producerContext);
+    });
+    producer.observer.on('resume', () => {
+      console.log('[WebRTC][server][producer] resumed', producerContext);
+    });
+    producer.observer.on('close', () => {
+      console.log('[WebRTC][server][producer] closed', producerContext);
+    });
+  }
 
   // Voice mute/deafen flags should only gate microphone producers.
   // Screen-share audio must continue to flow so viewers can hear shared system audio,
@@ -4201,6 +4460,13 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     const runs = await driveTracksStore.getActiveRuns(channel_id, client.userId).catch(() => []);
     trackRecordings.sync(channel_id, client.userId, runs);
   }
+
+  console.log('[WebRTC][server][producer] producer created', {
+    ...producerContext,
+    producerType: producer.type,
+    paused: producer.paused,
+    peerProducerCount: peer.producers.size,
+  });
 
   client.ws.send(JSON.stringify({
     type: 'produced',
@@ -4222,6 +4488,10 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
       });
     }
   }
+  console.log('[WebRTC][server][producer] new_producer broadcast sent', {
+    ...producerContext,
+    otherPeers: Array.from(room.peers.keys()).filter((peerId) => peerId !== client.userId),
+  });
 };
 
 const handleCloseProducer = async (client: ClientConnection, payload: { channel_id: string, producer_id: string }) => {
@@ -4274,16 +4544,49 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
 const handleConsume = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, producer_id: string, rtpCapabilities: any }) => {
   if (!client.userId) return;
   const { channel_id, transport_id, producer_id, rtpCapabilities } = payload;
+  console.log('[WebRTC][server][consumer] consume request', {
+    userId: client.userId,
+    channel_id,
+    transport_id,
+    producer_id,
+    clientCodecs: (rtpCapabilities?.codecs || []).map((codec: any) => codec?.mimeType),
+  });
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][consumer] consume ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      producer_id,
+    });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
   const transport = peer.transports.get(transport_id);
-  if (!transport) return;
+  if (!transport) {
+    console.warn('[WebRTC][server][consumer] consume ignored: transport not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      producer_id,
+      peerTransports: Array.from(peer.transports.keys()),
+    });
+    return;
+  }
 
-  if (!room.router.canConsume({ producerId: producer_id, rtpCapabilities })) {
-    console.error('Cannot consume');
+  const canConsume = room.router.canConsume({ producerId: producer_id, rtpCapabilities });
+  if (!canConsume) {
+    console.error('[WebRTC][server][consumer] Cannot consume', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      producer_id,
+      roomPeers: Array.from(room.peers.keys()),
+      transportIceState: transport.iceState,
+      transportDtlsState: transport.dtlsState,
+    });
     return;
   }
 
@@ -4291,12 +4594,47 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     .map((roomPeer) => roomPeer.producers.get(producer_id))
     .find((roomProducer): roomProducer is NonNullable<typeof roomProducer> => roomProducer !== undefined);
 
-  const consumer = await transport.consume({
-    producerId: producer_id,
-    rtpCapabilities,
-    paused: true,
+  console.log('[WebRTC][server][consumer] consuming producer', {
+    userId: client.userId,
+    channel_id,
+    transport_id,
+    producer_id,
+    producerFound: Boolean(producer),
+    producerKind: producer?.kind ?? null,
+    producerPaused: producer?.paused ?? null,
+    producerScore: producer?.score ?? null,
+    transportIceState: transport.iceState,
+    transportDtlsState: transport.dtlsState,
+    selectedTuple: transport.iceSelectedTuple ?? null,
   });
+
+  let consumer;
+  try {
+    consumer = await transport.consume({
+      producerId: producer_id,
+      rtpCapabilities,
+      paused: true,
+    });
+  } catch (error) {
+    console.error('[WebRTC][server][consumer] transport.consume failed', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      producer_id,
+      error,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'webrtc_error',
+      payload: { channel_id, transport_id, stage: 'consume', producer_id, message: (error as Error).message }
+    }));
+    return;
+  }
   if (room.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) {
+    console.warn('[WebRTC][server][consumer] closing consumer after drive admission changed', {
+      userId: client.userId,
+      channel_id,
+      consumerId: consumer.id,
+    });
     consumer.close();
     return;
   }
@@ -4308,6 +4646,55 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
       : (consumer.kind === 'audio' ? 'mic' : 'camera');
 
   peer.consumers.set(consumer.id, consumer);
+
+  const consumerContext = {
+    userId: client.userId,
+    channel_id,
+    consumerId: consumer.id,
+    producerId: producer_id,
+    kind: consumer.kind,
+    source,
+    transport_id,
+  };
+  if (typeof consumer.on === 'function') {
+    consumer.on('score', (score) => {
+      console.log('[WebRTC][server][consumer] score', { ...consumerContext, score });
+    });
+    consumer.on('layerschange', (layers) => {
+      console.log('[WebRTC][server][consumer] layerschange', { ...consumerContext, layers: layers ?? null });
+    });
+    consumer.on('producerpause', () => {
+      console.log('[WebRTC][server][consumer] producerpause', consumerContext);
+    });
+    consumer.on('producerresume', () => {
+      console.log('[WebRTC][server][consumer] producerresume', consumerContext);
+    });
+    consumer.on('producerclose', () => {
+      console.log('[WebRTC][server][consumer] producerclose', consumerContext);
+    });
+    consumer.on('transportclose', () => {
+      console.log('[WebRTC][server][consumer] transportclose', consumerContext);
+    });
+  }
+  if (typeof consumer.observer?.on === 'function') {
+    consumer.observer.on('pause', () => {
+      console.log('[WebRTC][server][consumer] paused', consumerContext);
+    });
+    consumer.observer.on('resume', () => {
+      console.log('[WebRTC][server][consumer] resumed', consumerContext);
+    });
+    consumer.observer.on('close', () => {
+      console.log('[WebRTC][server][consumer] closed', consumerContext);
+    });
+  }
+
+  console.log('[WebRTC][server][consumer] consumer created', {
+    ...consumerContext,
+    consumerType: consumer.type,
+    producerPaused: consumer.producerPaused,
+    peerConsumerCount: peer.consumers.size,
+    rtpCodecs: (consumer.rtpParameters?.codecs || []).map((codec: any) => codec?.mimeType),
+  });
 
   client.ws.send(JSON.stringify({
     type: 'consumed',
@@ -4327,37 +4714,110 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
 const handleResumeConsumer = async (client: ClientConnection, payload: { channel_id: string, consumer_id: string }) => {
   if (!client.userId) return;
   const { channel_id, consumer_id } = payload;
+  console.log('[WebRTC][server][consumer] resume_consumer request', {
+    userId: client.userId,
+    channel_id,
+    consumer_id,
+  });
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][consumer] resume ignored: room not found', { userId: client.userId, channel_id, consumer_id });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
   const consumer = peer.consumers.get(consumer_id);
-  if (!consumer) return;
+  if (!consumer) {
+    console.warn('[WebRTC][server][consumer] resume ignored: consumer not found', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      peerConsumers: Array.from(peer.consumers.keys()),
+    });
+    return;
+  }
 
-  await consumer.resume();
+  try {
+    await consumer.resume();
+    console.log('[WebRTC][server][consumer] consumer resumed', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: consumer.producerId,
+      paused: consumer.paused,
+    });
+  } catch (error) {
+    console.error('[WebRTC][server][consumer] consumer.resume failed', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: consumer.producerId,
+      error,
+    });
+  }
 };
 
 const handlePauseConsumer = async (client: ClientConnection, payload: { channel_id: string, consumer_id: string }) => {
   if (!client.userId) return;
   const { channel_id, consumer_id } = payload;
+  console.log('[WebRTC][server][consumer] pause_consumer request', {
+    userId: client.userId,
+    channel_id,
+    consumer_id,
+  });
 
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][consumer] pause ignored: room not found', { userId: client.userId, channel_id, consumer_id });
+    return;
+  }
 
   const peer = room.peers.get(client.userId);
   const consumer = peer?.consumers.get(consumer_id);
-  if (!consumer) return;
+  if (!consumer) {
+    console.warn('[WebRTC][server][consumer] pause ignored: consumer not found', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      peerConsumers: peer ? Array.from(peer.consumers.keys()) : [],
+    });
+    return;
+  }
 
-  await consumer.pause();
+  try {
+    await consumer.pause();
+    console.log('[WebRTC][server][consumer] consumer paused', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: consumer.producerId,
+      paused: consumer.paused,
+    });
+  } catch (error) {
+    console.error('[WebRTC][server][consumer] consumer.pause failed', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: consumer.producerId,
+      error,
+    });
+  }
 };
 
 const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { channel_id: string }, options: { keepTrackRuns?: boolean } = {}) => {
   if (!client.userId) return;
   const { channel_id } = payload;
+  console.log('[WebRTC][server][voice] leave_voice_channel request', {
+    userId: client.userId,
+    channel_id,
+    keepTrackRuns: Boolean(options.keepTrackRuns),
+  });
   
   const room = rooms.get(channel_id);
   if (!room) {
+    removeVoiceClientStats(channel_id, client.userId);
+    clearVoiceChannelStats(channel_id);
     driveParticipants.leave(channel_id, client);
     // Keep the recording session across a dropped connection; stop it on an explicit leave.
     if (!options.keepTrackRuns) {
@@ -4377,12 +4837,22 @@ const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { chan
   }
   
   const peer = room.peers.get(client.userId);
+  console.log('[WebRTC][server][voice] leaving voice channel', {
+    userId: client.userId,
+    channel_id,
+    peerFound: Boolean(peer),
+    transportIds: peer ? Array.from(peer.transports.keys()) : [],
+    producerIds: peer ? Array.from(peer.producers.keys()) : [],
+    consumerIds: peer ? Array.from(peer.consumers.keys()) : [],
+    remainingPeersBefore: room.peers.size,
+  });
   if (peer) {
     for (const transport of peer.transports.values()) {
       transport.close();
     }
     room.peers.delete(client.userId);
   }
+  removeVoiceClientStats(channel_id, client.userId);
 
   // Notify all authenticated users
   connectionManager.broadcastToAuthenticated({
@@ -4394,23 +4864,42 @@ const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { chan
     logVoiceCallEnded(channel_id, room);
     if (room.type === 'drive') room.router.close();
     rooms.delete(channel_id);
+    clearVoiceChannelStats(channel_id);
     connectionManager.broadcastToAuthenticated({
       type: 'voice_call_ended',
       payload: { channel_id }
     });
   }
+  console.log('[WebRTC][server][voice] leave_voice_channel completed', {
+    userId: client.userId,
+    channel_id,
+    remainingPeers: room.peers.size,
+    roomDeleted: !rooms.has(channel_id),
+  });
 };
 
 const handleGetProducers = async (client: ClientConnection, payload: { channel_id: string }) => {
   if (!client.userId) return;
   const { channel_id } = payload;
+  console.log('[WebRTC][server][voice] get_producers request', {
+    userId: client.userId,
+    channel_id,
+  });
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][voice] get_producers ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+    });
+    return;
+  }
   
+  let sentCount = 0;
   for (const [peerId, peer] of room.peers) {
     if (peerId !== client.userId) {
       for (const [producerId, producer] of peer.producers) {
+        sentCount += 1;
         client.ws.send(JSON.stringify({
           type: 'new_producer',
           payload: {
@@ -4423,6 +4912,145 @@ const handleGetProducers = async (client: ClientConnection, payload: { channel_i
         }));
       }
     }
+  }
+  console.log('[WebRTC][server][voice] get_producers sent existing producers', {
+    userId: client.userId,
+    channel_id,
+    sentCount,
+  });
+};
+
+const handleVoiceClientStats = (client: ClientConnection, payload: any) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  const room = rooms.get(channel_id);
+  if (!channel_id || !room || !room.peers.has(client.userId)) {
+    console.warn('[WebRTC][server][analytics] voice_client_stats ignored', {
+      userId: client.userId,
+      channel_id,
+      hasRoom: Boolean(room),
+      isPeer: room?.peers.has(client.userId) ?? false,
+    });
+    return;
+  }
+
+  const stored = storeVoiceClientStats(channel_id, client.userId, payload);
+  if (!stored) {
+    console.warn('[WebRTC][server][analytics] voice_client_stats invalid payload', {
+      userId: client.userId,
+      channel_id,
+    });
+    return;
+  }
+
+  console.log('[WebRTC][server][analytics] voice_client_stats stored', {
+    userId: client.userId,
+    channel_id,
+    receivedAt: stored.receivedAt,
+    clientTimestamp: stored.clientTimestamp,
+    transports: stored.data.transports.map((transport) => ({
+      direction: transport.direction,
+      transportId: transport.transport_id,
+      connectionState: transport.connection_state,
+      iceConnectionState: transport.ice_connection_state,
+      iceGatheringState: transport.ice_gathering_state,
+      outBitrateKbps: transport.out_bitrate_kbps,
+      inBitrateKbps: transport.in_bitrate_kbps,
+      bytesSent: transport.bytes_sent,
+      bytesReceived: transport.bytes_received,
+      selectedPair: transport.selected_candidate_pair ? {
+        state: transport.selected_candidate_pair.state,
+        nominated: transport.selected_candidate_pair.nominated,
+        protocol: transport.selected_candidate_pair.protocol,
+        relayProtocol: transport.selected_candidate_pair.relay_protocol,
+        rttMs: transport.selected_candidate_pair.current_round_trip_time_ms,
+        localType: transport.selected_candidate_pair.local_candidate?.candidate_type,
+        localAddress: transport.selected_candidate_pair.local_candidate?.address,
+        localPort: transport.selected_candidate_pair.local_candidate?.port,
+        remoteType: transport.selected_candidate_pair.remote_candidate?.candidate_type,
+        remoteAddress: transport.selected_candidate_pair.remote_candidate?.address,
+        remotePort: transport.selected_candidate_pair.remote_candidate?.port,
+      } : null,
+      localCandidateCount: transport.local_candidates.length,
+      remoteCandidateCount: transport.remote_candidates.length,
+      streams: transport.streams.map((stream) => ({
+        kind: stream.kind,
+        direction: stream.direction,
+        codec: stream.codec,
+        bitrateKbps: stream.bitrate_kbps,
+        packetsLost: stream.packets_lost,
+        packetLossPercent: stream.packet_loss_percent,
+        frameWidth: stream.frame_width,
+        frameHeight: stream.frame_height,
+        framesPerSecond: stream.frames_per_second,
+      })),
+    })),
+  });
+};
+
+const handleGetVoiceRoomAnalytics = async (client: ClientConnection, payload: { channel_id?: string }) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  console.log('[WebRTC][server][analytics] get_voice_room_analytics request', {
+    userId: client.userId,
+    channel_id,
+  });
+
+  const room = rooms.get(channel_id);
+  if (!channel_id || !room || !room.peers.has(client.userId)) {
+    console.warn('[WebRTC][server][analytics] get_voice_room_analytics rejected', {
+      userId: client.userId,
+      channel_id,
+      hasRoom: Boolean(room),
+      isPeer: room?.peers.has(client.userId) ?? false,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'voice_room_analytics',
+      payload: {
+        channel_id,
+        generated_at: Date.now(),
+        call_started_at: room?.callStartedAt ?? null,
+        error: 'not_in_voice_channel',
+        summary: {
+          participants: 0,
+          clients_reporting: 0,
+          relayed_participants: 0,
+          direct_participants: 0,
+          total_out_bitrate_kbps: 0,
+          total_in_bitrate_kbps: 0,
+          avg_ping_ms: null,
+          server_ice_states: {},
+          server_dtls_states: {},
+          client_connection_states: {},
+          total_producers: 0,
+          total_consumers: 0,
+          audio_streams: 0,
+          video_streams: 0,
+        },
+        participants: [],
+      }
+    }));
+    return;
+  }
+
+  try {
+    const analytics = await buildVoiceRoomAnalytics(channel_id, room);
+    console.log('[WebRTC][server][analytics] voice_room_analytics response', {
+      userId: client.userId,
+      channel_id,
+      summary: analytics.summary,
+      participantIds: analytics.participants.map((participant) => participant.anonymous_id),
+    });
+    client.ws.send(JSON.stringify({
+      type: 'voice_room_analytics',
+      payload: analytics,
+    }));
+  } catch (error) {
+    console.error('[WebRTC][server][analytics] buildVoiceRoomAnalytics failed', {
+      userId: client.userId,
+      channel_id,
+      error,
+    });
   }
 };
 

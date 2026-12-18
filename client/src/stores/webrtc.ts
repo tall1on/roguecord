@@ -4,6 +4,16 @@ import { Device } from 'mediasoup-client';
 import { useChatStore } from './chat';
 import { useDriveCameraShare } from '../composables/useDriveCameraShare';
 import { useWakeLock } from '../composables/useWakeLock';
+import {
+  attachTransportDebugLogging,
+  collectTransportAnalytics,
+  maskIceServersForLog,
+  transportDebugStates,
+  webrtcError,
+  webrtcLog,
+  webrtcWarn,
+  type StatsPreviousSamples
+} from '../utils/webrtcDiagnostics';
 
 type AudioElementWithSinkId = HTMLAudioElement & {
   setSinkId?: (sinkId: string) => Promise<void>;
@@ -929,6 +939,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const bandwidth = ref<number>(0);
   const pingHistory = ref<number[]>([]);
   const connectionQuality = ref<'good' | 'warning' | 'bad'>('good');
+  const roomAnalytics = ref<any | null>(null);
+  const roomAnalyticsLoading = ref(false);
   
   const isMuted = ref(false);
   const isDeafened = ref(false);
@@ -954,6 +966,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   let lastBytesSent = 0;
   let lastBytesReceived = 0;
   let lastStatsTime = 0;
+  const analyticsPreviousSamples: StatsPreviousSamples = new Map();
   let rawInputStream: MediaStream | null = null;
   let processedInputStream: MediaStream | null = null;
   let audioContext: AudioContext | null = null;
@@ -1287,6 +1300,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const ensureSpeakingContext = () => {
     if (!speakingContext.value) {
       speakingContext.value = new AudioContext();
+      webrtcLog('speaking', 'AudioContext created', {
+        state: speakingContext.value.state,
+        sampleRate: speakingContext.value.sampleRate,
+      });
     }
     return speakingContext.value;
   };
@@ -1325,7 +1342,17 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         }
       });
 
+      const previousSpeakingUsers = speakingUserIds.value;
+      const speakingChanged = nextSpeakingUsers.size !== previousSpeakingUsers.size
+        || [...nextSpeakingUsers].some((userId) => !previousSpeakingUsers.has(userId));
       speakingUserIds.value = nextSpeakingUsers;
+      if (speakingChanged) {
+        webrtcLog('speaking', 'speaking users changed', {
+          speakingUserIds: [...nextSpeakingUsers],
+          detectorCount: speakingDetectors.size,
+          audioContextState: speakingContext.value?.state ?? null,
+        });
+      }
     }, 120);
   };
 
@@ -1340,6 +1367,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
 
     speakingDetectors.delete(detectorKey);
+    webrtcLog('speaking', 'speaking detector removed', {
+      detectorKey,
+      userId: detector.userId,
+      isLocal: detector.isLocal,
+      remainingDetectors: speakingDetectors.size,
+    });
 
     if (speakingDetectors.size === 0) {
       speakingUserIds.value = new Set();
@@ -1366,6 +1399,20 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       dataArray: new Uint8Array(new ArrayBuffer(analyser.fftSize)),
       lastAboveThresholdAt: 0,
       isLocal,
+    });
+    webrtcLog('speaking', 'speaking detector added', {
+      detectorKey,
+      userId,
+      isLocal,
+      audioTrackCount: stream.getAudioTracks().length,
+      audioTrackStates: stream.getAudioTracks().map((track) => ({
+        id: track.id,
+        enabled: track.enabled,
+        muted: track.muted,
+        readyState: track.readyState,
+      })),
+      audioContextState: context.state,
+      detectorCount: speakingDetectors.size,
     });
 
     startSpeakingDetection();
@@ -1407,49 +1454,50 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     lastBytesReceived = 0;
     lastStatsTime = Date.now();
     pingHistory.value = [];
-    
-    statsInterval = window.setInterval(async () => {
+    analyticsPreviousSamples.clear();
+    let collecting = false;
+
+    const collectStatsTick = async () => {
+      if (collecting) return;
       if (!sendTransport.value && !recvTransport.value) return;
-      
+      collecting = true;
+
       let currentPing = 0;
       let currentBytesSent = 0;
       let currentBytesReceived = 0;
-      
+      const transportsPayload: any[] = [];
+
       try {
         if (sendTransport.value) {
-          const sendStats = await sendTransport.value.getStats();
-          sendStats.forEach((stat: any) => {
-            if (stat.type === 'candidate-pair' && stat.state === 'succeeded') {
-              if (stat.currentRoundTripTime !== undefined) {
-                currentPing = stat.currentRoundTripTime * 1000;
-              }
+          const sendResult = await collectTransportAnalytics(sendTransport.value, 'send', analyticsPreviousSamples);
+          if (sendResult) {
+            transportsPayload.push(sendResult.payload);
+            webrtcLog('stats', 'send transport stats', sendResult.logSummary);
+            if (sendResult.payload.selected_candidate_pair?.current_round_trip_time_ms != null) {
+              currentPing = sendResult.payload.selected_candidate_pair.current_round_trip_time_ms;
             }
-            if (stat.type === 'outbound-rtp') {
-              currentBytesSent += stat.bytesSent || 0;
-            }
-          });
+            currentBytesSent += sendResult.payload.bytes_sent || 0;
+          }
         }
-        
+
         if (recvTransport.value) {
-          const recvStats = await recvTransport.value.getStats();
-          recvStats.forEach((stat: any) => {
-            if (stat.type === 'candidate-pair' && stat.state === 'succeeded') {
-              if (stat.currentRoundTripTime !== undefined && currentPing === 0) {
-                currentPing = stat.currentRoundTripTime * 1000;
-              }
+          const recvResult = await collectTransportAnalytics(recvTransport.value, 'recv', analyticsPreviousSamples);
+          if (recvResult) {
+            transportsPayload.push(recvResult.payload);
+            webrtcLog('stats', 'recv transport stats', recvResult.logSummary);
+            if (recvResult.payload.selected_candidate_pair?.current_round_trip_time_ms != null && currentPing === 0) {
+              currentPing = recvResult.payload.selected_candidate_pair.current_round_trip_time_ms;
             }
-            if (stat.type === 'inbound-rtp') {
-              currentBytesReceived += stat.bytesReceived || 0;
-            }
-          });
+            currentBytesReceived += recvResult.payload.bytes_received || 0;
+          }
         }
-        
+
         ping.value = Math.round(currentPing);
         pingHistory.value.push(ping.value);
         if (pingHistory.value.length > 20) {
           pingHistory.value.shift();
         }
-        
+
         if (ping.value < 100) {
           connectionQuality.value = 'good';
         } else if (ping.value < 250) {
@@ -1457,26 +1505,77 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         } else {
           connectionQuality.value = 'bad';
         }
-        
+
         const now = Date.now();
         const timeDiff = (now - lastStatsTime) / 1000;
-        
+
         if (timeDiff > 0) {
           const bytesSentDiff = currentBytesSent - lastBytesSent;
           const bytesReceivedDiff = currentBytesReceived - lastBytesReceived;
-          
+
           const totalBytesDiff = Math.max(0, bytesSentDiff) + Math.max(0, bytesReceivedDiff);
           bandwidth.value = Math.round((totalBytesDiff * 8) / 1000 / timeDiff);
         }
-        
+
         lastBytesSent = currentBytesSent;
         lastBytesReceived = currentBytesReceived;
         lastStatsTime = now;
-        
+
+        if (activeVoiceChannelId.value && transportsPayload.length > 0) {
+          chatStore.send('voice_client_stats', {
+            channel_id: activeVoiceChannelId.value,
+            timestamp: now,
+            stats: {
+              transports: transportsPayload
+            }
+          });
+          webrtcLog('analytics', 'sent voice_client_stats', {
+            channelId: activeVoiceChannelId.value,
+            timestamp: now,
+            pingMs: ping.value,
+            bandwidthKbps: bandwidth.value,
+            connectionQuality: connectionQuality.value,
+            transports: transportsPayload.map((transport) => ({
+              direction: transport.direction,
+              transportId: transport.transport_id,
+              connectionState: transport.connection_state,
+              iceGatheringState: transport.ice_gathering_state,
+              outBitrateKbps: transport.out_bitrate_kbps,
+              inBitrateKbps: transport.in_bitrate_kbps,
+              selectedPair: transport.selected_candidate_pair ? {
+                state: transport.selected_candidate_pair.state,
+                nominated: transport.selected_candidate_pair.nominated,
+                protocol: transport.selected_candidate_pair.protocol,
+                localType: transport.selected_candidate_pair.local_candidate?.candidate_type,
+                localAddress: transport.selected_candidate_pair.local_candidate?.address,
+                remoteType: transport.selected_candidate_pair.remote_candidate?.candidate_type,
+                remoteAddress: transport.selected_candidate_pair.remote_candidate?.address,
+                rttMs: transport.selected_candidate_pair.current_round_trip_time_ms,
+              } : null,
+              streams: transport.streams.map((stream: any) => ({
+                kind: stream.kind,
+                direction: stream.direction,
+                codec: stream.codec,
+                bitrateKbps: stream.bitrate_kbps,
+                packetsLost: stream.packets_lost,
+                frameWidth: stream.frame_width,
+                frameHeight: stream.frame_height,
+                framesPerSecond: stream.frames_per_second,
+              }))
+            }))
+          });
+        }
       } catch (error) {
-        console.error('Failed to get WebRTC stats:', error);
+        webrtcError('stats', 'Failed to collect WebRTC stats', { error });
+      } finally {
+        collecting = false;
       }
+    };
+
+    statsInterval = window.setInterval(() => {
+      void collectStatsTick();
     }, 2000);
+    void collectStatsTick();
   };
 
   const stopStatsCollection = () => {
@@ -1488,6 +1587,19 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     bandwidth.value = 0;
     pingHistory.value = [];
     connectionQuality.value = 'good';
+    analyticsPreviousSamples.clear();
+    roomAnalytics.value = null;
+    roomAnalyticsLoading.value = false;
+  };
+
+  const requestRoomAnalytics = (channelId?: string) => {
+    const targetChannelId = channelId || activeVoiceChannelId.value;
+    if (!targetChannelId) return;
+    if (!roomAnalytics.value || roomAnalytics.value.channel_id !== targetChannelId) {
+      roomAnalyticsLoading.value = true;
+    }
+    webrtcLog('analytics', 'requesting voice room analytics', { channelId: targetChannelId });
+    chatStore.send('get_voice_room_analytics', { channel_id: targetChannelId });
   };
 
   const toggleMute = async () => {
@@ -1536,14 +1648,25 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const initDevice = async (routerRtpCapabilities: any) => {
     try {
+      webrtcLog('device', 'initializing mediasoup-client Device', {
+        codecs: (routerRtpCapabilities?.codecs || []).map((codec: any) => codec?.mimeType),
+        headerExtensionsCount: routerRtpCapabilities?.headerExtensions?.length ?? 0,
+      });
       device.value = new Device();
       await device.value.load({ routerRtpCapabilities });
+      webrtcLog('device', 'mediasoup-client Device loaded', {
+        handlerName: (device.value as any).handlerName ?? null,
+        rtpCapabilitiesCodecs: (device.value.rtpCapabilities?.codecs || []).map((codec: any) => codec?.mimeType),
+      });
     } catch (error) {
-      console.error('Failed to initialize Mediasoup device:', error);
+      webrtcError('device', 'Failed to initialize Mediasoup device', { error });
     }
   };
 
   const buildTransportOptions = (payload: any) => {
+    const rawCandidates = Array.isArray(payload.transportOptions?.iceCandidates)
+      ? payload.transportOptions.iceCandidates
+      : [];
     const transportOptions = { ...(payload.transportOptions || {}) };
     if (Array.isArray(transportOptions.iceCandidates)) {
       transportOptions.iceCandidates = transportOptions.iceCandidates.filter(
@@ -1556,6 +1679,40 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     if (payload.iceTransportPolicy === 'relay' || payload.iceTransportPolicy === 'all') {
       transportOptions.iceTransportPolicy = payload.iceTransportPolicy;
     }
+
+    webrtcLog('transport', 'building mediasoup-client transport options', {
+      channelId: payload.channel_id ?? null,
+      direction: payload.direction ?? null,
+      transportId: transportOptions.id ?? null,
+      iceTransportPolicy: transportOptions.iceTransportPolicy ?? null,
+      iceServers: maskIceServersForLog(transportOptions.iceServers),
+      rawIceCandidates: rawCandidates,
+      filteredIceCandidates: transportOptions.iceCandidates ?? [],
+      iceParameters: transportOptions.iceParameters ? {
+        usernameFragment: transportOptions.iceParameters.usernameFragment ?? null,
+        iceLite: transportOptions.iceParameters.iceLite ?? null,
+        passwordLength: transportOptions.iceParameters.password?.length ?? 0,
+      } : null,
+      dtlsParameters: transportOptions.dtlsParameters ? {
+        role: transportOptions.dtlsParameters.role ?? null,
+        fingerprintCount: transportOptions.dtlsParameters.fingerprints?.length ?? 0,
+      } : null,
+      deviceHandlerName: device.value ? ((device.value as any).handlerName ?? 'unknown') : null,
+    });
+
+    if (!transportOptions.iceServers?.length) {
+      webrtcWarn('transport', 'no iceServers configured for transport (TURN relay disabled)', {
+        channelId: payload.channel_id ?? null,
+        direction: payload.direction ?? null,
+      });
+    } else if (transportOptions.iceTransportPolicy !== 'relay') {
+      webrtcWarn('transport', 'iceTransportPolicy is not "relay"', {
+        channelId: payload.channel_id ?? null,
+        direction: payload.direction ?? null,
+        iceTransportPolicy: transportOptions.iceTransportPolicy ?? 'all (default)',
+      });
+    }
+
     return transportOptions;
   };
 
@@ -1568,6 +1725,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       leaveVoiceChannel();
     }
 
+    webrtcLog('voice', 'joinVoiceChannel', {
+      channelId,
+      isMuted: isMuted.value,
+      isDeafened: isDeafened.value,
+      connected: chatStore.isConnected,
+    });
     activeVoiceChannelId.value = channelId;
     chatStore.send('join_voice_channel', { 
       channel_id: channelId,
@@ -1578,6 +1741,16 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const leaveVoiceChannel = (options: { preserveCameraCapture?: boolean } = {}) => {
     if (!activeVoiceChannelId.value) return;
+    const leavingChannelId = activeVoiceChannelId.value;
+
+    webrtcLog('voice', 'leaveVoiceChannel', {
+      channelId: leavingChannelId,
+      preserveCameraCapture: Boolean(options.preserveCameraCapture),
+      hasSendTransport: Boolean(sendTransport.value),
+      hasRecvTransport: Boolean(recvTransport.value),
+      hasProducer: Boolean(producer.value),
+      consumers: consumers.value.size,
+    });
 
     // On a dropped connection, keep the local camera capture (and any in-progress recording)
     // alive so it can be re-published when the connection returns. A first-run orientation
@@ -1678,6 +1851,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     stopStatsCollection();
     void stopSpeakingDetection();
+    webrtcLog('voice', 'leaveVoiceChannel completed', {
+      previousChannelId: leavingChannelId,
+    });
   };
 
   const handleMessage = async (message: any) => {
@@ -1722,12 +1898,22 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           callStartedAt.value = new Map(callStartedAt.value);
         }
         if (payload.channel_id !== activeVoiceChannelId.value) return;
+        webrtcLog('voice', 'voice_channel_joined received', {
+          channelId: payload.channel_id,
+          users: (payload.users || []).map((user: any) => ({ id: user?.id ?? null, username: user?.username ?? null })),
+          startedAt: payload.started_at ?? null,
+          rtpCapabilities: {
+            codecs: (payload.rtpCapabilities?.codecs || []).map((codec: any) => codec?.mimeType),
+            headerExtensionsCount: payload.rtpCapabilities?.headerExtensions?.length ?? 0,
+          },
+        });
         await initDevice(payload.rtpCapabilities);
         voiceParticipants.value = normalizeParticipants(payload.users);
 
         speakingUserIds.value = new Set();
 
         // Create send and recv transports
+        webrtcLog('voice', 'requesting send and recv transports', { channelId: payload.channel_id });
         chatStore.send('create_webrtc_transport', { channel_id: payload.channel_id, direction: 'send' });
         chatStore.send('create_webrtc_transport', { channel_id: payload.channel_id, direction: 'recv' });
         
@@ -1853,12 +2039,44 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         break;
 
       case 'webrtc_transport_created':
-        if (payload.channel_id !== activeVoiceChannelId.value || !device.value) return;
+        if (payload.channel_id !== activeVoiceChannelId.value || !device.value) {
+          webrtcWarn('transport', 'ignoring webrtc_transport_created', {
+            channelId: payload?.channel_id ?? null,
+            activeChannelId: activeVoiceChannelId.value,
+            hasDevice: Boolean(device.value),
+            direction: payload?.direction ?? null,
+          });
+          return;
+        }
+
+        webrtcLog('transport', 'received webrtc_transport_created', {
+          channelId: payload.channel_id,
+          direction: payload.direction,
+          transportId: payload.transportOptions?.id ?? null,
+          iceTransportPolicy: payload.iceTransportPolicy ?? null,
+          iceServers: maskIceServersForLog(payload.iceServers),
+          iceCandidates: payload.transportOptions?.iceCandidates ?? [],
+        });
         
         if (payload.direction === 'send') {
           sendTransport.value = device.value.createSendTransport(buildTransportOptions(payload));
+          attachTransportDebugLogging(sendTransport.value, {
+            channelId: payload.channel_id,
+            direction: 'send',
+          });
+          webrtcLog('sendTransport', 'send transport created', {
+            channelId: payload.channel_id,
+            transportId: sendTransport.value.id,
+          });
           
           sendTransport.value.on('connect', ({ dtlsParameters }: any, callback: any, _errback: any) => {
+            webrtcLog('sendTransport', 'connect event fired', {
+              channelId: payload.channel_id,
+              transportId: sendTransport.value!.id,
+              dtlsRole: dtlsParameters?.role ?? null,
+              dtlsFingerprints: dtlsParameters?.fingerprints?.length ?? 0,
+              connectionState: transportDebugStates.get(sendTransport.value)?.connectionState ?? null,
+            });
             chatStore.send('connect_webrtc_transport', {
               channel_id: payload.channel_id,
               transport_id: sendTransport.value!.id,
@@ -1882,6 +2100,28 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               ? crypto.randomUUID()
               : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
 
+            webrtcLog('produce', 'produce event fired', {
+              channelId: payload.channel_id,
+              transportId: sendTransport.value!.id,
+              kind,
+              source,
+              requestId,
+              appData,
+              rtpParameters: {
+                mid: rtpParameters?.mid ?? null,
+                codecs: (rtpParameters?.codecs || []).map((codec: any) => codec?.mimeType),
+                encodings: (rtpParameters?.encodings || []).map((encoding: any) => ({
+                  ssrc: encoding?.ssrc ?? null,
+                  rid: encoding?.rid ?? null,
+                  scaleResolutionDownBy: encoding?.scaleResolutionDownBy ?? null,
+                  maxBitrate: encoding?.maxBitrate ?? 0,
+                  maxFramerate: encoding?.maxFramerate ?? 0,
+                  active: encoding?.active ?? null,
+                })),
+                headerExtensionsCount: rtpParameters?.headerExtensions?.length ?? 0,
+              },
+            });
+
             let settled = false;
             let producedTimeout: number | null = null;
             const cleanupProducedWait = () => {
@@ -1900,7 +2140,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               ) {
                 settled = true;
                 cleanupProducedWait();
-                console.info('[WebRTC][produce] ACK received', {
+                webrtcLog('produce', 'produce ACK received', {
+                  channelId: payload.channel_id,
                   source,
                   requestId,
                   producerId: msg.payload.id
@@ -1919,18 +2160,22 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               } else if (source === 'camera') {
                 cameraShareError.value = 'Camera share did not start. Please retry.';
               }
-              console.warn('[WebRTC][produce] ACK timeout', {
+              webrtcWarn('produce', 'produce ACK timeout', {
                 source,
                 requestId,
-                channelId: payload.channel_id
+                channelId: payload.channel_id,
+                transportId: sendTransport.value?.id ?? null,
+                connectionState: sendTransport.value ? transportDebugStates.get(sendTransport.value)?.connectionState ?? null : null,
               });
               errback(new Error(`Produce ACK timeout for source: ${source}`));
             }, 5000);
 
-            console.info('[WebRTC][produce] Sending produce request', {
+            webrtcLog('produce', 'sending produce request', {
+              channelId: payload.channel_id,
+              transportId: sendTransport.value!.id,
+              kind,
               source,
               requestId,
-              channelId: payload.channel_id
             });
 
             chatStore.send('produce', {
@@ -1947,6 +2192,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           // While muted/deafened the microphone stays closed and is opened on first unmute.
           try {
             const audioTrack = isMicSuppressed() ? null : await createLocalAudioTrack();
+            webrtcLog('produce', 'local audio track state after createLocalAudioTrack', {
+              channelId: payload.channel_id,
+              hasTrack: Boolean(audioTrack),
+              isMicSuppressed: isMicSuppressed(),
+              trackSettings: audioTrack?.getSettings?.() ?? null,
+              muted: isMuted.value,
+              deafened: isDeafened.value,
+            });
 
             if (audioTrack) {
               if (chatStore.currentUser?.id && localStream.value) {
@@ -1954,9 +2207,20 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               }
 
               producer.value = await sendTransport.value.produce({ track: audioTrack });
+              webrtcLog('produce', 'local audio producer created', {
+                channelId: payload.channel_id,
+                producerId: producer.value?.id ?? null,
+                kind: producer.value?.kind ?? null,
+                paused: producer.value?.paused ?? null,
+                trackEnabled: audioTrack.enabled,
+                trackMuted: audioTrack.muted,
+              });
             }
           } catch (error) {
-            console.error('Failed to get user media or produce:', error);
+            webrtcError('produce', 'Failed to get user media or produce local audio', {
+              channelId: payload.channel_id,
+              error,
+            });
           }
 
           // Re-publish a camera capture that was preserved across a reconnect so an in-progress
@@ -1965,8 +2229,23 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
         } else if (payload.direction === 'recv') {
           recvTransport.value = device.value.createRecvTransport(buildTransportOptions(payload));
+          attachTransportDebugLogging(recvTransport.value, {
+            channelId: payload.channel_id,
+            direction: 'recv',
+          });
+          webrtcLog('recvTransport', 'recv transport created', {
+            channelId: payload.channel_id,
+            transportId: recvTransport.value.id,
+          });
           
           recvTransport.value.on('connect', ({ dtlsParameters }: any, callback: any, _errback: any) => {
+            webrtcLog('recvTransport', 'connect event fired', {
+              channelId: payload.channel_id,
+              transportId: recvTransport.value!.id,
+              dtlsRole: dtlsParameters?.role ?? null,
+              dtlsFingerprints: dtlsParameters?.fingerprints?.length ?? 0,
+              connectionState: transportDebugStates.get(recvTransport.value)?.connectionState ?? null,
+            });
             chatStore.send('connect_webrtc_transport', {
               channel_id: payload.channel_id,
               transport_id: recvTransport.value!.id,
@@ -1976,11 +2255,65 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           });
           
           // Request existing producers
+          webrtcLog('recvTransport', 'requesting existing producers', { channelId: payload.channel_id });
           chatStore.send('get_producers', { channel_id: payload.channel_id });
         }
         break;
+
+      case 'webrtc_transport_connected':
+        webrtcLog('transport', 'received webrtc_transport_connected ack', {
+          channelId: payload?.channel_id ?? null,
+          transportId: payload?.transport_id ?? null,
+        });
+        break;
+
+      case 'webrtc_error':
+        webrtcError('transport', 'received webrtc_error from server', payload);
+        if (payload?.stage === 'produce' && payload?.source === 'screen') {
+          screenShareError.value = `Screen share failed: ${payload?.message || 'unknown error'}`;
+        } else if (payload?.stage === 'produce' && payload?.source === 'camera') {
+          cameraShareError.value = `Camera share failed: ${payload?.message || 'unknown error'}`;
+        }
+        break;
+
+      case 'voice_room_analytics':
+        if (!payload || (activeVoiceChannelId.value && payload.channel_id !== activeVoiceChannelId.value)) {
+          webrtcWarn('analytics', 'ignoring voice_room_analytics for inactive channel', {
+            payloadChannelId: payload?.channel_id ?? null,
+            activeChannelId: activeVoiceChannelId.value,
+          });
+          return;
+        }
+        roomAnalytics.value = payload;
+        roomAnalyticsLoading.value = false;
+        webrtcLog('analytics', 'voice_room_analytics received', {
+          channelId: payload.channel_id,
+          error: payload.error ?? null,
+          generatedAt: payload.generated_at ?? null,
+          summary: payload.summary ?? null,
+          participants: (payload.participants || []).map((participant: any) => ({
+            anonymousId: participant.anonymous_id,
+            connectionIp: participant.connection_ip,
+            reportAgeMs: participant.client_report_age_ms,
+            reportStale: participant.client_report_stale,
+            clientTransports: participant.client?.transports?.length ?? 0,
+            serverTransports: participant.server?.transports?.length ?? 0,
+            producers: participant.server?.producers?.length ?? 0,
+            consumers: participant.server?.consumers?.length ?? 0,
+          })),
+        });
+        break;
         
       case 'new_producer': {
+        webrtcLog('consume', 'received new_producer', {
+          channelId: payload?.channel_id ?? null,
+          producerId: payload?.producer_id ?? null,
+          userId: payload?.user_id ?? null,
+          kind: payload?.kind ?? null,
+          source: payload?.source ?? null,
+          hasDevice: Boolean(device.value),
+          hasRecvTransport: Boolean(recvTransport.value),
+        });
         if (payload.channel_id !== activeVoiceChannelId.value || !device.value || !recvTransport.value) return;
 
         const producerId = payload.producer_id as string;
@@ -1989,14 +2322,25 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         producerToSource.set(producerId, source);
 
         if (source === 'camera' && isDriveChannel.value && !cameraReceivingEnabled.value) {
+          webrtcLog('consume', 'deferring camera producer subscription (drive receiving disabled)', { producerId, source });
           cameraProducersPendingSubscription.add(producerId);
           break;
         }
         cameraProducersPendingSubscription.delete(producerId);
         if (pendingConsumerProducerIds.has(producerId)
-          || [...consumerToProducer.values()].includes(producerId)) break;
+          || [...consumerToProducer.values()].includes(producerId)) {
+          webrtcLog('consume', 'skipping duplicate producer subscribe', { producerId, source });
+          break;
+        }
         pendingConsumerProducerIds.add(producerId);
         
+        webrtcLog('consume', 'sending consume request', {
+          channelId: payload.channel_id,
+          transportId: recvTransport.value.id,
+          producerId,
+          source,
+          kind: payload.kind,
+        });
         chatStore.send('consume', {
           channel_id: payload.channel_id,
           transport_id: recvTransport.value.id,
@@ -2007,7 +2351,33 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       }
         
       case 'consumed':
-        if (payload.channel_id !== activeVoiceChannelId.value || !recvTransport.value) return;
+        if (payload.channel_id !== activeVoiceChannelId.value || !recvTransport.value) {
+          webrtcWarn('consume', 'ignoring consumed for inactive channel or missing recv transport', {
+            channelId: payload?.channel_id ?? null,
+            activeChannelId: activeVoiceChannelId.value,
+            hasRecvTransport: Boolean(recvTransport.value),
+          });
+          return;
+        }
+
+        webrtcLog('consume', 'received consumed payload', {
+          channelId: payload.channel_id,
+          transportId: recvTransport.value.id,
+          consumerId: payload?.id ?? null,
+          producerId: payload?.producer_id ?? null,
+          kind: payload?.kind ?? null,
+          source: payload?.source ?? null,
+          type: payload?.type ?? null,
+          producerPaused: payload?.producerPaused ?? null,
+          rtpParameters: {
+            codecs: (payload?.rtpParameters?.codecs || []).map((codec: any) => codec?.mimeType),
+            encodings: (payload?.rtpParameters?.encodings || []).map((encoding: any) => ({
+              ssrc: encoding?.ssrc ?? null,
+              rid: encoding?.rid ?? null,
+            })),
+            mid: payload?.rtpParameters?.mid ?? null,
+          },
+        });
         
         try {
           const consumer = await recvTransport.value.consume({
@@ -2024,6 +2394,67 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           const remoteUserId = producerToUser.get(payload.producer_id);
 const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind === 'audio' ? 'mic' : 'camera') as MediaSourceType);
 
+          webrtcLog('consume', 'consumer created', {
+            channelId: payload.channel_id,
+            consumerId: consumer.id,
+            producerId: payload.producer_id,
+            remoteUserId: remoteUserId ?? null,
+            remoteSource,
+            kind: consumer.kind,
+            paused: consumer.paused,
+            track: {
+              id: consumer.track.id,
+              kind: consumer.track.kind,
+              label: consumer.track.label,
+              enabled: consumer.track.enabled,
+              muted: consumer.track.muted,
+              readyState: consumer.track.readyState,
+              settings: consumer.track.getSettings?.() ?? null,
+            },
+          });
+
+          consumer.on('transportclose', () => {
+            webrtcWarn('consume', 'consumer transportclose', {
+              consumerId: consumer.id,
+              producerId: payload.producer_id,
+              remoteSource,
+            });
+          });
+          consumer.on('trackended', () => {
+            webrtcWarn('consume', 'consumer trackended', {
+              consumerId: consumer.id,
+              producerId: payload.producer_id,
+              remoteSource,
+            });
+          });
+          consumer.track.addEventListener('mute', () => {
+            webrtcWarn('consume', 'remote track muted', {
+              consumerId: consumer.id,
+              producerId: payload.producer_id,
+              remoteSource,
+              kind: consumer.track.kind,
+              readyState: consumer.track.readyState,
+            });
+          });
+          consumer.track.addEventListener('unmute', () => {
+            webrtcLog('consume', 'remote track unmuted', {
+              consumerId: consumer.id,
+              producerId: payload.producer_id,
+              remoteSource,
+              kind: consumer.track.kind,
+              readyState: consumer.track.readyState,
+            });
+          });
+          consumer.track.addEventListener('ended', () => {
+            webrtcWarn('consume', 'remote track ended', {
+              consumerId: consumer.id,
+              producerId: payload.producer_id,
+              remoteSource,
+              kind: consumer.track.kind,
+              readyState: consumer.track.readyState,
+            });
+          });
+
           if (remoteSource === 'screen' && remoteUserId) {
             for (const [existingConsumerId, existingProducerId] of consumerToProducer.entries()) {
               if (existingConsumerId === consumer.id) continue;
@@ -2033,6 +2464,11 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
           }
 
           consumer.on('producerclose', () => {
+            webrtcWarn('consume', 'consumer producerclose', {
+              consumerId: consumer.id,
+              producerId: payload.producer_id,
+              remoteSource,
+            });
             closeConsumer(consumer.id, 'producerclose event');
             pendingConsumerProducerIds.delete(payload.producer_id);
             removeUserScreenByProducer(payload.producer_id);
@@ -2122,7 +2558,24 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
               }
               voiceAudioConsumersByUser.get(remoteUserId)!.add(consumer.id);
             }
-            audio.play().catch(e => console.error('Audio play failed:', e));
+            audio.play()
+              .then(() => {
+                webrtcLog('audio', 'remote audio playback started', {
+                  consumerId: consumer.id,
+                  remoteSource,
+                  remoteUserId: remoteUserId ?? null,
+                  volume: audio.volume,
+                  muted: audio.muted,
+                });
+              })
+              .catch(e => {
+                webrtcError('audio', 'remote audio playback failed', {
+                  consumerId: consumer.id,
+                  remoteSource,
+                  remoteUserId: remoteUserId ?? null,
+                  error: e,
+                });
+              });
             audioElements.set(consumer.id, audio);
 
             if (remoteSource === 'screen' && remoteUserId) {
@@ -2137,6 +2590,11 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
           if (remoteSource === 'camera' && isDriveChannel.value && !cameraReceivingEnabled.value) {
             consumer.track.enabled = false;
           } else {
+            webrtcLog('consume', 'sending resume_consumer', {
+              channelId: payload.channel_id,
+              consumerId: consumer.id,
+              producerId: payload.producer_id,
+            });
             chatStore.send('resume_consumer', {
               channel_id: payload.channel_id,
               consumer_id: consumer.id
@@ -2144,7 +2602,16 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
           }
         } catch (error) {
           pendingConsumerProducerIds.delete(payload.producer_id);
-          console.error('Failed to consume:', error);
+          webrtcError('consume', 'Failed to consume', {
+            channelId: payload?.channel_id ?? null,
+            payload: {
+              id: payload?.id ?? null,
+              producer_id: payload?.producer_id ?? null,
+              kind: payload?.kind ?? null,
+              source: payload?.source ?? null,
+            },
+            error,
+          });
         }
         break;
 
@@ -2156,7 +2623,7 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
           || (payload.source as MediaSourceType | undefined)
           || null;
 
-        console.info('[WebRTC][consume] Producer closed notification', {
+        webrtcLog('consume', 'producer_closed notification', {
           channelId: payload.channel_id,
           producerId,
           source,
@@ -2264,6 +2731,9 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
     bandwidth,
     pingHistory,
     connectionQuality,
+    roomAnalytics,
+    roomAnalyticsLoading,
+    requestRoomAnalytics,
     isMuted,
     isDeafened,
     screenStreamMuteState,
