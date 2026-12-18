@@ -2280,7 +2280,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           generatedAt: payload.generated_at ?? null,
           summary: payload.summary ?? null,
           participants: (payload.participants || []).map((participant: any) => ({
-            anonymousId: participant.anonymous_id,
+            username: participant.username,
             connectionIp: participant.connection_ip,
             reportAgeMs: participant.client_report_age_ms,
             reportStale: participant.client_report_stale,

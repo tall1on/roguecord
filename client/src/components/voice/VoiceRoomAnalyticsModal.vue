@@ -278,14 +278,13 @@ const participantPing = (participant: any) => {
           <div v-else class="mt-4 space-y-4">
             <article
               v-for="(participant, index) in participants"
-              :key="participant.anonymous_id || index"
+              :key="participant.username || index"
               class="rounded-xl border border-white/10 bg-zinc-900/60 p-4"
             >
               <div class="flex flex-wrap items-start justify-between gap-3">
                 <div class="min-w-0">
                   <div class="flex flex-wrap items-center gap-2">
-                    <h3 class="text-sm font-bold text-white">Participant {{ index + 1 }}</h3>
-                    <span class="rounded-md border border-white/10 bg-zinc-950 px-1.5 py-0.5 font-mono text-[10px] text-zinc-400">anon-{{ participant.anonymous_id }}</span>
+                    <h3 class="text-sm font-bold text-white">{{ participant.username || 'Unknown user' }}</h3>
                     <span class="rounded-full border px-2 py-0.5 text-[10px] font-semibold" :class="isRelayedParticipant(participant) ? 'border-indigo-400/30 bg-indigo-500/10 text-indigo-300' : 'border-zinc-600 bg-zinc-800 text-zinc-300'">
                       {{ isRelayedParticipant(participant) ? 'TURN relay' : 'Direct / pending' }}
                     </span>

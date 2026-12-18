@@ -5047,7 +5047,7 @@ const handleGetVoiceRoomAnalytics = async (client: ClientConnection, payload: { 
       userId: client.userId,
       channel_id,
       summary: analytics.summary,
-      participantIds: analytics.participants.map((participant) => participant.anonymous_id),
+      participantNames: analytics.participants.map((participant) => participant.username),
     });
     client.ws.send(JSON.stringify({
       type: 'voice_room_analytics',

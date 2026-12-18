@@ -374,7 +374,7 @@ Detailed WebRTC logging is enabled by default:
 
 If clients cannot connect through TURN, the usual causes are: `MEDIASOUP_ANNOUNCED_IP` is not reachable from the Coturn host, Coturn is behind NAT without `external-ip`, UDP `3478` or `49152–65535` is blocked, the TURN hostname resolves to a proxy instead of the server, or `TURN_USERNAME`/`TURN_PASSWORD` do not match `user=` in `turnserver.conf`.
 
-**Room analytics:** while connected to voice, open the Voice Connection popover (click the voice panel in the channel sidebar) and press **Full Room Analytics**. The popup polls all connected participants and shows pseudonymous participant IDs with anonymized IP addresses, relay/direct status, server ICE/DTLS states and selected tuples, mediasoup producer/consumer stats, client-reported ICE candidate pairs, RTT, bitrates, packet loss, jitter, codecs, and audio/video stream details. IP addresses are masked server-side (`203.0.x.x`, `2001:db8:xxxx:xxxx:xxxx:xxxx`) before being sent to clients.
+**Room analytics:** while connected to voice, open the Voice Connection popover (click the voice panel in the channel sidebar) and press **Full Room Analytics**. The popup polls all connected participants and shows participant usernames with anonymized IP addresses, relay/direct status, server ICE/DTLS states and selected tuples, mediasoup producer/consumer stats, client-reported ICE candidate pairs, RTT, bitrates, packet loss, jitter, codecs, and audio/video stream details. IP addresses are masked server-side (`203.0.x.x`, `2001:db8:xxxx:xxxx:xxxx:xxxx`) before being sent to clients.
 
 ## Docker (server only)
 

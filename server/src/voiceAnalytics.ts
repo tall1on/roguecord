@@ -1,4 +1,4 @@
-import crypto from 'node:crypto';
+import { getUserById } from './models';
 import type { Room } from './mediasoup';
 import { connectionManager } from './ws/connectionManager';
 
@@ -434,7 +434,7 @@ export type ServerConsumerAnalytics = {
 };
 
 export type RoomAnalyticsParticipant = {
-  anonymous_id: string;
+  username: string;
   connection_ip: string | null;
   client_report_age_ms: number | null;
   client_report_stale: boolean;
@@ -518,10 +518,6 @@ const mapRtpStats = (stats: any[]) => stats.slice(0, 8).map((stat) => ({
   score: finiteNumber(stat?.score),
 }));
 
-const buildAnonymousId = (channelId: string, userId: string): string => {
-  return crypto.createHash('sha256').update(`${channelId}:${userId}`).digest('hex').slice(0, 10);
-};
-
 export async function buildVoiceRoomAnalytics(channelId: string, room: Room): Promise<VoiceRoomAnalytics> {
   const now = Date.now();
   const producerSourceById = new Map<string, string | null>();
@@ -604,8 +600,9 @@ export async function buildVoiceRoomAnalytics(channelId: string, room: Room): Pr
 
     const stored = getVoiceClientStats(channelId, peerId);
     const reportAge = stored ? now - stored.receivedAt : null;
+    const user = await getUserById(peerId);
     participants.push({
-      anonymous_id: buildAnonymousId(channelId, peerId),
+      username: user?.username || 'Unknown user',
       connection_ip: anonymizeIpAddress(connectionManager.getUserIp(peerId)),
       client_report_age_ms: reportAge,
       client_report_stale: reportAge === null ? true : reportAge > 8000,
@@ -618,7 +615,7 @@ export async function buildVoiceRoomAnalytics(channelId: string, room: Room): Pr
     });
   }
 
-  participants.sort((left, right) => left.anonymous_id.localeCompare(right.anonymous_id));
+  participants.sort((left, right) => left.username.localeCompare(right.username, undefined, { sensitivity: 'base' }));
 
   const summary: VoiceRoomAnalytics['summary'] = {
     participants: participants.length,
