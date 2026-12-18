@@ -86,7 +86,8 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 | Channels &amp; categories | Create/delete/reorder channels and categories, with a default category + channel bootstrapped on first run. Channel types include text, voice, folder, and RSS. |
 | Read / unread tracking | Per-user channel read state with mark-as-read up to a given message. |
 | Voice channels | Mediasoup SFU lifecycle: join/leave, transport create/connect, produce/consume, mute/deafen, and voice-state synchronization. |
-| Screen sharing | `getDisplayMedia` screen capture with optional system audio, selectable FPS (15/30/60), adaptive bitrate, and a join notification sound. |
+| Screen sharing | `getDisplayMedia` screen capture with screen-share audio as a separate track, selectable FPS (15/30/60), adaptive bitrate, and a join notification sound. |
+| Camera sharing | `getUserMedia` webcam capture in regular voice channels and Drive Together as an independent track that can run alongside screen sharing, with orientation preview/rotation and remote display (full tile or picture-in-picture). |
 | Presence &amp; profiles | Presence status plus custom status emoji and status text; editable usernames. |
 | User avatars | PNG/JPG/GIF avatar upload (≤10 MB), stored locally or in S3 and served via a local route or pre-signed URL; legacy data-URL avatars are backfilled on boot. |
 | Server identity &amp; settings | Single server per instance with editable title, icon (≤2 MB), rules channel, and welcome channel; a welcome message is posted on first join. |
@@ -103,7 +104,6 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 
 | Area | Current state |
 |------|---------------|
-| In-app camera / webcam video | Voice and screen sharing (with audio) are fully wired, and the media layer can carry a `camera` video source, but there is no in-app webcam capture/toggle yet. |
 | Built-in TLS | The server speaks plain HTTP/WS; secure `wss://` for production is expected to come from a TLS-terminating reverse proxy in front of it, not from the server itself. |
 
 ## Architecture

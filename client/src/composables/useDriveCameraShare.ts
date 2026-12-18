@@ -21,6 +21,11 @@ type CameraShareOptions = {
   setUserStream: (userId: string, stream: MediaStream) => void
   deleteUserStream: (userId: string) => void
   send: (type: string, payload: Record<string, unknown>) => void
+  /** Overrides the drive-only restriction so camera sharing also works in regular voice channels. */
+  isChannelSupported?: () => boolean
+  getCaptureConstraints?: () => MediaStreamConstraints
+  getProducerOptions?: () => Record<string, unknown>
+  getPipelineOptions?: () => { frameRate?: number; maxOutputSide?: number }
 }
 
 // Bounded retries so a persistent failure (no camera, no transport) cannot spin forever.
@@ -50,6 +55,11 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   let recoveryAttempts = 0
   let recoveryResetTimer: ReturnType<typeof setTimeout> | null = null
   let visibilityBound = false
+
+  const isSupportedChannel = () => options.isChannelSupported ? options.isChannelSupported() : options.isDriveChannel()
+  const getCaptureConstraints = () => options.getCaptureConstraints ? options.getCaptureConstraints() : getDriveCameraCaptureConstraints()
+  const getProducerOptions = () => options.getProducerOptions ? options.getProducerOptions() : getDriveCameraProducerOptions()
+  const getPipelineOptions = () => options.getPipelineOptions ? options.getPipelineOptions() : { frameRate: 20 }
 
   const clearResumeRetry = () => {
     if (resumeTimer !== null) { clearTimeout(resumeTimer); resumeTimer = null }
@@ -134,7 +144,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     requestGeneration: number, channelId: string, sendTransport: any | null
   ): boolean => generation === requestGeneration
     && options.getChannelId() === channelId
-    && options.isDriveChannel()
+    && isSupportedChannel()
     && options.getSendTransport() === sendTransport
 
   /**
@@ -163,7 +173,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   ): Promise<boolean> => {
     const cameraProducer = await sendTransport.produce({
       track: outputTrack,
-      ...getDriveCameraProducerOptions(),
+      ...getProducerOptions(),
       appData: { source: 'camera' }
     })
     if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
@@ -207,7 +217,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const recoverPipelineSource = async (pipeline: OrientationAwareStream) => {
     if (userStopped) return
     try {
-      const next = await navigator.mediaDevices.getUserMedia(getDriveCameraCaptureConstraints())
+      const next = await navigator.mediaDevices.getUserMedia(getCaptureConstraints())
       if (userStopped || orientationStream !== pipeline) {
         next.getTracks().forEach((track) => track.stop())
         return
@@ -249,7 +259,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const scheduleCaptureRecovery = () => {
     if (userStopped || recoveryTimer !== null || recoveryAttempts >= MAX_CAPTURE_RECOVERY_ATTEMPTS) return
     const channelId = options.getChannelId()
-    if (!channelId || !options.isDriveChannel()) return
+    if (!channelId || !isSupportedChannel()) return
     // A new failure means the capture is not healthy: cancel the pending budget reset.
     clearRecoveryReset()
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -302,7 +312,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const resume = async (): Promise<boolean> => {
     if (!detached.value || !localOutput) return false
     const channelId = options.getChannelId()
-    if (!channelId || !options.isDriveChannel()) return false
+    if (!channelId || !isSupportedChannel()) return false
     const outputTrack = localOutput.getVideoTracks()[0]
     if (!outputTrack || outputTrack.readyState !== 'live') {
       // The preserved capture died while detached (for example the OS ended the camera track):
@@ -319,7 +329,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     try {
       const cameraProducer = await sendTransport.produce({
         track: outputTrack,
-        ...getDriveCameraProducerOptions(),
+        ...getProducerOptions(),
         appData: { source: 'camera' }
       })
       producer.value = cameraProducer
@@ -341,11 +351,15 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const beginCapture = async () => {
     const channelId = options.getChannelId()
     if (!channelId) {
-      error.value = 'Join Drive Together before sharing your camera.'
+      error.value = options.isDriveChannel()
+        ? 'Join Drive Together before sharing your camera.'
+        : 'Join a voice channel before sharing your camera.'
       return
     }
-    if (!options.isDriveChannel()) {
-      error.value = 'Camera sharing is available in Drive Together channels.'
+    if (!isSupportedChannel()) {
+      error.value = options.isChannelSupported
+        ? 'Camera sharing is not available in this channel.'
+        : 'Camera sharing is available in Drive Together channels.'
       return
     }
     if (producer.value || starting.value || previewing.value) return
@@ -377,7 +391,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
         return
       }
 
-      requestedStream = await navigator.mediaDevices.getUserMedia(getDriveCameraCaptureConstraints())
+      requestedStream = await navigator.mediaDevices.getUserMedia(getCaptureConstraints())
       const videoTrack = requestedStream.getVideoTracks()[0]
       if (!videoTrack) {
         requestedStream.getTracks().forEach((track) => track.stop())
@@ -403,7 +417,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       // Normalise the user's rotation choice into the encoded frames so every viewer and the
       // recording see the same picture without per-client CSS transforms. Falls back to the raw
       // track when the canvas pipeline is unavailable.
-      orientationStream = createOrientationAwareStream(requestedStream, { frameRate: 20, rotation: rotation.value })
+      orientationStream = createOrientationAwareStream(requestedStream, { ...getPipelineOptions(), rotation: rotation.value })
       const outputTrack = orientationStream?.stream.getVideoTracks()[0] ?? videoTrack
       outputTrack.contentHint = 'motion'
       const outputStream = orientationStream?.stream ?? requestedStream
@@ -447,7 +461,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     if (!previewing.value || !localOutput) return false
     const requestGeneration = generation
     const channelId = options.getChannelId()
-    if (!channelId || !options.isDriveChannel()) {
+    if (!channelId || !isSupportedChannel()) {
       cleanup(false)
       return false
     }
@@ -455,7 +469,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     starting.value = true
     try {
       const sendTransport = await options.waitForSendTransport()
-      if (!sendTransport || generation !== requestGeneration || !options.isDriveChannel()) {
+      if (!sendTransport || generation !== requestGeneration || !isSupportedChannel()) {
         error.value = 'Camera sharing is not ready yet. Please try again in a moment.'
         cleanup(false)
         return false

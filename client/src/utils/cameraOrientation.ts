@@ -115,7 +115,7 @@ export type OrientationAwareStream = {
  * the chosen rotation.
  */
 export const createOrientationAwareStream = (
-  source: MediaStream, options: { frameRate?: number; rotation?: CameraRotation } = {}
+  source: MediaStream, options: { frameRate?: number; rotation?: CameraRotation; maxOutputSide?: number } = {}
 ): OrientationAwareStream | null => {
   // Non-browser environments (SSR/tests) cannot run the canvas pipeline; callers fall back to the raw track.
   if (typeof document === 'undefined' || typeof HTMLCanvasElement === 'undefined' || !document.body) return null
@@ -123,6 +123,7 @@ export const createOrientationAwareStream = (
   if (typeof canvas.captureStream !== 'function') return null
 
   const frameRate = options.frameRate && options.frameRate > 0 ? options.frameRate : 20
+  const maxOutputSide = options.maxOutputSide && options.maxOutputSide > 0 ? options.maxOutputSide : MAX_OUTPUT_SIDE
   let rotation: CameraRotation = normalizeCameraRotation(options.rotation ?? loadCameraRotation())
   const video = document.createElement('video')
   video.muted = true
@@ -167,7 +168,7 @@ export const createOrientationAwareStream = (
     const rotatedWidth = rotation % 180 === 0 ? rawWidth : rawHeight
     const rotatedHeight = rotation % 180 === 0 ? rawHeight : rawWidth
     const scale = rotatedWidth > 0 && rotatedHeight > 0
-      ? Math.min(1, MAX_OUTPUT_SIDE / Math.max(rotatedWidth, rotatedHeight))
+      ? Math.min(1, maxOutputSide / Math.max(rotatedWidth, rotatedHeight))
       : 1
     return {
       rotation,

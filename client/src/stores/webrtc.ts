@@ -3,6 +3,13 @@ import { computed, ref, shallowRef, watch } from 'vue';
 import { Device } from 'mediasoup-client';
 import { useChatStore } from './chat';
 import { useDriveCameraShare } from '../composables/useDriveCameraShare';
+import {
+  getDriveCameraCaptureConstraints,
+  getDriveCameraProducerOptions,
+  getVoiceCameraCaptureConstraints,
+  getVoiceCameraProducerOptions,
+  MAX_VOICE_CAMERA_CAPTURE_SIDE
+} from '../utils/driveCamera';
 import { useWakeLock } from '../composables/useWakeLock';
 import type { AudioProcessingPipeline } from '../audio/AudioProcessingPipeline';
 import {
@@ -20,7 +27,18 @@ type AudioElementWithSinkId = HTMLAudioElement & {
   setSinkId?: (sinkId: string) => Promise<void>;
 };
 
-type MediaSourceType = 'mic' | 'screen' | 'camera';
+type MediaSourceType = 'mic' | 'screen' | 'screen-audio' | 'camera';
+
+const resolveMediaSource = (source: unknown, kind?: unknown): MediaSourceType => {
+  if (source === 'screen' && kind === 'audio') return 'screen-audio';
+  if (source === 'mic' || source === 'screen' || source === 'screen-audio' || source === 'camera') {
+    return source;
+  }
+  return kind === 'audio' ? 'mic' : 'camera';
+};
+
+const isScreenAudioSource = (source: unknown, kind?: unknown): boolean =>
+  resolveMediaSource(source, kind) === 'screen-audio';
 type ScreenStreamFps = 15 | 30 | 60;
 type ScreenStreamResolution = 'source' | '1440p' | '1080p' | '720p' | '480p' | '4k' | '8k';
 
@@ -157,7 +175,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       audioElements.delete(consumerId);
     }
 
-    if (source === 'screen' && userId) {
+    if (isScreenAudioSource(source) && userId) {
       const consumerIds = screenAudioConsumersByUser.get(userId);
       if (consumerIds) {
         consumerIds.delete(consumerId);
@@ -298,7 +316,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       const producerId = consumerToProducer.get(consumerId);
       const userId = producerId ? producerToUser.get(producerId) : null;
       const source = producerId ? producerToSource.get(producerId) : null;
-      if ((source === 'screen' || source === 'mic') && userId) continue;
+      if ((source === 'screen' || source === 'screen-audio' || source === 'mic') && userId) continue;
       audio.volume = outputVolume.value / 100;
       audio.muted = isDeafened.value;
     }
@@ -726,6 +744,16 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   } = useDriveCameraShare({
     getChannelId: () => activeVoiceChannelId.value,
     isDriveChannel: () => isDriveChannel.value,
+    isChannelSupported: () => Boolean(activeVoiceChannelId.value),
+    getCaptureConstraints: () => (isDriveChannel.value
+      ? getDriveCameraCaptureConstraints()
+      : getVoiceCameraCaptureConstraints()),
+    getProducerOptions: () => (isDriveChannel.value
+      ? getDriveCameraProducerOptions()
+      : getVoiceCameraProducerOptions()),
+    getPipelineOptions: () => (isDriveChannel.value
+      ? { frameRate: 20 }
+      : { frameRate: 24, maxOutputSide: MAX_VOICE_CAMERA_CAPTURE_SIDE }),
     getSendTransport: () => sendTransport.value,
     getDevice: () => device.value,
     waitForSendTransport,
@@ -885,7 +913,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       if (audioTrack && device.value?.canProduce('audio')) {
         const newScreenAudioProducer = await readySendTransport.produce({
           track: audioTrack,
-          appData: { source: 'screen' as MediaSourceType }
+          appData: { source: 'screen-audio' as MediaSourceType }
         });
         if (abortStaleShare(newScreenAudioProducer)) return;
         screenAudioProducer.value = newScreenAudioProducer;
@@ -1961,34 +1989,20 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               pendingConsumerProducerIds.delete(prodId);
               removeUserScreenByProducer(prodId);
               removeUserCameraByProducer(prodId);
-              producerToUser.delete(prodId);
-              producerToSource.delete(prodId);
             }
           }
-          
-          for (const [consId, prodId] of consumerToProducer.entries()) {
+
+          for (const [consId, prodId] of [...consumerToProducer.entries()]) {
             if (producersToRemove.has(prodId)) {
-              const consumer = consumers.value.get(consId);
-              if (consumer) {
-                consumer.close();
-                consumers.value.delete(consId);
-              }
-
-              removeSpeakingDetector(consId);
-
-              remoteStreams.value.delete(consId);
-
-              const audio = audioElements.get(consId);
-              if (audio) {
-                audio.pause();
-                audio.srcObject = null;
-                audioElements.delete(consId);
-              }
-              
-              consumerToProducer.delete(consId);
+              closeConsumer(consId, 'remote user left voice channel');
             }
           }
-          
+
+          for (const prodId of producersToRemove) {
+            producerToUser.delete(prodId);
+            producerToSource.delete(prodId);
+          }
+
           remoteStreams.value = new Map(remoteStreams.value);
         }
         break;
@@ -2078,12 +2092,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           });
           
           sendTransport.value.on('produce', async ({ kind, rtpParameters, appData }: any, callback: any, errback: any) => {
-            const inferredSource: MediaSourceType = kind === 'audio' ? 'mic' : 'camera';
-            const appDataSource = appData?.source;
-            const source: MediaSourceType =
-              appDataSource === 'mic' || appDataSource === 'screen' || appDataSource === 'camera'
-                ? appDataSource
-                : inferredSource;
+            const source = resolveMediaSource(appData?.source, kind);
             const requestId = typeof crypto?.randomUUID === 'function'
               ? crypto.randomUUID()
               : `${Date.now()}-${Math.random().toString(16).slice(2)}`;
@@ -2143,7 +2152,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             producedTimeout = window.setTimeout(() => {
               if (settled) return;
               cleanupProducedWait();
-              if (source === 'screen') {
+              if (source === 'screen' || source === 'screen-audio') {
                 screenShareError.value = 'Screen share did not start (produce acknowledgement timeout). Please retry.';
               } else if (source === 'camera') {
                 cameraShareError.value = 'Camera share did not start. Please retry.';
@@ -2257,7 +2266,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
       case 'webrtc_error':
         webrtcError('transport', 'received webrtc_error from server', payload);
-        if (payload?.stage === 'produce' && payload?.source === 'screen') {
+        if (payload?.stage === 'produce' && (payload?.source === 'screen' || payload?.source === 'screen-audio')) {
           screenShareError.value = `Screen share failed: ${payload?.message || 'unknown error'}`;
         } else if (payload?.stage === 'produce' && payload?.source === 'camera') {
           cameraShareError.value = `Camera share failed: ${payload?.message || 'unknown error'}`;
@@ -2305,7 +2314,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         if (payload.channel_id !== activeVoiceChannelId.value || !device.value || !recvTransport.value) return;
 
         const producerId = payload.producer_id as string;
-        const source = (payload.source as MediaSourceType | undefined) || (payload.kind === 'audio' ? 'mic' : 'camera');
+        const source = resolveMediaSource(payload.source, payload.kind);
         producerToUser.set(producerId, payload.user_id);
         producerToSource.set(producerId, source);
 
@@ -2380,7 +2389,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           consumerToProducer.set(consumer.id, payload.producer_id);
 
           const remoteUserId = producerToUser.get(payload.producer_id);
-const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind === 'audio' ? 'mic' : 'camera') as MediaSourceType);
+          const remoteSource = producerToSource.get(payload.producer_id) || resolveMediaSource(payload.source, payload.kind);
 
           webrtcLog('consume', 'consumer created', {
             channelId: payload.channel_id,
@@ -2537,7 +2546,7 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
             audio.volume = outputVolume.value / 100;
             audio.muted = isDeafened.value;
             await applyOutputSettingsToAudioElement(audio as AudioElementWithSinkId);
-            if (remoteSource === 'screen' && remoteUserId) {
+            if (isScreenAudioSource(remoteSource, payload.kind) && remoteUserId) {
               if (!screenAudioConsumersByUser.has(remoteUserId)) {
                 screenAudioConsumersByUser.set(remoteUserId, new Set());
               }
@@ -2568,7 +2577,7 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
               });
             audioElements.set(consumer.id, audio);
 
-            if (remoteSource === 'screen' && remoteUserId) {
+            if (isScreenAudioSource(remoteSource, payload.kind) && remoteUserId) {
               applyScreenStreamAudioState(remoteUserId);
             } else if (remoteSource === 'mic' && remoteUserId) {
               applyVoiceParticipantAudioState(remoteUserId);
@@ -2610,8 +2619,7 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
 
         const producerId = payload.producer_id as string;
         const source = producerToSource.get(producerId)
-          || (payload.source as MediaSourceType | undefined)
-          || null;
+          || (payload.source ? resolveMediaSource(payload.source, payload.kind) : null);
 
         webrtcLog('consume', 'producer_closed notification', {
           channelId: payload.channel_id,

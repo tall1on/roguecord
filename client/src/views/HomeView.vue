@@ -12,6 +12,7 @@ const MessageAttachmentVideoPlayer = defineAsyncComponent(() => import('../compo
 const MessageReactionChip = defineAsyncComponent(() => import('../components/chat/MessageReactionChip.vue'))
 const CallDurationLabel = defineAsyncComponent(() => import('../components/voice/CallDurationLabel.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
+const MediaStreamVideo = defineAsyncComponent(() => import('../components/voice/MediaStreamVideo.vue'))
 
 type TwemojiPickerSelection = {
   i?: string
@@ -97,10 +98,16 @@ const getInitialHideVoiceMembersWithoutScreenshare = () => {
 const hideVoiceMembersWithoutScreenshare = ref(getInitialHideVoiceMembersWithoutScreenshare())
 
 const activeVoiceParticipantsWithMediaState = computed(() => {
-  return activeVoiceParticipants.value.map((user) => ({
-    ...user,
-    isScreenSharing: Boolean(getUserScreenStream(user.id))
-  }))
+  return activeVoiceParticipants.value.map((user) => {
+    const isScreenSharing = Boolean(getUserScreenStream(user.id))
+    const isCameraSharing = Boolean(getUserCameraStream(user.id))
+    return {
+      ...user,
+      isScreenSharing,
+      isCameraSharing,
+      isMediaSharing: isScreenSharing || isCameraSharing
+    }
+  })
 })
 
 const visibleVoiceParticipants = computed(() => {
@@ -108,7 +115,7 @@ const visibleVoiceParticipants = computed(() => {
     return activeVoiceParticipantsWithMediaState.value
   }
 
-  return activeVoiceParticipantsWithMediaState.value.filter((user) => user.isScreenSharing)
+  return activeVoiceParticipantsWithMediaState.value.filter((user) => user.isMediaSharing)
 })
 
 const voiceParticipantCount = computed(() => visibleVoiceParticipants.value.length)
@@ -439,6 +446,7 @@ const onGlobalKeyDown = (event: KeyboardEvent) => {
 }
 
 const getUserScreenStream = (userId: string) => webrtcStore.userScreenStreams.get(userId) || null
+const getUserCameraStream = (userId: string) => webrtcStore.userCameraStreams.get(userId) || null
 
 const setScreenVideoRef = (userId: string, video: HTMLVideoElement | null) => {
   if (!video) {
@@ -1955,7 +1963,18 @@ watch(
                 </span>
               </div>
             </div>
-            <div v-show="!getUserScreenStream(user.id)" class="flex h-full min-h-0 flex-1 items-center justify-center px-6 py-8">
+            <div
+              v-if="getUserCameraStream(user.id)"
+              :class="getUserScreenStream(user.id)
+                ? 'absolute right-3 top-3 z-30 aspect-video w-28 overflow-hidden rounded-xl border border-white/15 bg-black shadow-xl sm:w-36 md:w-44'
+                : 'flex h-full min-h-0 flex-1 items-center justify-center bg-black'"
+            >
+              <MediaStreamVideo
+                :stream="getUserCameraStream(user.id)"
+                class="h-full w-full bg-black object-contain"
+              />
+            </div>
+            <div v-show="!getUserScreenStream(user.id) && !getUserCameraStream(user.id)" class="flex h-full min-h-0 flex-1 items-center justify-center px-6 py-8">
               <AppAvatar
                 :src="user.avatar_url"
                 :fallback="user.username"
@@ -1977,7 +1996,7 @@ watch(
         <div class="flex items-center justify-between gap-4">
           <div class="min-w-0">
             <p class="text-[11px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Voice panel</p>
-            <p class="mt-1 truncate text-sm font-medium text-white">Hide members without active screen share</p>
+            <p class="mt-1 truncate text-sm font-medium text-white">Hide members without active screen or camera share</p>
           </div>
 
           <button

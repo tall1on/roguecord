@@ -21,6 +21,7 @@ import { usePhoneLayout } from '../composables/usePhoneLayout'
 
 const ServerSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/ServerSettingsModal.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
+const CameraOrientationDialog = defineAsyncComponent(() => import('../components/voice/CameraOrientationDialog.vue'))
 
 type ServerSettingsNavGroup = {
   id: string
@@ -1107,6 +1108,8 @@ onUnmounted(() => {
         <DriveTogetherPanel :key="`${chatStore.activeConnectionId}:${phoneDriveChannel.id}`" :channel-id="phoneDriveChannel.id" :channel-name="phoneDriveChannel.name" phone-layout @back="closePhoneDriveChannel" />
       </div>
     </div>
+
+    <CameraOrientationDialog />
   </div>
 </template>
 

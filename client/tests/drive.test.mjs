@@ -19,6 +19,8 @@ let DRIVE_DRIVER_COLORS
 let usePhoneLayout
 let getDriveCameraCaptureConstraints
 let getDriveCameraProducerOptions
+let getVoiceCameraCaptureConstraints
+let getVoiceCameraProducerOptions
 let useDriveCameraShare
 let useTrackRecording
 let normalizeCameraRotation
@@ -30,7 +32,7 @@ before(async () => {
   server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
   ;({ useDriveStore, getGpsSpeed } = await server.ssrLoadModule('/src/stores/drive.ts'))
   ;({ getDriveMapCoordinates, searchDriveDestinations, getDriveRoute, setDriveDestination, rankDriveParticipants, pickDriveColor, getRouteHeading, DRIVE_SELF_COLOR, DRIVE_DRIVER_COLORS } = await server.ssrLoadModule('/src/utils/driveNavigation.ts'))
-  ;({ getDriveCameraCaptureConstraints, getDriveCameraProducerOptions } = await server.ssrLoadModule('/src/utils/driveCamera.ts'))
+  ;({ getDriveCameraCaptureConstraints, getDriveCameraProducerOptions, getVoiceCameraCaptureConstraints, getVoiceCameraProducerOptions } = await server.ssrLoadModule('/src/utils/driveCamera.ts'))
   ;({ normalizeCameraRotation, hasConfiguredCameraRotation, markCameraRotationConfigured, getScreenOrientation } = await server.ssrLoadModule('/src/utils/cameraOrientation.ts'))
   ;({ useDriveCameraShare } = await server.ssrLoadModule('/src/composables/useDriveCameraShare.ts'))
   ;({ useTrackRecording } = await server.ssrLoadModule('/src/composables/useTrackRecording.ts'))
@@ -834,6 +836,78 @@ test('Drive camera keeps its capture across a transport loss and resumes it', as
   cameraShare.stop()
   assert.equal(stoppedTracks, 1)
   assert.equal(streams.has('driver'), false)
+})
+
+test('Camera share supports regular voice channels with voice capture settings', async (context) => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const storage = installLocalStorage()
+  storage.store.set('roguecord.driveCameraRotationConfigured', 'true')
+  let requestedConstraints = null
+  let stoppedTracks = 0
+  const videoTrack = { contentHint: '', onended: null, readyState: 'live', stop: () => { stoppedTracks++ } }
+  const stream = { getVideoTracks: () => [videoTrack], getTracks: () => [videoTrack] }
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { mediaDevices: { getUserMedia: async (constraints) => { requestedConstraints = constraints; return stream } } }
+  })
+  context.after(() => {
+    storage.restore()
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)
+    else delete globalThis.navigator
+  })
+
+  const voiceConstraints = getVoiceCameraCaptureConstraints()
+  const voiceOptions = getVoiceCameraProducerOptions()
+  const produced = []
+  const transport = { produce: async (options) => { produced.push(options); return { id: 'p1', closed: false, close() { this.closed = true }, on() {} } } }
+  const streams = new Map()
+  const cameraShare = useDriveCameraShare({
+    getChannelId: () => 'voice',
+    isDriveChannel: () => false,
+    isChannelSupported: () => true,
+    getCaptureConstraints: () => voiceConstraints,
+    getProducerOptions: () => voiceOptions,
+    getPipelineOptions: () => ({ frameRate: 24, maxOutputSide: 1280 }),
+    getSendTransport: () => transport,
+    getDevice: () => ({ canProduce: () => true }),
+    waitForSendTransport: async () => transport,
+    getUserId: () => 'caller',
+    setUserStream: (userId, userStream) => streams.set(userId, userStream),
+    deleteUserStream: (userId) => streams.delete(userId),
+    send: () => {}
+  })
+
+  await cameraShare.start()
+  assert.equal(requestedConstraints, voiceConstraints)
+  assert.equal(voiceConstraints.video.facingMode.ideal, 'user')
+  assert.equal(voiceOptions.encodings[0].maxBitrate, 2_000_000)
+  assert.equal(produced.length, 1)
+  assert.equal(produced[0].appData.source, 'camera')
+  assert.equal(produced[0].encodings[0].maxBitrate, 2_000_000)
+  assert.equal(cameraShare.producer.value.id, 'p1')
+  assert.ok(streams.has('caller'))
+
+  cameraShare.stop()
+  assert.equal(stoppedTracks, 1)
+  assert.equal(streams.has('caller'), false)
+})
+
+test('Camera share stays drive-only when no generic channel support is provided', async () => {
+  const cameraShare = useDriveCameraShare({
+    getChannelId: () => 'voice',
+    isDriveChannel: () => false,
+    getSendTransport: () => null,
+    getDevice: () => ({ canProduce: () => true }),
+    waitForSendTransport: async () => null,
+    getUserId: () => 'caller',
+    setUserStream: () => {},
+    deleteUserStream: () => {},
+    send: () => {}
+  })
+
+  await cameraShare.start()
+  assert.equal(cameraShare.producer.value, null)
+  assert.equal(cameraShare.error.value, 'Camera sharing is available in Drive Together channels.')
 })
 
 test('Drive camera permission results arriving after leave are discarded', async (context) => {

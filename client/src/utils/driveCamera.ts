@@ -20,3 +20,23 @@ export const getDriveCameraProducerOptions = () => ({
   encodings: [{ maxBitrate: 650_000, maxFramerate: 20 }],
   codecOptions: { videoGoogleStartBitrate: 350 }
 })
+
+// Ordinary voice-channel cameras are not limited by the low-bandwidth drive feed: prefer the
+// front-facing laptop/phone camera and a sharper stream, still bounded so mobile devices do not
+// hand the canvas an oversized frame on every tick.
+export const MAX_VOICE_CAMERA_CAPTURE_SIDE = 1280
+
+export const getVoiceCameraCaptureConstraints = (): MediaStreamConstraints => ({
+  audio: false,
+  video: {
+    facingMode: { ideal: 'user' },
+    frameRate: { ideal: 24, max: 30 },
+    width: { max: MAX_VOICE_CAMERA_CAPTURE_SIDE },
+    height: { max: MAX_VOICE_CAMERA_CAPTURE_SIDE }
+  }
+})
+
+export const getVoiceCameraProducerOptions = () => ({
+  encodings: [{ maxBitrate: 2_000_000, maxFramerate: 24 }],
+  codecOptions: { videoGoogleStartBitrate: 800 }
+})

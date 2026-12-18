@@ -99,6 +99,19 @@ const logJson = (prefix: string, data: Record<string, unknown>) => {
     console.log(prefix, data);
   }
 };
+
+type MediaSource = 'mic' | 'screen' | 'screen-audio' | 'camera';
+
+// Screen-share audio is a distinct track from the screen-share video so clients can consume,
+// route and volume-control each independently. Legacy clients label screen audio as "screen";
+// normalize those (and unknown/omitted sources) here so every consumer sees one stable value.
+const normalizeMediaSource = (source: unknown, kind?: unknown): MediaSource => {
+  if (source === 'screen' && kind === 'audio') return 'screen-audio';
+  if (source === 'mic' || source === 'screen' || source === 'screen-audio' || source === 'camera') {
+    return source;
+  }
+  return kind === 'audio' ? 'mic' : 'camera';
+};
 import crypto from 'node:crypto';
 import { consumeAdminKey, setAdminKeyEnabled } from '../admin';
 import fs from 'node:fs';
@@ -1866,9 +1879,12 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
           client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Join the drive channel before media signaling', request_id: requestId || null } }));
           return;
         }
-        if (type === 'produce' && payload.source === 'screen') {
-          client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Screen sharing is not allowed in drive channels', request_id: requestId || null } }));
-          return;
+        if (type === 'produce') {
+          const requestedSource = normalizeMediaSource(payload.source, payload.kind);
+          if (requestedSource === 'screen' || requestedSource === 'screen-audio') {
+            client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Screen sharing is not allowed in drive channels', request_id: requestId || null } }));
+            return;
+          }
         }
       }
     }
@@ -4324,15 +4340,16 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
   }));
 };
 
-const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: 'mic' | 'screen' | 'camera', request_id?: string }) => {
+const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: MediaSource, request_id?: string }) => {
   if (!client.userId) return;
   const { channel_id, transport_id, kind, rtpParameters, source = 'mic', request_id } = payload;
+  const normalizedSource: MediaSource = normalizeMediaSource(source, kind);
   console.log('[WebRTC][server][producer] produce request', {
     userId: client.userId,
     channel_id,
     transport_id,
     kind,
-    source,
+    source: normalizedSource,
     request_id: request_id ?? null,
     mid: rtpParameters?.mid ?? null,
     codecs: (rtpParameters?.codecs || []).map((codec: any) => codec?.mimeType),
@@ -4388,7 +4405,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
       kind,
       rtpParameters,
       appData: {
-        source,
+        source: normalizedSource,
         userId: client.userId
       }
     });
@@ -4398,14 +4415,14 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
       channel_id,
       transport_id,
       kind,
-      source,
+      source: normalizedSource,
       transportIceState: transport.iceState,
       transportDtlsState: transport.dtlsState,
       error,
     });
     client.ws.send(JSON.stringify({
       type: 'webrtc_error',
-      payload: { channel_id, transport_id, stage: 'produce', kind, source, message: (error as Error).message }
+      payload: { channel_id, transport_id, stage: 'produce', kind, source: normalizedSource, message: (error as Error).message }
     }));
     return;
   }
@@ -4425,7 +4442,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     channel_id,
     producerId: producer.id,
     kind: producer.kind,
-    source,
+    source: normalizedSource,
     transport_id,
   };
   if (typeof producer.on === 'function') {
@@ -4454,11 +4471,6 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
   // Voice mute/deafen flags should only gate microphone producers.
   // Screen-share audio must continue to flow so viewers can hear shared system audio,
   // and screen/camera video must not be paused by voice-state flags.
-  const normalizedSource: 'mic' | 'screen' | 'camera' =
-    source === 'mic' || source === 'screen' || source === 'camera'
-      ? source
-      : (kind === 'audio' ? 'mic' : 'camera');
-
   if (normalizedSource === 'mic' && (peer.isMuted || peer.isDeafened)) {
     await producer.pause();
   }
@@ -4478,7 +4490,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
 
   client.ws.send(JSON.stringify({
     type: 'produced',
-    payload: { channel_id, id: producer.id, source, request_id: request_id || null }
+    payload: { channel_id, id: producer.id, source: normalizedSource, request_id: request_id || null }
   }));
 
   // Broadcast new producer to others
@@ -4491,7 +4503,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
           producer_id: producer.id,
           user_id: client.userId,
           kind: producer.kind,
-          source
+          source: normalizedSource
         }
       });
     }
@@ -4517,10 +4529,7 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
   if (!producer) return;
 
   const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
-  const source: 'mic' | 'screen' | 'camera' =
-    producerSource === 'mic' || producerSource === 'screen' || producerSource === 'camera'
-      ? producerSource
-      : (producer.kind === 'audio' ? 'mic' : 'camera');
+  const source: MediaSource = normalizeMediaSource(producerSource, producer.kind);
 
   console.log('[WS DEBUG] Closing producer by client request', {
     userId: client.userId,
@@ -4538,6 +4547,7 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
       channel_id,
       producer_id,
       user_id: client.userId,
+      kind: producer.kind,
       source
     }
   });
@@ -4648,10 +4658,7 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
   }
 
   const producerSource = (producer?.appData as { source?: unknown } | undefined)?.source;
-  const source: 'mic' | 'screen' | 'camera' =
-    producerSource === 'mic' || producerSource === 'screen' || producerSource === 'camera'
-      ? producerSource
-      : (consumer.kind === 'audio' ? 'mic' : 'camera');
+  const source: MediaSource = normalizeMediaSource(producerSource, consumer.kind);
 
   peer.consumers.set(consumer.id, consumer);
 
@@ -4915,7 +4922,7 @@ const handleGetProducers = async (client: ClientConnection, payload: { channel_i
             producer_id: producerId,
             user_id: peerId,
             kind: producer.kind,
-            source: (producer.appData?.source as 'mic' | 'screen' | 'camera' | undefined) || (producer.kind === 'audio' ? 'mic' : 'camera')
+            source: normalizeMediaSource(producer.appData?.source, producer.kind)
           }
         }));
       }
@@ -5902,10 +5909,7 @@ const handleVoiceStateUpdate = async (client: ClientConnection, payload: { chann
 
     for (const producer of peer.producers.values()) {
       const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
-      const source: 'mic' | 'screen' | 'camera' =
-        producerSource === 'mic' || producerSource === 'screen' || producerSource === 'camera'
-          ? producerSource
-          : (producer.kind === 'audio' ? 'mic' : 'camera');
+      const source: MediaSource = normalizeMediaSource(producerSource, producer.kind);
 
       // Mute/deafen state must only gate microphone producers.
       // Pausing screen/camera producers causes remote video frame freeze/black screen.

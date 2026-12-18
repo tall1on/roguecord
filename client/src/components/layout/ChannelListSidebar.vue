@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
-import { Car, LocateFixed, Hash, Volume2, Settings, Link, Trash2, Plus, MicOff, Headphones, PhoneOff, Mic, Rss, MonitorUp, Folder, ChevronDown, ChevronRight, Moon, MinusCircle, Circle, EyeOff, Activity } from 'lucide-vue-next'
+import { Car, LocateFixed, Hash, Volume2, Settings, Link, Trash2, Plus, MicOff, Headphones, PhoneOff, Mic, Rss, MonitorUp, Camera, CameraOff, RotateCw, Folder, ChevronDown, ChevronRight, Moon, MinusCircle, Circle, EyeOff, Activity } from 'lucide-vue-next'
 import AppAvatar from '../common/AppAvatar.vue'
 import { useChatStore, type Channel, type PresenceStatus, type User } from '../../stores/chat'
 import { useWebRtcStore } from '../../stores/webrtc'
@@ -844,6 +844,7 @@ const openCreateCategoryFromContextMenu = () => {
 
 const isVoiceUserSpeaking = (userId: string) => webrtcStore.isUserSpeaking(userId)
 const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.has(userId)
+const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.has(userId)
 </script>
 
 <template>
@@ -942,6 +943,7 @@ const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.ha
                 <div class="flex items-center gap-1 ml-2">
                   <MicOff v-if="participant.isMuted || participant.isDeafened" class="w-3 h-3 text-red-400" />
                   <MonitorUp v-if="isUserScreenSharing(participant.id)" class="w-3.5 h-3.5 text-green-400" title="Screen sharing" />
+                  <Camera v-if="isUserCameraSharing(participant.id)" class="w-3.5 h-3.5 text-green-400" title="Camera sharing" />
                   <div v-if="participant.isDeafened" class="relative flex items-center justify-center">
                     <Headphones class="w-3 h-3 text-red-400" />
                     <div class="absolute w-3.5 h-[1.5px] bg-red-400 rotate-45 rounded-full"></div>
@@ -1015,6 +1017,7 @@ const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.ha
                 <div class="flex items-center gap-1 ml-2">
                   <MicOff v-if="participant.isMuted || participant.isDeafened" class="w-3 h-3 text-red-400" />
                   <MonitorUp v-if="isUserScreenSharing(participant.id)" class="w-3.5 h-3.5 text-green-400" title="Screen sharing" />
+                  <Camera v-if="isUserCameraSharing(participant.id)" class="w-3.5 h-3.5 text-green-400" title="Camera sharing" />
                   <div v-if="participant.isDeafened" class="relative flex items-center justify-center">
                     <Headphones class="w-3 h-3 text-red-400" />
                     <div class="absolute w-3.5 h-[1.5px] bg-red-400 rotate-45 rounded-full"></div>
@@ -1121,10 +1124,17 @@ const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.ha
             </div>
           </div>
         </div>
-        <button v-if="!webrtcStore.isDriveChannel" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors" :class="webrtcStore.screenProducer ? 'text-green-400 hover:text-green-300' : 'text-zinc-400 hover:text-zinc-300'" :title="webrtcStore.screenProducer ? 'Stop sharing screen' : 'Share screen'" @click.stop="webrtcStore.screenProducer ? webrtcStore.stopScreenShare() : webrtcStore.startScreenShare()">
+        <button v-if="!webrtcStore.isDriveChannel" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors" :class="webrtcStore.screenProducer ? 'text-green-400 hover:text-green-300' : 'text-zinc-400 hover:text-zinc-300'" :title="webrtcStore.screenProducer ? 'Stop sharing screen' : 'Share screen'" :aria-label="webrtcStore.screenProducer ? 'Stop sharing screen' : 'Share screen'" @click.stop="webrtcStore.screenProducer ? webrtcStore.stopScreenShare() : webrtcStore.startScreenShare()">
           <MonitorUp class="w-5 h-5" />
         </button>
-        <button v-else class="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors disabled:opacity-50" :disabled="!driveStore.joinedChannelId" :class="driveStore.isSharing ? 'text-green-400 hover:text-green-300' : 'text-zinc-400 hover:text-zinc-300'" :title="driveStore.isSharing ? 'Stop sharing GPS location' : 'Share GPS location'" :aria-label="driveStore.isSharing ? 'Stop sharing GPS location' : 'Share GPS location'" :aria-pressed="driveStore.isSharing" @click.stop="driveStore.isSharing ? driveStore.stopSharing() : driveStore.startSharing()">
+        <button v-if="!webrtcStore.isDriveChannel" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors disabled:opacity-50" :disabled="webrtcStore.cameraShareStarting" :class="webrtcStore.cameraProducer ? 'text-green-400 hover:text-green-300' : 'text-zinc-400 hover:text-zinc-300'" :title="webrtcStore.cameraProducer ? 'Stop sharing camera' : 'Share camera'" :aria-label="webrtcStore.cameraProducer ? 'Stop sharing camera' : 'Share camera'" :aria-pressed="Boolean(webrtcStore.cameraProducer)" @click.stop="webrtcStore.cameraProducer ? webrtcStore.stopCameraShare() : webrtcStore.startCameraShare()">
+          <CameraOff v-if="webrtcStore.cameraProducer" class="w-5 h-5" />
+          <Camera v-else class="w-5 h-5" />
+        </button>
+        <button v-if="!webrtcStore.isDriveChannel && webrtcStore.cameraProducer" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors text-zinc-400 hover:text-zinc-300" title="Rotate camera 90 degrees" aria-label="Rotate shared camera 90 degrees" @click.stop="webrtcStore.rotateCamera()">
+          <RotateCw class="w-4 h-4" />
+        </button>
+        <button v-else-if="webrtcStore.isDriveChannel" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors disabled:opacity-50" :disabled="!driveStore.joinedChannelId" :class="driveStore.isSharing ? 'text-green-400 hover:text-green-300' : 'text-zinc-400 hover:text-zinc-300'" :title="driveStore.isSharing ? 'Stop sharing GPS location' : 'Share GPS location'" :aria-label="driveStore.isSharing ? 'Stop sharing GPS location' : 'Share GPS location'" :aria-pressed="driveStore.isSharing" @click.stop="driveStore.isSharing ? driveStore.stopSharing() : driveStore.startSharing()">
           <LocateFixed class="w-5 h-5" />
         </button>
         <button class="w-7 h-7 shrink-0 flex items-center justify-center rounded-lg hover:bg-white/10 text-zinc-400 hover:text-red-400 transition-colors" title="Disconnect" @click.stop="webrtcStore.leaveVoiceChannel()">
@@ -1142,6 +1152,7 @@ const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.ha
       </button>
 
       <div v-if="webrtcStore.screenShareError" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ webrtcStore.screenShareError }}</div>
+      <div v-if="!webrtcStore.isDriveChannel && webrtcStore.cameraShareError" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ webrtcStore.cameraShareError }}</div>
       <div v-if="webrtcStore.isDriveChannel && driveStore.locationError" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ driveStore.locationError }}</div>
 
       <div v-if="showVoiceStats" class="voice-stats absolute bottom-[56px] left-2 w-64 bg-zinc-950 rounded-xl shadow-2xl border border-white/10 p-4 z-50">
