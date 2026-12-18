@@ -46,7 +46,8 @@ services:
       # WebRTC media traffic. This is NOT the nginx server_name.
       MEDIASOUP_ANNOUNCED_IP: ${MEDIASOUP_ANNOUNCED_IP:-127.0.0.1}
 
-      # UDP-only TURN relay via Coturn (leave TURN_URLS empty to disable TURN)
+      # UDP-only TURN relay via Coturn. TURN_URLS defaults to
+      # turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp when unset; set "off" to disable.
       TURN_URLS: ${TURN_URLS:-}
       TURN_USERNAME: ${TURN_USERNAME:-roguecord}
       TURN_PASSWORD: ${TURN_PASSWORD:-change-me}

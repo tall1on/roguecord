@@ -250,9 +250,9 @@ All variables are optional and have safe code defaults. The defaults below are t
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `TURN_URLS` | Comma-separated UDP-only TURN URLs, e.g. `turn:turn.example.com:3478?transport=udp`. Only `turn:` URLs with UDP transport are accepted; `turns:` and `transport=tcp` entries are ignored (no TCP fallback). Leave empty to disable TURN. | unset |
-| `TURN_USERNAME` | TURN long-term credential username; must match `user=` in Coturn's config. | unset |
-| `TURN_PASSWORD` | TURN long-term credential password; must match `user=` in Coturn's config. | unset |
+| `TURN_URLS` | Comma-separated UDP-only TURN URLs, e.g. `turn:turn.example.com:3478?transport=udp`. When empty and `MEDIASOUP_ANNOUNCED_IP` is a public host/IP, defaults to `turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp`. Set `off` to disable TURN. Only `turn:` URLs with UDP transport are accepted; `turns:` and `transport=tcp` entries are ignored (no TCP fallback). | derived from `MEDIASOUP_ANNOUNCED_IP` |
+| `TURN_USERNAME` | TURN long-term credential username; must match `user=` in Coturn's config. | `roguecord` |
+| `TURN_PASSWORD` | TURN long-term credential password; must match `user=` in Coturn's config. | `change-me` |
 | `TURN_ICE_TRANSPORT_POLICY` | `relay` forces all media through Coturn; `all` prefers direct UDP and uses Coturn's UDP relay as fallback. | `relay` |
 
 **RSS** (read in [`rssPolling.ts`](server/src/rssPolling.ts:227); not present in `.env.example`)
@@ -274,7 +274,7 @@ All variables are optional and have safe code defaults. The defaults below are t
 
 - WebRTC media is **UDP-only**: mediasoup opens UDP listeners only in `10000–10100` and advertises UDP candidates only. There is no TCP media fallback.
 - Set `MEDIASOUP_ANNOUNCED_IP` to the **public IP/hostname** clients use to reach the server; behind NAT this must be your public address, not `127.0.0.1`. When Coturn relay is enabled, Coturn must also be able to reach this address on `10000–10100/udp`.
-- For clients that must relay media through Coturn, configure `TURN_URLS` and credentials (see [TURN Relay (Coturn, UDP only)](#turn-relay-coturn-udp-only)). TURN over TCP/TLS is not offered.
+- WebRTC media can be relayed through Coturn over UDP. With a public `MEDIASOUP_ANNOUNCED_IP`, the default TURN URL is derived automatically as `turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp`; see [TURN Relay (Coturn, UDP only)](#turn-relay-coturn-udp-only). TURN over TCP/TLS is not offered.
 - The server speaks plain **HTTP/WS**. For production, terminate TLS with a reverse proxy (e.g. Caddy, nginx, or Traefik) in front of it so clients can connect over `https://` / `wss://` — this is how the hosted test endpoint is served.
 
 ## TURN Relay (Coturn, UDP only)
@@ -344,13 +344,17 @@ In `server/.env`:
 
 ```ini
 MEDIASOUP_ANNOUNCED_IP=YOUR_SERVER_PUBLIC_IP
-TURN_URLS=turn:YOUR_TURN_HOST:3478?transport=udp
+# Optional: TURN_URLS defaults to turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp
+# TURN_URLS=turn:YOUR_TURN_HOST:3478?transport=udp
+# TURN_URLS=off  # disable TURN (direct UDP only)
 TURN_USERNAME=roguecord
 TURN_PASSWORD=change-me
 TURN_ICE_TRANSPORT_POLICY=relay
 ```
 
 - `TURN_URLS` accepts a comma-separated list of `turn:` URLs. Only UDP transport is allowed; `turns:` and `transport=tcp` entries are ignored.
+- When `TURN_URLS` is empty and `MEDIASOUP_ANNOUNCED_IP` is a public host/IP, the default URL is `turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp`. If Coturn runs on the same public host on port `3478`, no URL config is needed. Set `TURN_URLS` explicitly when Coturn is on another host/port, or `TURN_URLS=off` to disable TURN. Loopback announced addresses (`127.0.0.1`, `localhost`) do not auto-enable TURN.
+- `TURN_USERNAME` and `TURN_PASSWORD` default to `roguecord` / `change-me`, matching `coturn/turnserver.conf`. Change both together in production.
 - `TURN_ICE_TRANSPORT_POLICY=relay` (the default when TURN is configured) forces all media through Coturn. Set it to `all` to prefer direct UDP and fall back to Coturn's UDP relay.
 - `MEDIASOUP_ANNOUNCED_IP` must be reachable from the Coturn host (and from clients when the policy is `all`).
 - Restart the server. On startup it logs `TURN relay enabled (UDP only, policy=relay): ...` when TURN is active.

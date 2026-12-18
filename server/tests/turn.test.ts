@@ -2,10 +2,28 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { getClientIceConfig, parseUdpTurnUrls } from '../src/turn';
 
-test('TURN config is optional when TURN_URLS is unset', () => {
+test('TURN config is optional when no public announced address is configured', () => {
   assert.deepEqual(getClientIceConfig({}), {});
+  assert.deepEqual(getClientIceConfig({ MEDIASOUP_ANNOUNCED_IP: '127.0.0.1' }), {});
+  assert.deepEqual(getClientIceConfig({ MEDIASOUP_ANNOUNCED_IP: 'localhost' }), {});
   assert.deepEqual(parseUdpTurnUrls(undefined), []);
   assert.deepEqual(parseUdpTurnUrls('   '), []);
+});
+
+test('TURN URLs default to turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp', () => {
+  assert.deepEqual(getClientIceConfig({ MEDIASOUP_ANNOUNCED_IP: 'rc.example.de' }), {
+    iceServers: [{
+      urls: ['turn:rc.example.de:3478?transport=udp'],
+      username: 'roguecord',
+      credential: 'change-me'
+    }],
+    iceTransportPolicy: 'relay'
+  });
+  assert.deepEqual(getClientIceConfig({ MEDIASOUP_ANNOUNCED_IP: '2001:db8::1' }).iceServers?.[0].urls, [
+    'turn:[2001:db8::1]:3478?transport=udp'
+  ]);
+  assert.deepEqual(getClientIceConfig({ MEDIASOUP_ANNOUNCED_IP: 'rc.example.de', TURN_URLS: 'off' }), {});
+  assert.deepEqual(getClientIceConfig({ MEDIASOUP_ANNOUNCED_IP: 'rc.example.de', TURN_URLS: 'turns:rc.example.de:5349' }), {});
 });
 
 test('only UDP turn: URLs are accepted and normalized', () => {
@@ -41,8 +59,19 @@ test('client ICE config uses UDP TURN credentials and relay policy by default', 
   });
 });
 
-test('client ICE config supports all policy and rejects missing credentials', () => {
+test('client ICE config uses defaults, supports all policy, and rejects partial credentials', () => {
   assert.deepEqual(getClientIceConfig({
+    TURN_URLS: 'turn:turn.example.com:3478?transport=udp'
+  }), {
+    iceServers: [{
+      urls: ['turn:turn.example.com:3478?transport=udp'],
+      username: 'roguecord',
+      credential: 'change-me'
+    }],
+    iceTransportPolicy: 'relay'
+  });
+
+  assert.equal(getClientIceConfig({
     TURN_URLS: 'turn:turn.example.com:3478?transport=udp',
     TURN_USERNAME: 'roguecord',
     TURN_PASSWORD: 'change-me',
@@ -56,6 +85,7 @@ test('client ICE config supports all policy and rejects missing credentials', ()
 
   assert.deepEqual(getClientIceConfig({
     TURN_URLS: 'turns:turn.example.com:5349,turn:turn.example.com:3478?transport=tcp',
+    MEDIASOUP_ANNOUNCED_IP: 'rc.example.de',
     TURN_USERNAME: 'roguecord',
     TURN_PASSWORD: 'change-me'
   }), {});

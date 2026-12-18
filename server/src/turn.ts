@@ -11,6 +11,32 @@ export type ClientIceConfig = {
   iceTransportPolicy?: IceTransportPolicy;
 };
 
+const DEFAULT_TURN_PORT = 3478;
+const DEFAULT_TURN_USERNAME = 'roguecord';
+const DEFAULT_TURN_PASSWORD = 'change-me';
+const TURN_DISABLED_VALUES = new Set(['off', 'none', 'disabled', 'false']);
+
+const isLoopbackOrWildcardHost = (host: string): boolean => {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === 'localhost'
+    || normalized.endsWith('.localhost')
+    || normalized === '0.0.0.0'
+    || normalized === '::'
+    || normalized === '::1'
+    || normalized.startsWith('127.');
+};
+
+const buildDefaultTurnUrl = (env: NodeJS.ProcessEnv): string => {
+  const announcedAddress = env.MEDIASOUP_ANNOUNCED_IP?.trim();
+  if (!announcedAddress || isLoopbackOrWildcardHost(announcedAddress)) {
+    return '';
+  }
+  const host = announcedAddress.includes(':') && !announcedAddress.startsWith('[')
+    ? `[${announcedAddress}]`
+    : announcedAddress;
+  return `turn:${host}:${DEFAULT_TURN_PORT}?transport=udp`;
+};
+
 const normalizeUdpTurnUrl = (rawUrl: string): string | null => {
   const value = rawUrl.trim();
   if (!value || /^turns:/i.test(value) || !/^turn:/i.test(value)) {
@@ -51,7 +77,12 @@ export function parseUdpTurnUrls(rawUrls: string | undefined): string[] {
 }
 
 export function getClientIceConfig(env: NodeJS.ProcessEnv = process.env): ClientIceConfig {
-  const rawUrls = env.TURN_URLS?.trim();
+  const rawUrlsSetting = env.TURN_URLS?.trim();
+  if (rawUrlsSetting && TURN_DISABLED_VALUES.has(rawUrlsSetting.toLowerCase())) {
+    return {};
+  }
+
+  const rawUrls = rawUrlsSetting || buildDefaultTurnUrl(env);
   if (!rawUrls) {
     return {};
   }
@@ -65,12 +96,14 @@ export function getClientIceConfig(env: NodeJS.ProcessEnv = process.env): Client
     return {};
   }
 
-  const username = env.TURN_USERNAME?.trim();
-  const credential = env.TURN_PASSWORD?.trim();
-  if (!username || !credential) {
-    console.warn('[TURN] TURN_URLS is set but TURN_USERNAME or TURN_PASSWORD is missing; TURN relay is disabled.');
+  const configuredUsername = env.TURN_USERNAME?.trim();
+  const configuredCredential = env.TURN_PASSWORD?.trim();
+  if (Boolean(configuredUsername) !== Boolean(configuredCredential)) {
+    console.warn('[TURN] TURN_USERNAME and TURN_PASSWORD must be set together; TURN relay is disabled.');
     return {};
   }
+  const username = configuredUsername || DEFAULT_TURN_USERNAME;
+  const credential = configuredCredential || DEFAULT_TURN_PASSWORD;
 
   const rawPolicy = (env.TURN_ICE_TRANSPORT_POLICY || 'relay').trim().toLowerCase();
   let iceTransportPolicy: IceTransportPolicy = 'relay';
