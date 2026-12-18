@@ -438,9 +438,14 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       })
 
       // Normalise the user's rotation choice into the encoded frames so every viewer and the
-      // recording see the same picture without per-client CSS transforms. Falls back to the raw
-      // track when the canvas pipeline is unavailable.
-      orientationStream = createOrientationAwareStream(requestedStream, { ...getPipelineOptions(), rotation: rotation.value })
+      // recording see the same picture without per-client CSS transforms. Regular voice cameras
+      // at 0° publish the raw camera track directly: resolution/FPS presets are applied through
+      // track constraints, so no canvas/WebCodecs re-encode is needed. This keeps native camera
+      // color metadata intact (important for SDR feeds on HDR displays) and skips extra work.
+      const needsOrientationPipeline = options.isDriveChannel() || rotation.value !== 0
+      orientationStream = needsOrientationPipeline
+        ? createOrientationAwareStream(requestedStream, { ...getPipelineOptions(), rotation: rotation.value })
+        : null
       const outputTrack = orientationStream?.stream.getVideoTracks()[0] ?? videoTrack
       outputTrack.contentHint = 'motion'
       const outputStream = orientationStream?.stream ?? requestedStream
@@ -530,12 +535,89 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     cleanup(false)
   }
 
+  const replacePublishedTrack = async (activeProducer: any, track: MediaStreamTrack): Promise<void> => {
+    if (typeof activeProducer?.replaceTrack !== 'function') return
+    await activeProducer.replaceTrack(track)
+  }
+
+  /** Creates the transform pipeline on demand when a raw (0°) voice camera is rotated. */
+  const ensureOrientationPipeline = () => {
+    if (orientationStream) {
+      orientationStream.setRotation(rotation.value)
+      return
+    }
+    const rawStream = stream.value
+    if (!rawStream) return
+    const pipeline = createOrientationAwareStream(rawStream, { ...getPipelineOptions(), rotation: rotation.value })
+    if (!pipeline) return
+
+    orientationStream = pipeline
+    const nextStream = pipeline.stream
+    const nextTrack = nextStream.getVideoTracks()[0] || null
+    if (nextTrack) nextTrack.contentHint = 'motion'
+    localOutput = nextStream
+
+    if (previewing.value) {
+      previewStream.value = nextStream
+      return
+    }
+
+    const userId = options.getUserId()
+    if (userId) options.setUserStream(userId, nextStream)
+    if (producer.value && nextTrack) {
+      void replacePublishedTrack(producer.value, nextTrack).catch((error: unknown) => {
+        console.warn('[WebRTC][camera] Failed to publish the rotated camera track:', error)
+      })
+    }
+  }
+
+  /** Removes the transform pipeline again once rotation returns to 0°/360° in voice channels. */
+  const switchToRawSource = () => {
+    const rawStream = stream.value
+    const rawTrack = rawStream?.getVideoTracks()[0] || null
+    if (!rawStream || !rawTrack) return
+    rawTrack.contentHint = 'motion'
+    const previousPipeline = orientationStream
+    orientationStream = null
+    localOutput = rawStream
+
+    if (previewing.value) {
+      previewStream.value = rawStream
+      previousPipeline?.dispose()
+      return
+    }
+
+    const userId = options.getUserId()
+    if (userId) options.setUserStream(userId, rawStream)
+    if (producer.value) {
+      void replacePublishedTrack(producer.value, rawTrack)
+        .catch((error: unknown) => {
+          console.warn('[WebRTC][camera] Failed to restore the raw camera track after rotation reset:', error)
+        })
+        .finally(() => { previousPipeline?.dispose() })
+    } else {
+      previousPipeline?.dispose()
+    }
+  }
+
   /** Cycles the camera rotation by 90 degrees and applies it to the live capture. */
   const rotate = (): CameraRotation => {
     rotation.value = normalizeCameraRotation(rotation.value + 90)
-    orientationStream?.setRotation(rotation.value)
     // Persist live adjustments, but keep first-run changes pending until the user confirms.
     if (hasConfiguredCameraRotation()) saveCameraRotation(rotation.value)
+
+    if (options.isDriveChannel()) {
+      orientationStream?.setRotation(rotation.value)
+      return rotation.value
+    }
+
+    if (rotation.value === 0) {
+      switchToRawSource()
+    } else if (orientationStream) {
+      orientationStream.setRotation(rotation.value)
+    } else {
+      ensureOrientationPipeline()
+    }
     return rotation.value
   }
 
