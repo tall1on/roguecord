@@ -45,6 +45,24 @@ const resolveMediaSource = (source: unknown, kind?: unknown): MediaSourceType =>
 
 const isScreenAudioSource = (source: unknown, kind?: unknown): boolean =>
   resolveMediaSource(source, kind) === 'screen-audio';
+
+// 4K/high-FPS streams accumulate playout delay when the receiver's adaptive jitter buffer grows.
+// Ask Chrome for its minimum safe buffering on remote video so latency does not drift upward;
+// browsers without the hint simply keep their defaults.
+const applyLowLatencyVideoReceiveHints = (consumer: any) => {
+  if (!consumer || consumer.kind !== 'video') return;
+  const receiver = consumer.rtpReceiver as Record<string, unknown> | undefined;
+  if (!receiver) return;
+  try {
+    if ('jitterBufferTarget' in receiver) {
+      receiver.jitterBufferTarget = 0;
+    } else if ('playoutDelayHint' in receiver) {
+      receiver.playoutDelayHint = 0;
+    }
+  } catch (_error) {
+    // Receiver hint unsupported or not ready yet; keep browser defaults.
+  }
+};
 type ScreenStreamFps = 15 | 30 | 60;
 type ScreenStreamResolution = 'source' | '1440p' | '1080p' | '720p' | '480p' | '4k' | '8k';
 
@@ -1380,8 +1398,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       const previousSpeakingUsers = speakingUserIds.value;
       const speakingChanged = nextSpeakingUsers.size !== previousSpeakingUsers.size
         || [...nextSpeakingUsers].some((userId) => !previousSpeakingUsers.has(userId));
-      speakingUserIds.value = nextSpeakingUsers;
+      // Only touch reactive state when the speaker set actually changes. Assigning every 120ms
+      // forced HomeView (including all video tiles) to re-render continuously during calls.
       if (speakingChanged) {
+        speakingUserIds.value = nextSpeakingUsers;
         webrtcLog('speaking', 'speaking users changed', {
           speakingUserIds: [...nextSpeakingUsers],
           detectorCount: speakingDetectors.size,
@@ -2404,6 +2424,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             kind: payload.kind,
             rtpParameters: payload.rtpParameters,
           });
+          applyLowLatencyVideoReceiveHints(consumer);
 
           pendingConsumerProducerIds.delete(payload.producer_id);
           consumers.value.set(consumer.id, consumer);

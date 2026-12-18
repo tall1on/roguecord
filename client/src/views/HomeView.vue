@@ -517,6 +517,10 @@ const setScreenVideoRef = (userId: string, video: HTMLVideoElement | null) => {
     return
   }
 
+  // Function refs are invoked on every parent render; skip redundant property writes for the same
+  // video element so a 4K stream is not disturbed by unrelated reactive updates.
+  if (screenVideoElements.get(userId) === video) return
+
   screenVideoElements.set(userId, video)
   video.controls = false
   syncScreenVideoAudioState(userId)
@@ -552,6 +556,7 @@ const setScreenContainerRef = (
     return
   }
 
+  if (screenContainerElements.get(userId) === el) return
   if (el instanceof HTMLElement) {
     screenContainerElements.set(userId, el)
   }
@@ -1961,7 +1966,7 @@ watch(
               />
 
               <div
-                class="screen-stream-overlay absolute bottom-3 left-3 right-3 z-20 flex items-center gap-3 rounded-xl border border-white/10 bg-zinc-950/90 backdrop-blur-md px-3 py-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 shadow-xl"
+                class="screen-stream-overlay absolute bottom-3 left-3 right-3 z-20 flex items-center gap-3 rounded-xl border border-white/10 bg-zinc-950/95 px-3 py-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 shadow-xl"
                 @click.stop
                 @contextmenu.stop
               >
@@ -2021,7 +2026,7 @@ watch(
         </section>
       </main>
 
-      <div class="absolute bottom-4 left-1/2 z-30 w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 rounded-2xl border border-white/10 bg-zinc-950/92 px-4 py-3 shadow-2xl backdrop-blur-md">
+      <div class="absolute bottom-4 left-1/2 z-30 w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 rounded-2xl border border-white/10 bg-zinc-950/95 px-4 py-3 shadow-2xl">
         <div class="flex items-center justify-between gap-4">
           <div class="min-w-0">
             <p class="text-[11px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Voice panel</p>
