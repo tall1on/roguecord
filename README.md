@@ -246,6 +246,15 @@ All variables are optional and have safe code defaults. The defaults below are t
 | `MEDIA_WEBRTC_MAX_INCOMING_BITRATE_BPS` | Max incoming WebRTC transport bitrate, bps. | `50000000` |
 | `MEDIA_WEBRTC_INITIAL_OUTGOING_BITRATE_BPS` | Initial outgoing WebRTC transport bitrate, bps. | `100000000` |
 
+**TURN / Coturn (UDP only)** (read in [`turn.ts`](server/src/turn.ts:1) when media transports are created)
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `TURN_URLS` | Comma-separated UDP-only TURN URLs, e.g. `turn:turn.example.com:3478?transport=udp`. Only `turn:` URLs with UDP transport are accepted; `turns:` and `transport=tcp` entries are ignored (no TCP fallback). Leave empty to disable TURN. | unset |
+| `TURN_USERNAME` | TURN long-term credential username; must match `user=` in Coturn's config. | unset |
+| `TURN_PASSWORD` | TURN long-term credential password; must match `user=` in Coturn's config. | unset |
+| `TURN_ICE_TRANSPORT_POLICY` | `relay` forces all media through Coturn; `all` prefers direct UDP and uses Coturn's UDP relay as fallback. | `relay` |
+
 **RSS** (read in [`rssPolling.ts`](server/src/rssPolling.ts:227); not present in `.env.example`)
 
 | Variable | Description | Default |
@@ -259,10 +268,94 @@ All variables are optional and have safe code defaults. The defaults below are t
 | Purpose | Port(s) | Notes |
 |---------|---------|-------|
 | HTTP + WebSocket | `PORT` (default `1337`, TCP) | Client signaling and static/media serving on a single listener. |
-| Mediasoup WebRTC | `10000–10100` (UDP/TCP) | Voice and screen-sharing media. Open this range in your firewall. |
+| Mediasoup WebRTC | `10000–10100` (UDP only) | Voice and screen-sharing media. TCP fallback is disabled. |
+| Coturn TURN listener | `3478` (UDP) | UDP-only TURN endpoint when Coturn relay is enabled. |
+| Coturn relay range | `49152–65535` (UDP) | Matches `min-port`/`max-port` in `coturn/turnserver.conf`. |
 
-- Set `MEDIASOUP_ANNOUNCED_IP` to the **public IP/hostname** clients use to reach the server; behind NAT this must be your public address, not `127.0.0.1`, or remote WebRTC media will fail to connect.
+- WebRTC media is **UDP-only**: mediasoup opens UDP listeners only in `10000–10100` and advertises UDP candidates only. There is no TCP media fallback.
+- Set `MEDIASOUP_ANNOUNCED_IP` to the **public IP/hostname** clients use to reach the server; behind NAT this must be your public address, not `127.0.0.1`. When Coturn relay is enabled, Coturn must also be able to reach this address on `10000–10100/udp`.
+- For clients that must relay media through Coturn, configure `TURN_URLS` and credentials (see [TURN Relay (Coturn, UDP only)](#turn-relay-coturn-udp-only)). TURN over TCP/TLS is not offered.
 - The server speaks plain **HTTP/WS**. For production, terminate TLS with a reverse proxy (e.g. Caddy, nginx, or Traefik) in front of it so clients can connect over `https://` / `wss://` — this is how the hosted test endpoint is served.
+
+## TURN Relay (Coturn, UDP only)
+
+RogueCord can relay all WebRTC media through a Coturn TURN server over UDP. Only UDP is supported end-to-end: mediasoup has no TCP listener or TCP candidates, Coturn is configured without TCP/TLS listeners or TCP relay, and the server only hands UDP `turn:` URLs to clients. There is no TCP fallback.
+
+### 1. Coturn configuration (copy-paste fast start)
+
+The ready-to-use example lives in [`coturn/turnserver.conf`](coturn/turnserver.conf:1). Edit it if needed and copy it into place:
+
+```bash
+sudo cp coturn/turnserver.conf /etc/turnserver.conf
+```
+
+> On distributions that read `/etc/coturn/turnserver.conf`, copy it there instead.
+
+```ini
+listening-port=3478
+min-port=49152
+max-port=65535
+
+# UDP-only: no TCP/TLS listeners, no TCP relay.
+no-tcp
+no-tls
+no-tcp-relay
+
+# Must match TURN_USERNAME / TURN_PASSWORD in server/.env.
+lt-cred-mech
+realm=roguecord
+user=roguecord:change-me
+
+fingerprint
+stale-nonce=600
+no-multicast-peers
+
+# Uncomment and set when Coturn is behind NAT:
+# external-ip=YOUR_PUBLIC_IP
+```
+
+Change the username and password in production. If your server has a 1:1 NAT public IP, set `external-ip` (for example `external-ip=203.0.113.10` or `external-ip=203.0.113.10/10.0.0.5`).
+
+Enable and restart Coturn:
+
+```bash
+# Debian/Ubuntu: make sure the service is enabled
+sudo sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn
+sudo systemctl enable --now coturn
+sudo systemctl restart coturn
+```
+
+Open only the UDP ports you need:
+
+```bash
+sudo ufw allow 3478/udp
+sudo ufw allow 49152:65535/udp
+sudo ufw allow 10000:10100/udp
+```
+
+- `3478/udp`: TURN listener for clients.
+- `49152–65535/udp`: Coturn relay allocations (`min-port`..`max-port`). If you narrow this range in `turnserver.conf`, open the same range.
+- `10000–10100/udp`: mediasoup UDP media range; Coturn must be able to reach the RogueCord server on this range.
+- Do not open Coturn TCP/TLS ports; those listeners are disabled.
+
+### 2. Server configuration
+
+In `server/.env`:
+
+```ini
+MEDIASOUP_ANNOUNCED_IP=YOUR_SERVER_PUBLIC_IP
+TURN_URLS=turn:YOUR_TURN_HOST:3478?transport=udp
+TURN_USERNAME=roguecord
+TURN_PASSWORD=change-me
+TURN_ICE_TRANSPORT_POLICY=relay
+```
+
+- `TURN_URLS` accepts a comma-separated list of `turn:` URLs. Only UDP transport is allowed; `turns:` and `transport=tcp` entries are ignored.
+- `TURN_ICE_TRANSPORT_POLICY=relay` (the default when TURN is configured) forces all media through Coturn. Set it to `all` to prefer direct UDP and fall back to Coturn's UDP relay.
+- `MEDIASOUP_ANNOUNCED_IP` must be reachable from the Coturn host (and from clients when the policy is `all`).
+- Restart the server. On startup it logs `TURN relay enabled (UDP only, policy=relay): ...` when TURN is active.
+
+Media path with relay policy: client → `YOUR_TURN_HOST:3478/udp` → Coturn relay port (`49152–65535/udp`) → mediasoup (`MEDIASOUP_ANNOUNCED_IP:10000–10100/udp`).
 
 ## Docker (server only)
 
@@ -289,7 +382,7 @@ The SQLite database and uploaded files are persisted on the host at `/srv/roguec
 sudo mkdir -p /srv/roguecord/data && sudo chown 1000:1000 /srv/roguecord/data
 ```
 
-The HTTP/WS port (`1337`) and the WebRTC media range (`10000–10100`, UDP + TCP) are published; open the WebRTC range in your firewall.
+The HTTP/WS port (`1337`) and the WebRTC media range (`10000–10100`, UDP only) are published; open the WebRTC range in your firewall. To relay media through Coturn, set `TURN_URLS`, `TURN_USERNAME`, and `TURN_PASSWORD` in the same `.env` file (they are passed through to the server container).
 
 ### Prebuilt image (CI)
 
@@ -376,7 +469,7 @@ After S3 is activated, RogueCord migrates existing `data_dir` files to S3 in the
 <details>
 <summary><strong>Voice connects but participants can't hear each other</strong></summary>
 
-Mediasoup media uses UDP/TCP ports `10000–10100`. Make sure that range is open in your firewall and that `MEDIASOUP_ANNOUNCED_IP` is set to a public IP/hostname clients can reach. Behind NAT, the announced IP must be your public address — not `127.0.0.1`.
+Mediasoup media uses UDP-only ports `10000–10100`. Make sure that range is open in your firewall and that `MEDIASOUP_ANNOUNCED_IP` is set to a public IP/hostname clients (and Coturn, if used) can reach. Behind NAT, the announced IP must be your public address — not `127.0.0.1`. TCP media fallback is disabled; configure Coturn as described in [TURN Relay (Coturn, UDP only)](#turn-relay-coturn-udp-only) if clients need relayed UDP media.
 </details>
 
 <details>

@@ -6,6 +6,7 @@ import {WebSocketServer} from 'ws';
 import dotenv from 'dotenv';
 import {db, channelsSchemaReady, dataDir} from './db';
 import {createWorker} from './mediasoup';
+import {getClientIceConfig} from './turn';
 import {connectionManager} from './ws/connectionManager';
 import {handleMessage, handleClientDisconnect} from './ws/handlers';
 import { setAdminKeyEnabled } from './admin';
@@ -635,6 +636,11 @@ async function startServer() {
     server.listen(PORT, HOST, async () => {
         console.log(`HTTP Server listening on http://${HOST}:${PORT}`);
         console.log(`WebSocket Server listening on ws://${HOST}:${PORT}`);
+        const iceConfig = getClientIceConfig();
+        if (iceConfig.iceServers?.length) {
+            const urls = iceConfig.iceServers.flatMap((server) => server.urls);
+            console.log(`TURN relay enabled (UDP only, policy=${iceConfig.iceTransportPolicy}): ${urls.join(', ')}`);
+        }
         try {
             await migrateLegacyUserAvatarDataUrls();
         } catch (error) {

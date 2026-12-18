@@ -193,16 +193,10 @@ export async function createWebRtcTransport(router: Router): Promise<WebRtcTrans
         ip: listenIp,
         announcedAddress: announcedAddress,
         portRange: { min: 10000, max: 10100 }
-      },
-      {
-        protocol: 'tcp',
-        ip: listenIp,
-        announcedAddress: announcedAddress,
-        portRange: { min: 10000, max: 10100 }
       }
     ],
     enableUdp: true,
-    enableTcp: true,
+    enableTcp: false,
     preferUdp: true,
     initialAvailableOutgoingBitrate: TRANSPORT_INITIAL_OUTGOING_BITRATE_BPS,
   });

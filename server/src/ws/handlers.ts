@@ -83,6 +83,7 @@ import {
   registerPersistedS3ConfigResolver
 } from '../models';
 import { getOrCreateRoom, getPeer, createWebRtcTransport, rooms } from '../mediasoup';
+import { getClientIceConfig } from '../turn';
 import { logVoiceCallEnded } from '../voice/callTimer';
 import crypto from 'node:crypto';
 import { consumeAdminKey, setAdminKeyEnabled } from '../admin';
@@ -4122,6 +4123,7 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
   
   peer.transports.set(transport.id, transport);
 
+  const iceConfig = getClientIceConfig();
   client.ws.send(JSON.stringify({
     type: 'webrtc_transport_created',
     payload: {
@@ -4132,7 +4134,8 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
         iceParameters: transport.iceParameters,
         iceCandidates: transport.iceCandidates,
         dtlsParameters: transport.dtlsParameters,
-      }
+      },
+      ...iceConfig
     }
   }));
 };

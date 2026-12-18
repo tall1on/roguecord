@@ -1543,6 +1543,22 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
   };
 
+  const buildTransportOptions = (payload: any) => {
+    const transportOptions = { ...(payload.transportOptions || {}) };
+    if (Array.isArray(transportOptions.iceCandidates)) {
+      transportOptions.iceCandidates = transportOptions.iceCandidates.filter(
+        (candidate: any) => typeof candidate?.protocol !== 'string' || candidate.protocol.toLowerCase() === 'udp'
+      );
+    }
+    if (Array.isArray(payload.iceServers) && payload.iceServers.length > 0) {
+      transportOptions.iceServers = payload.iceServers;
+    }
+    if (payload.iceTransportPolicy === 'relay' || payload.iceTransportPolicy === 'all') {
+      transportOptions.iceTransportPolicy = payload.iceTransportPolicy;
+    }
+    return transportOptions;
+  };
+
   const joinVoiceChannel = (channelId: string) => {
     if (activeVoiceChannelId.value === channelId) {
       return;
@@ -1840,7 +1856,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         if (payload.channel_id !== activeVoiceChannelId.value || !device.value) return;
         
         if (payload.direction === 'send') {
-          sendTransport.value = device.value.createSendTransport(payload.transportOptions);
+          sendTransport.value = device.value.createSendTransport(buildTransportOptions(payload));
           
           sendTransport.value.on('connect', ({ dtlsParameters }: any, callback: any, _errback: any) => {
             chatStore.send('connect_webrtc_transport', {
@@ -1948,7 +1964,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           if (cameraShareDetached.value) void resumeCameraShare();
 
         } else if (payload.direction === 'recv') {
-          recvTransport.value = device.value.createRecvTransport(payload.transportOptions);
+          recvTransport.value = device.value.createRecvTransport(buildTransportOptions(payload));
           
           recvTransport.value.on('connect', ({ dtlsParameters }: any, callback: any, _errback: any) => {
             chatStore.send('connect_webrtc_transport', {
