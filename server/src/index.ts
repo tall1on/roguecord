@@ -5,7 +5,7 @@ import { pipeline } from 'node:stream/promises';
 import {WebSocketServer} from 'ws';
 import dotenv from 'dotenv';
 import {db, channelsSchemaReady, dataDir} from './db';
-import {createWorker} from './mediasoup';
+import {createWorker, logMediasoupNetworkConfig} from './mediasoup';
 import {getClientIceConfig} from './turn';
 import {connectionManager} from './ws/connectionManager';
 import {handleMessage, handleClientDisconnect} from './ws/handlers';
@@ -649,6 +649,7 @@ async function startServer() {
         try {
             await createWorker();
             console.log('Mediasoup worker created successfully');
+            await logMediasoupNetworkConfig();
         } catch (error) {
             console.error('Failed to create Mediasoup worker:', error);
         }

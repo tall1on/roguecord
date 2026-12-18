@@ -4170,13 +4170,14 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
   }
   
   const peer = getPeer(room, client.userId);
+  const iceConfig = getClientIceConfig();
   let transport;
   try {
     transport = await createWebRtcTransport(room.router, {
       channel_id,
       userId: client.userId,
       direction,
-    });
+    }, { iceConfig });
   } catch (error) {
     console.error('[WebRTC][server][transport] createWebRtcTransport failed', {
       userId: client.userId,
@@ -4204,7 +4205,6 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
   peer.transports.set(transport.id, transport);
   peer.transportDirections.set(transport.id, direction);
 
-  const iceConfig = getClientIceConfig();
   console.log('[WebRTC][server][transport] sending webrtc_transport_created', {
     userId: client.userId,
     channel_id,

@@ -2427,33 +2427,35 @@ const remoteSource = producerToSource.get(payload.producer_id) || ((payload.kind
               remoteSource,
             });
           });
-          consumer.track.addEventListener('mute', () => {
-            webrtcWarn('consume', 'remote track muted', {
-              consumerId: consumer.id,
-              producerId: payload.producer_id,
-              remoteSource,
-              kind: consumer.track.kind,
-              readyState: consumer.track.readyState,
+          if (typeof consumer.track.addEventListener === 'function') {
+            consumer.track.addEventListener('mute', () => {
+              webrtcWarn('consume', 'remote track muted', {
+                consumerId: consumer.id,
+                producerId: payload.producer_id,
+                remoteSource,
+                kind: consumer.track.kind,
+                readyState: consumer.track.readyState,
+              });
             });
-          });
-          consumer.track.addEventListener('unmute', () => {
-            webrtcLog('consume', 'remote track unmuted', {
-              consumerId: consumer.id,
-              producerId: payload.producer_id,
-              remoteSource,
-              kind: consumer.track.kind,
-              readyState: consumer.track.readyState,
+            consumer.track.addEventListener('unmute', () => {
+              webrtcLog('consume', 'remote track unmuted', {
+                consumerId: consumer.id,
+                producerId: payload.producer_id,
+                remoteSource,
+                kind: consumer.track.kind,
+                readyState: consumer.track.readyState,
+              });
             });
-          });
-          consumer.track.addEventListener('ended', () => {
-            webrtcWarn('consume', 'remote track ended', {
-              consumerId: consumer.id,
-              producerId: payload.producer_id,
-              remoteSource,
-              kind: consumer.track.kind,
-              readyState: consumer.track.readyState,
+            consumer.track.addEventListener('ended', () => {
+              webrtcWarn('consume', 'remote track ended', {
+                consumerId: consumer.id,
+                producerId: payload.producer_id,
+                remoteSource,
+                kind: consumer.track.kind,
+                readyState: consumer.track.readyState,
+              });
             });
-          });
+          }
 
           if (remoteSource === 'screen' && remoteUserId) {
             for (const [existingConsumerId, existingProducerId] of consumerToProducer.entries()) {
