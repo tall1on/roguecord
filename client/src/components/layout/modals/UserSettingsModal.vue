@@ -715,8 +715,8 @@ onBeforeUnmount(() => {
           <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
             <label class="flex items-center justify-between cursor-pointer group mb-4 pb-4 border-b border-white/5">
               <div>
-                <span class="text-sm font-medium text-zinc-200 group-hover:text-white transition-colors">Browser Built-in Audio Processing</span>
-                <p class="text-xs text-zinc-500 mt-1">Let the browser try to clean up your voice automatically.</p>
+                <span class="text-sm font-medium text-zinc-200 group-hover:text-white transition-colors">Audio Processing</span>
+                <p class="text-xs text-zinc-500 mt-1">Clean up your voice with WebRTC echo cancellation, neural noise suppression, and automatic gain control.</p>
               </div>
               <div class="relative inline-flex items-center cursor-pointer">
                 <input type="checkbox" :checked="webrtcStore.browserAudioProcessingEnabled" @change="handleBrowserAudioProcessingToggle" class="sr-only peer" />
@@ -726,7 +726,7 @@ onBeforeUnmount(() => {
 
             <div class="space-y-4 mb-6 pl-2" :class="{ 'opacity-50 pointer-events-none': !webrtcStore.browserAudioProcessingEnabled }">
               <label class="flex items-center justify-between cursor-pointer group">
-                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Echo Cancellation</span>
+                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">WebRTC Echo Cancellation</span>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" :checked="webrtcStore.echoCancellationEnabled" @change="handleEchoCancellationToggle" class="sr-only peer" />
                   <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
@@ -734,7 +734,7 @@ onBeforeUnmount(() => {
               </label>
               
               <label class="flex items-center justify-between cursor-pointer group">
-                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Noise Suppression</span>
+                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Neural Noise Suppression (GTCRN)</span>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" :checked="webrtcStore.noiseSuppressionEnabled" @change="handleNoiseSuppressionToggle" class="sr-only peer" />
                   <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
@@ -754,7 +754,7 @@ onBeforeUnmount(() => {
               <label class="flex items-center justify-between cursor-pointer group mb-4">
                 <div>
                   <span class="text-sm font-medium text-zinc-200 group-hover:text-white transition-colors">Enable Noise Gate</span>
-                  <p class="text-xs text-zinc-500 mt-1">Automatically mute your mic when you aren't talking.</p>
+                  <p class="text-xs text-zinc-500 mt-1">Soft gate attenuates background noise during pauses.</p>
                 </div>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" :checked="webrtcStore.noiseGateEnabled" @change="handleNoiseGateToggle" class="sr-only peer" />

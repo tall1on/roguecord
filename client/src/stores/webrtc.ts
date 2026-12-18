@@ -4,6 +4,7 @@ import { Device } from 'mediasoup-client';
 import { useChatStore } from './chat';
 import { useDriveCameraShare } from '../composables/useDriveCameraShare';
 import { useWakeLock } from '../composables/useWakeLock';
+import type { AudioProcessingPipeline } from '../audio/AudioProcessingPipeline';
 import {
   attachTransportDebugLogging,
   collectTransportAnalytics,
@@ -950,7 +951,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const selectedOutputDeviceId = ref<string>('default');
   const inputVolume = ref<number>(100);
   const outputVolume = ref<number>(100);
-  const noiseGateEnabled = ref<boolean>(false);
+  const noiseGateEnabled = ref<boolean>(true);
   const noiseGateThreshold = ref<number>(35);
   const micLevel = ref<number>(0);
   const browserAudioProcessingEnabled = ref<boolean>(true);
@@ -967,13 +968,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   let lastBytesReceived = 0;
   let lastStatsTime = 0;
   const analyticsPreviousSamples: StatsPreviousSamples = new Map();
-  let rawInputStream: MediaStream | null = null;
-  let processedInputStream: MediaStream | null = null;
-  let audioContext: AudioContext | null = null;
-  let inputGainNode: GainNode | null = null;
-  let gateGainNode: GainNode | null = null;
-  let analyserNode: AnalyserNode | null = null;
-  let meterInterval: number | null = null;
+  let audioPipeline: AudioProcessingPipeline | null = null;
+  let localAudioGeneration = 0;
   let deviceChangeBound = false;
 
   const applyStoredAudioSettings = () => {
@@ -983,87 +979,28 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     autoGainControlEnabled.value = JSON.parse(localStorage.getItem('audio:auto_gain_control') ?? 'true');
   };
 
-  const cleanupAudioGraph = async () => {
-    if (meterInterval) {
-      clearInterval(meterInterval);
-      meterInterval = null;
-    }
-
+  const destroyAudioPipeline = async () => {
+    const pipeline = audioPipeline;
+    audioPipeline = null;
     micLevel.value = 0;
 
-    if (audioContext) {
-      try {
-        await audioContext.close();
-      } catch (error) {
-        console.error('Failed to close audio context:', error);
-      }
-    }
+    if (!pipeline) return;
 
-    audioContext = null;
-    inputGainNode = null;
-    gateGainNode = null;
-    analyserNode = null;
+    try {
+      await pipeline.destroy();
+    } catch (error) {
+      console.error('Failed to destroy audio pipeline:', error);
+    }
   };
 
   const stopLocalInput = async () => {
-    if (rawInputStream) {
-      rawInputStream.getTracks().forEach(track => track.stop());
-      rawInputStream = null;
-    }
-
-    if (processedInputStream) {
-      processedInputStream.getTracks().forEach(track => track.stop());
-      processedInputStream = null;
-    }
+    localAudioGeneration += 1;
+    await destroyAudioPipeline();
 
     if (localStream.value) {
       localStream.value.getTracks().forEach(track => track.stop());
       localStream.value = null;
     }
-
-    await cleanupAudioGraph();
-  };
-
-  const gateThresholdToRms = (thresholdPercent: number) => {
-    // Converts 0-100 UI value to a practical RMS threshold.
-    return 0.003 + (Math.max(0, Math.min(100, thresholdPercent)) / 100) * 0.06;
-  };
-
-  const startMicLevelAndGateLoop = () => {
-    if (!audioContext || !analyserNode || !gateGainNode) return;
-
-    if (meterInterval) {
-      clearInterval(meterInterval);
-      meterInterval = null;
-    }
-
-    const samples = new Float32Array(analyserNode.fftSize);
-
-    meterInterval = window.setInterval(() => {
-      if (!audioContext || !analyserNode || !gateGainNode) return;
-
-      analyserNode.getFloatTimeDomainData(samples);
-      let sumSquares = 0;
-      for (let i = 0; i < samples.length; i++) {
-        const sample = samples[i] ?? 0;
-        sumSquares += sample * sample;
-      }
-
-      const rms = Math.sqrt(sumSquares / samples.length);
-      micLevel.value = Math.min(100, Math.round(rms * 380));
-
-      const gateShouldBeOpen =
-        !noiseGateEnabled.value ||
-        isMuted.value ||
-        isDeafened.value ||
-        rms >= gateThresholdToRms(noiseGateThreshold.value);
-
-      gateGainNode.gain.setTargetAtTime(
-        gateShouldBeOpen ? 1 : 0,
-        audioContext.currentTime,
-        gateShouldBeOpen ? 0.015 : 0.08
-      );
-    }, 60);
   };
 
   const applyOutputSettingsToAudioElement = async (audio: AudioElementWithSinkId) => {
@@ -1108,64 +1045,105 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const createLocalAudioTrack = async (): Promise<MediaStreamTrack | null> => {
-    await cleanupAudioGraph();
+    const generation = ++localAudioGeneration;
+    await destroyAudioPipeline();
 
-    if (rawInputStream) {
-      rawInputStream.getTracks().forEach(track => track.stop());
-      rawInputStream = null;
-    }
-    if (processedInputStream) {
-      processedInputStream.getTracks().forEach(track => track.stop());
-      processedInputStream = null;
+    if (localStream.value) {
+      localStream.value.getTracks().forEach(track => track.stop());
+      localStream.value = null;
     }
 
     const requestedDeviceId = selectedInputDeviceId.value;
+    const processingEnabled = browserAudioProcessingEnabled.value;
+    const echoCancellationRequested = processingEnabled && echoCancellationEnabled.value;
     const audioConstraints: MediaTrackConstraints = {
-      echoCancellation: browserAudioProcessingEnabled.value && echoCancellationEnabled.value,
-      noiseSuppression: browserAudioProcessingEnabled.value && noiseSuppressionEnabled.value,
-      autoGainControl: browserAudioProcessingEnabled.value && autoGainControlEnabled.value
+      echoCancellation: echoCancellationRequested,
+      noiseSuppression: false,
+      autoGainControl: false,
+      channelCount: { ideal: 1 }
     };
 
     if (requestedDeviceId && requestedDeviceId !== 'default') {
       audioConstraints.deviceId = { exact: requestedDeviceId };
     }
 
-    rawInputStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
+    const rawStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
 
-    if (!rawInputStream) return null;
-
-    const rawTrack = rawInputStream.getAudioTracks()[0];
-    if (!rawTrack) return null;
-
-    audioContext = new AudioContext();
-    const sourceNode = audioContext.createMediaStreamSource(rawInputStream);
-    inputGainNode = audioContext.createGain();
-    gateGainNode = audioContext.createGain();
-    analyserNode = audioContext.createAnalyser();
-    analyserNode.fftSize = 1024;
-    const destinationNode = audioContext.createMediaStreamDestination();
-
-    inputGainNode.gain.value = Math.max(0, Math.min(2, inputVolume.value / 100));
-    gateGainNode.gain.value = 1;
-
-    sourceNode.connect(inputGainNode);
-    inputGainNode.connect(gateGainNode);
-    gateGainNode.connect(destinationNode);
-    sourceNode.connect(analyserNode);
-
-    processedInputStream = destinationNode.stream;
-    localStream.value = processedInputStream;
-
-    startMicLevelAndGateLoop();
-
-    const processedTrack = processedInputStream.getAudioTracks()[0];
-    if (!processedTrack) return rawTrack;
-
-    if (isMuted.value || isDeafened.value) {
-      processedTrack.enabled = false;
+    if (generation !== localAudioGeneration) {
+      rawStream.getTracks().forEach(track => track.stop());
+      return null;
     }
 
-    return processedTrack;
+    const rawTrack = rawStream.getAudioTracks()[0];
+    if (!rawTrack) {
+      rawStream.getTracks().forEach(track => track.stop());
+      return null;
+    }
+
+    let pipeline: AudioProcessingPipeline | null = null;
+
+    try {
+      const { AudioProcessingPipeline: Pipeline } = await import('../audio/AudioProcessingPipeline');
+
+      if (generation !== localAudioGeneration) {
+        rawStream.getTracks().forEach(track => track.stop());
+        return null;
+      }
+
+      pipeline = await Pipeline.create({
+        sourceStream: rawStream,
+        inputGain: inputVolume.value / 100,
+        neuralNoiseSuppressionEnabled: processingEnabled && noiseSuppressionEnabled.value,
+        autoGainControlEnabled: processingEnabled && autoGainControlEnabled.value,
+        gateEnabled: noiseGateEnabled.value,
+        gateThresholdPercent: noiseGateThreshold.value,
+        onLevel: (level) => {
+          if (pipeline && audioPipeline === pipeline) {
+            micLevel.value = level;
+          }
+        }
+      });
+
+      if (generation !== localAudioGeneration) {
+        await pipeline.destroy();
+        return null;
+      }
+
+      audioPipeline = pipeline;
+      localStream.value = pipeline.outputStream;
+
+      const processedTrack = pipeline.outputTrack;
+      if (isMuted.value || isDeafened.value) {
+        processedTrack.enabled = false;
+      }
+
+      webrtcLog('audio', 'local audio processing pipeline ready', {
+        sampleRate: pipeline.sampleRate,
+        contextState: pipeline.contextState,
+        neuralNoiseSuppressionActive: pipeline.neuralNoiseSuppressionActive,
+        softGateActive: pipeline.softGateActive,
+        echoCancellationRequested,
+        inputGain: inputVolume.value / 100,
+        autoGainControlEnabled: processingEnabled && autoGainControlEnabled.value,
+        noiseGateEnabled: noiseGateEnabled.value,
+        noiseGateThreshold: noiseGateThreshold.value
+      });
+
+      return processedTrack;
+    } catch (error) {
+      webrtcError('audio', 'Failed to start audio processing pipeline; falling back to raw microphone track', { error });
+
+      if (generation !== localAudioGeneration) {
+        rawStream.getTracks().forEach(track => track.stop());
+        return null;
+      }
+
+      localStream.value = rawStream;
+      if (isMuted.value || isDeafened.value) {
+        rawTrack.enabled = false;
+      }
+      return rawTrack;
+    }
   };
 
   const replaceProducerTrack = async () => {
@@ -1194,6 +1172,13 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const isMicSuppressed = () => isMuted.value || isDeafened.value;
+
+  const refreshActiveLocalAudio = () => {
+    if (!activeVoiceChannelId.value || !sendTransport.value || isMicSuppressed()) return;
+    void replaceProducerTrack().catch((error) => {
+      webrtcError('audio', 'Failed to reacquire microphone after audio setting change', { error });
+    });
+  };
 
   // While muted/deafened the browser microphone is fully released: an open capture stream makes the
   // OS/browser treat this as an active call and duck or silence other media playback.
@@ -1256,9 +1241,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const setInputVolume = (value: number) => {
     inputVolume.value = Math.max(0, Math.min(200, value));
-    if (inputGainNode && audioContext) {
-      inputGainNode.gain.setTargetAtTime(inputVolume.value / 100, audioContext.currentTime, 0.01);
-    }
+    audioPipeline?.setInputGain(inputVolume.value / 100);
   };
 
   const setOutputVolume = (value: number) => {
@@ -1268,33 +1251,38 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const setNoiseGateEnabled = (enabled: boolean) => {
     noiseGateEnabled.value = enabled;
-    if (!enabled && gateGainNode && audioContext) {
-      gateGainNode.gain.setTargetAtTime(1, audioContext.currentTime, 0.02);
-    }
+    audioPipeline?.setNoiseGateEnabled(enabled);
   };
 
   const setNoiseGateThreshold = (value: number) => {
     noiseGateThreshold.value = Math.max(0, Math.min(100, value));
+    audioPipeline?.setNoiseGateThreshold(noiseGateThreshold.value);
   };
 
   const setBrowserAudioProcessingEnabled = (enabled: boolean) => {
     browserAudioProcessingEnabled.value = enabled;
     localStorage.setItem('audio:browser_processing', JSON.stringify(enabled));
+    audioPipeline?.setNeuralNoiseSuppressionEnabled(enabled && noiseSuppressionEnabled.value);
+    audioPipeline?.setAutoGainControlEnabled(enabled && autoGainControlEnabled.value);
+    refreshActiveLocalAudio();
   };
 
   const setEchoCancellationEnabled = (enabled: boolean) => {
     echoCancellationEnabled.value = enabled;
     localStorage.setItem('audio:echo_cancellation', JSON.stringify(enabled));
+    refreshActiveLocalAudio();
   };
 
   const setNoiseSuppressionEnabled = (enabled: boolean) => {
     noiseSuppressionEnabled.value = enabled;
     localStorage.setItem('audio:noise_suppression', JSON.stringify(enabled));
+    audioPipeline?.setNeuralNoiseSuppressionEnabled(browserAudioProcessingEnabled.value && enabled);
   };
 
   const setAutoGainControlEnabled = (enabled: boolean) => {
     autoGainControlEnabled.value = enabled;
     localStorage.setItem('audio:auto_gain_control', JSON.stringify(enabled));
+    audioPipeline?.setAutoGainControlEnabled(browserAudioProcessingEnabled.value && enabled);
   };
 
   const ensureSpeakingContext = () => {
