@@ -64,7 +64,7 @@ All your data will be stored in the `SERVER_FOLDER/data` folder by default. Make
 
 <div align="center">
 
-![Sponsors](assets/panel.jpg)
+[![Sponsors](assets/panel.jpg)](https://plutoz.de)
 
 </div>
 
