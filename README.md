@@ -60,6 +60,14 @@ npm run start
 
 All your data will be stored in the `SERVER_FOLDER/data` folder by default. Make sure to back up this folder regularly.
 
+## Sponsors
+
+<div align="center">
+
+![Sponsors](assets/panel.jpg)
+
+</div>
+
 ## Current Feature Status
 
 This section reflects the current state of the codebase. Items marked **✅ Implemented** are functional today; items marked **🚧 Partial / In-progress** are only partially wired or rely on external infrastructure. Every entry below was verified against the server message handlers, the database schema, and the client stores.
