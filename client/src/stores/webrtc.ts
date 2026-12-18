@@ -1688,7 +1688,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         headerExtensionsCount: routerRtpCapabilities?.headerExtensions?.length ?? 0,
       });
       device.value = new Device();
-      await device.value.load({ routerRtpCapabilities });
+      // Keep the router's codec priority (AV1 > H265 > H264 > VP9 > VP8) instead of the browser's
+      // local codec order so both ends negotiate the highest-priority shared codec.
+      await device.value.load({ routerRtpCapabilities, preferLocalCodecsOrder: false });
       webrtcLog('device', 'mediasoup-client Device loaded', {
         handlerName: (device.value as any).handlerName ?? null,
         rtpCapabilitiesCodecs: (device.value.rtpCapabilities?.codecs || []).map((codec: any) => codec?.mimeType),

@@ -85,7 +85,7 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 | Link &amp; media embeds | Outgoing messages are enriched with link previews (title, description, author, image/video media). |
 | Channels &amp; categories | Create/delete/reorder channels and categories, with a default category + channel bootstrapped on first run. Channel types include text, voice, folder, and RSS. |
 | Read / unread tracking | Per-user channel read state with mark-as-read up to a given message. |
-| Voice channels | Mediasoup SFU lifecycle: join/leave, transport create/connect, produce/consume, mute/deafen, and voice-state synchronization. |
+| Voice channels | Mediasoup SFU lifecycle: join/leave, transport create/connect, produce/consume, mute/deafen, and voice-state synchronization. Router codecs in priority order: Opus audio; AV1 > H265 (when the installed mediasoup worker supports it) > H264 (Constrained Baseline/Baseline/Main/High profiles) > VP9 > VP8 video (current mediasoup 3.34.1 removed H265 in 3.16.6, so H265 is skipped automatically with a startup warning). |
 | Screen sharing | `getDisplayMedia` screen capture with screen-share audio as a separate track, selectable FPS (15/30/60), adaptive bitrate, and a join notification sound. |
 | Camera sharing | `getUserMedia` webcam capture in regular voice channels and Drive Together as an independent track that can run alongside screen sharing, with orientation preview/rotation and remote display (full tile or picture-in-picture). Regular voice cameras negotiate the best available quality by default and expose a right-click quality menu with all typical presets (Source, 4K, 1440p, 1080p, 720p, 480p, 360p; 15/24/30/60 FPS) and adaptive producer bitrate. Camera rotation/scaling runs in a dedicated Web Worker (OffscreenCanvas + WebCodecs track streams) so frames keep flowing while the tab is in the background. Regular voice cameras at 0° publish the native camera track directly (quality presets are applied with track constraints), preserving original SDR color/range metadata on HDR displays; the worker transforms also forward unscaled/unrotated frames natively. |
 | Presence &amp; profiles | Presence status plus custom status emoji and status text; editable usernames. |
@@ -244,6 +244,7 @@ All variables are optional and have safe code defaults. The defaults below are t
 | `MEDIA_VIDEO_MAX_BITRATE_H264_KBPS` | Max H.264 video bitrate, kbps. | `30000` |
 | `MEDIA_VIDEO_MAX_BITRATE_VP9_KBPS` | Max VP9 video bitrate, kbps. | `35000` |
 | `MEDIA_VIDEO_MAX_BITRATE_AV1_KBPS` | Max AV1 video bitrate, kbps. | `35000` |
+| `MEDIA_VIDEO_MAX_BITRATE_H265_KBPS` | Max H265 video bitrate, kbps (used only if the installed mediasoup worker supports H265). | `35000` |
 | `MEDIA_WEBRTC_MAX_INCOMING_BITRATE_BPS` | Max incoming WebRTC transport bitrate, bps. | `50000000` |
 | `MEDIA_WEBRTC_INITIAL_OUTGOING_BITRATE_BPS` | Initial outgoing WebRTC transport bitrate, bps. | `100000000` |
 

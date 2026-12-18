@@ -86,6 +86,7 @@ const VIDEO_MAX_BITRATE_VP8_KBPS = parsePositiveIntEnv('MEDIA_VIDEO_MAX_BITRATE_
 const VIDEO_MAX_BITRATE_H264_KBPS = parsePositiveIntEnv('MEDIA_VIDEO_MAX_BITRATE_H264_KBPS', 30000);
 const VIDEO_MAX_BITRATE_VP9_KBPS = parsePositiveIntEnv('MEDIA_VIDEO_MAX_BITRATE_VP9_KBPS', 35000);
 const VIDEO_MAX_BITRATE_AV1_KBPS = parsePositiveIntEnv('MEDIA_VIDEO_MAX_BITRATE_AV1_KBPS', 35000);
+const VIDEO_MAX_BITRATE_H265_KBPS = parsePositiveIntEnv('MEDIA_VIDEO_MAX_BITRATE_H265_KBPS', 35000);
 const TRANSPORT_MAX_INCOMING_BITRATE_BPS = parsePositiveIntEnv('MEDIA_WEBRTC_MAX_INCOMING_BITRATE_BPS', 50000000);
 const TRANSPORT_INITIAL_OUTGOING_BITRATE_BPS = parsePositiveIntEnv('MEDIA_WEBRTC_INITIAL_OUTGOING_BITRATE_BPS', 100000000);
 
@@ -135,7 +136,28 @@ export function getWorker(): Worker {
   return worker;
 }
 
-const mediaCodecs: mediasoup.types.RtpCodecCapability[] = [
+const h264Codec = (profileLevelId: string, preferredPayloadType: number): mediasoup.types.RtpCodecCapability => ({
+  kind: 'video',
+  mimeType: 'video/H264',
+  clockRate: 90000,
+  preferredPayloadType,
+  parameters: {
+    'packetization-mode': 1,
+    'profile-level-id': profileLevelId,
+    'level-asymmetry-allowed': 1,
+    'x-google-start-bitrate': VIDEO_START_BITRATE_KBPS,
+    'x-google-max-bitrate': VIDEO_MAX_BITRATE_H264_KBPS,
+  },
+} as mediasoup.types.RtpCodecCapability);
+
+// Codec priority: AV1 > H265 (when supported) > H264 > VP9 > VP8. mediasoup-client prefers the
+// router capabilities order (Device.load uses preferLocalCodecsOrder=false), so the first entry
+// here is the codec producers and consumers negotiate when both sides support it.
+//
+// Every video codec gets an explicit high payload type (118-126) so mediasoup's automatic RTX
+// allocation (which shifts from the low end of the dynamic range: 101, 102, ...) never collides
+// with a not-yet-processed codec's preferred payload type.
+const requestedMediaCodecs: mediasoup.types.RtpCodecCapability[] = [
   {
     kind: 'audio',
     mimeType: 'audio/opus',
@@ -144,32 +166,34 @@ const mediaCodecs: mediasoup.types.RtpCodecCapability[] = [
   } as mediasoup.types.RtpCodecCapability,
   {
     kind: 'video',
-    mimeType: 'video/VP8',
+    mimeType: 'video/AV1',
     clockRate: 90000,
-    preferredPayloadType: 101,
+    preferredPayloadType: 126,
     parameters: {
       'x-google-start-bitrate': VIDEO_START_BITRATE_KBPS,
-      'x-google-max-bitrate': VIDEO_MAX_BITRATE_VP8_KBPS,
+      'x-google-max-bitrate': VIDEO_MAX_BITRATE_AV1_KBPS,
     },
   } as mediasoup.types.RtpCodecCapability,
   {
     kind: 'video',
-    mimeType: 'video/H264',
+    mimeType: 'video/H265',
     clockRate: 90000,
-    preferredPayloadType: 103,
+    preferredPayloadType: 125,
     parameters: {
-      'packetization-mode': 1,
-      'profile-level-id': '42e01f',
-      'level-asymmetry-allowed': 1,
       'x-google-start-bitrate': VIDEO_START_BITRATE_KBPS,
-      'x-google-max-bitrate': VIDEO_MAX_BITRATE_H264_KBPS,
+      'x-google-max-bitrate': VIDEO_MAX_BITRATE_H265_KBPS,
     },
   } as mediasoup.types.RtpCodecCapability,
+  h264Codec('42e01f', 124),
+  h264Codec('42001f', 123),
+  h264Codec('4d001f', 122),
+  h264Codec('4d0032', 121),
+  h264Codec('640032', 120),
   {
     kind: 'video',
     mimeType: 'video/VP9',
     clockRate: 90000,
-    preferredPayloadType: 105,
+    preferredPayloadType: 119,
     parameters: {
       'profile-id': 0,
       'x-google-start-bitrate': VIDEO_START_BITRATE_KBPS,
@@ -178,15 +202,33 @@ const mediaCodecs: mediasoup.types.RtpCodecCapability[] = [
   } as mediasoup.types.RtpCodecCapability,
   {
     kind: 'video',
-    mimeType: 'video/AV1',
+    mimeType: 'video/VP8',
     clockRate: 90000,
-    preferredPayloadType: 107,
+    preferredPayloadType: 118,
     parameters: {
       'x-google-start-bitrate': VIDEO_START_BITRATE_KBPS,
-      'x-google-max-bitrate': VIDEO_MAX_BITRATE_AV1_KBPS,
+      'x-google-max-bitrate': VIDEO_MAX_BITRATE_VP8_KBPS,
     },
   } as mediasoup.types.RtpCodecCapability,
 ];
+
+const supportedVideoMimeTypes = new Set(
+  (mediasoup.getSupportedRtpCapabilities().codecs ?? [])
+    .filter((codec) => codec.kind === 'video')
+    .map((codec) => codec.mimeType.toLowerCase())
+);
+
+const mediaCodecs = requestedMediaCodecs.filter((codec) =>
+  codec.kind !== 'video' || supportedVideoMimeTypes.has(codec.mimeType.toLowerCase())
+);
+
+const skippedCodecs = requestedMediaCodecs.filter((codec) => !mediaCodecs.includes(codec));
+if (skippedCodecs.length > 0) {
+  const skippedH265 = skippedCodecs.some((codec) => codec.mimeType.toLowerCase() === 'video/h265');
+  console.warn(
+    `[Mediasoup] Video codec(s) not supported by this mediasoup worker build were skipped: ${skippedCodecs.map((codec) => codec.mimeType).join(', ')}${skippedH265 ? ' (mediasoup removed H265 in 3.16.6)' : ''}`
+  );
+}
 
 export async function createRouter(): Promise<Router> {
   const currentWorker = getWorker();
