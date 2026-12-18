@@ -18,31 +18,32 @@ export type StatsPreviousSamples = Map<string, StatsPreviousSample>;
 
 export const transportDebugStates = new WeakMap<object, TransportDebugState>();
 
-export const webrtcLog = (scope: string, message: string, data?: unknown) => {
-  const prefix = `[WebRTC][client][${scope}] ${message}`;
-  if (data === undefined) {
-    console.info(prefix);
-  } else {
-    console.info(prefix, data);
+const stringifyLogData = (data: unknown): string => {
+  try {
+    return JSON.stringify(data, (_key, value) => {
+      if (value instanceof Error) {
+        return { name: value.name, message: value.message, stack: value.stack };
+      }
+      return value;
+    });
+  } catch {
+    return String(data);
   }
+};
+
+export const webrtcLog = (scope: string, message: string, data?: unknown) => {
+  const suffix = data === undefined ? '' : ` ${stringifyLogData(data)}`;
+  console.info(`[WebRTC][client][${scope}] ${message}${suffix}`);
 };
 
 export const webrtcWarn = (scope: string, message: string, data?: unknown) => {
-  const prefix = `[WebRTC][client][${scope}] ${message}`;
-  if (data === undefined) {
-    console.warn(prefix);
-  } else {
-    console.warn(prefix, data);
-  }
+  const suffix = data === undefined ? '' : ` ${stringifyLogData(data)}`;
+  console.warn(`[WebRTC][client][${scope}] ${message}${suffix}`);
 };
 
 export const webrtcError = (scope: string, message: string, data?: unknown) => {
-  const prefix = `[WebRTC][client][${scope}] ${message}`;
-  if (data === undefined) {
-    console.error(prefix);
-  } else {
-    console.error(prefix, data);
-  }
+  const suffix = data === undefined ? '' : ` ${stringifyLogData(data)}`;
+  console.error(`[WebRTC][client][${scope}] ${message}${suffix}`);
 };
 
 export const maskIceServersForLog = (iceServers: unknown) => {
@@ -315,13 +316,44 @@ export async function collectTransportAnalytics(
   }
 
   const debugState = transportDebugStates.get(transport);
+  const nativePeerConnection = transport?._handler?._pc;
   const selectedPairPayload = buildPairPayload(selectedPair);
+  const candidatePairsForLog = candidatePairs.slice(0, 12).map((pair) => {
+    const local = resolveById(pair.localCandidateId);
+    const remote = resolveById(pair.remoteCandidateId);
+    return {
+      id: pair.id ?? null,
+      state: pair.state ?? null,
+      nominated: Boolean(pair.nominated),
+      requestsSent: pair.requestsSent ?? 0,
+      responsesReceived: pair.responsesReceived ?? 0,
+      consentRequestsSent: pair.consentRequestsSent ?? 0,
+      bytesSent: pair.bytesSent ?? 0,
+      bytesReceived: pair.bytesReceived ?? 0,
+      packetsSent: pair.packetsSent ?? 0,
+      packetsReceived: pair.packetsReceived ?? 0,
+      rttMs: roundMs(pair.currentRoundTripTime),
+      local: local ? {
+        type: local.candidateType ?? null,
+        protocol: local.protocol ?? null,
+        address: local.address ?? null,
+        port: local.port ?? null,
+        url: local.url ?? null,
+      } : null,
+      remote: remote ? {
+        type: remote.candidateType ?? null,
+        protocol: remote.protocol ?? null,
+        address: remote.address ?? null,
+        port: remote.port ?? null,
+      } : null,
+    };
+  });
   const payload = {
     direction,
     transport_id: String(transport.id ?? ''),
-    connection_state: debugState?.connectionState ?? null,
-    ice_connection_state: null,
-    ice_gathering_state: debugState?.iceGatheringState ?? null,
+    connection_state: debugState?.connectionState ?? nativePeerConnection?.connectionState ?? null,
+    ice_connection_state: nativePeerConnection?.iceConnectionState ?? null,
+    ice_gathering_state: debugState?.iceGatheringState ?? nativePeerConnection?.iceGatheringState ?? null,
     dtls_state: transportStat?.dtlsState ?? null,
     ice_state: transportStat?.iceState ?? null,
     out_bitrate_kbps: outBitrateKbps,
@@ -340,7 +372,12 @@ export async function collectTransportAnalytics(
     direction,
     transportId: payload.transport_id,
     connectionState: payload.connection_state,
+    iceConnectionState: payload.ice_connection_state,
     iceGatheringState: payload.ice_gathering_state,
+    nativePcConfiguration: nativePeerConnection?.getConfiguration ? {
+      iceTransportPolicy: nativePeerConnection.getConfiguration().iceTransportPolicy ?? null,
+      iceServers: maskIceServersForLog(nativePeerConnection.getConfiguration().iceServers),
+    } : null,
     transportStats: transportStat ? {
       dtlsState: transportStat.dtlsState ?? null,
       iceState: transportStat.iceState ?? null,
@@ -353,15 +390,19 @@ export async function collectTransportAnalytics(
       inKbps: inBitrateKbps,
     },
     selectedPair: selectedPairPayload ? {
+      id: selectedPair?.id ?? null,
       state: selectedPairPayload.state,
       nominated: selectedPairPayload.nominated,
       protocol: selectedPairPayload.protocol,
       relayProtocol: selectedPairPayload.relay_protocol,
       rttMs: selectedPairPayload.current_round_trip_time_ms,
+      requestsSent: selectedPairPayload.requests_sent,
+      responsesReceived: selectedPairPayload.responses_received,
       local: selectedPairPayload.local_candidate,
       remote: selectedPairPayload.remote_candidate,
     } : null,
     candidatePairCount: candidatePairs.length,
+    candidatePairs: candidatePairsForLog,
     localCandidates,
     remoteCandidates,
     streams,

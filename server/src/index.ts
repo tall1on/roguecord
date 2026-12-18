@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import {db, channelsSchemaReady, dataDir} from './db';
 import {createWorker, logMediasoupNetworkConfig} from './mediasoup';
 import {getClientIceConfig} from './turn';
+import {probeTurnServerConfig} from './turnProbe';
 import {connectionManager} from './ws/connectionManager';
 import {handleMessage, handleClientDisconnect} from './ws/handlers';
 import { setAdminKeyEnabled } from './admin';
@@ -650,6 +651,7 @@ async function startServer() {
             await createWorker();
             console.log('Mediasoup worker created successfully');
             await logMediasoupNetworkConfig();
+            void probeTurnServerConfig();
         } catch (error) {
             console.error('Failed to create Mediasoup worker:', error);
         }

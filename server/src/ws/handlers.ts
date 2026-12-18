@@ -91,6 +91,14 @@ import {
   removeVoiceClientStats,
   storeVoiceClientStats
 } from '../voiceAnalytics';
+
+const logJson = (prefix: string, data: Record<string, unknown>) => {
+  try {
+    console.log(`${prefix} ${JSON.stringify(data)}`);
+  } catch {
+    console.log(prefix, data);
+  }
+};
 import crypto from 'node:crypto';
 import { consumeAdminKey, setAdminKeyEnabled } from '../admin';
 import fs from 'node:fs';
@@ -4205,7 +4213,7 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
   peer.transports.set(transport.id, transport);
   peer.transportDirections.set(transport.id, direction);
 
-  console.log('[WebRTC][server][transport] sending webrtc_transport_created', {
+  logJson('[WebRTC][server][transport] sending webrtc_transport_created', {
     userId: client.userId,
     channel_id,
     direction,
@@ -4238,7 +4246,7 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
 const handleConnectWebRtcTransport = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, dtlsParameters: any }) => {
   if (!client.userId) return;
   const { channel_id, transport_id, dtlsParameters } = payload;
-  console.log('[WebRTC][server][transport] connect_webrtc_transport request', {
+  logJson('[WebRTC][server][transport] connect_webrtc_transport request', {
     userId: client.userId,
     channel_id,
     transport_id,
@@ -4273,7 +4281,7 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
     return;
   }
 
-  console.log('[WebRTC][server][transport] connecting mediasoup transport', {
+  logJson('[WebRTC][server][transport] connecting mediasoup transport', {
     userId: client.userId,
     channel_id,
     transport_id,
@@ -4301,7 +4309,7 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
     return;
   }
 
-  console.log('[WebRTC][server][transport] mediasoup transport connected', {
+  logJson('[WebRTC][server][transport] mediasoup transport connected', {
     userId: client.userId,
     channel_id,
     transport_id,
@@ -4363,7 +4371,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     return;
   }
 
-  console.log('[WebRTC][server][producer] producing on transport', {
+  logJson('[WebRTC][server][producer] producing on transport', {
     userId: client.userId,
     channel_id,
     transport_id,
@@ -4461,7 +4469,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     trackRecordings.sync(channel_id, client.userId, runs);
   }
 
-  console.log('[WebRTC][server][producer] producer created', {
+  logJson('[WebRTC][server][producer] producer created', {
     ...producerContext,
     producerType: producer.type,
     paused: producer.paused,
@@ -4594,7 +4602,7 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     .map((roomPeer) => roomPeer.producers.get(producer_id))
     .find((roomProducer): roomProducer is NonNullable<typeof roomProducer> => roomProducer !== undefined);
 
-  console.log('[WebRTC][server][consumer] consuming producer', {
+  logJson('[WebRTC][server][consumer] consuming producer', {
     userId: client.userId,
     channel_id,
     transport_id,
@@ -4688,7 +4696,7 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     });
   }
 
-  console.log('[WebRTC][server][consumer] consumer created', {
+  logJson('[WebRTC][server][consumer] consumer created', {
     ...consumerContext,
     consumerType: consumer.type,
     producerPaused: consumer.producerPaused,
@@ -4943,7 +4951,7 @@ const handleVoiceClientStats = (client: ClientConnection, payload: any) => {
     return;
   }
 
-  console.log('[WebRTC][server][analytics] voice_client_stats stored', {
+  logJson('[WebRTC][server][analytics] voice_client_stats stored', {
     userId: client.userId,
     channel_id,
     receivedAt: stored.receivedAt,

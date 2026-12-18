@@ -16,6 +16,14 @@ import { getClientIceConfig, type ClientIceConfig } from './turn';
 
 let worker: Worker;
 
+const logMedia = (message: string, data: Record<string, unknown>) => {
+  try {
+    console.log(`[WebRTC][server][mediasoup] ${message} ${JSON.stringify(data)}`);
+  } catch {
+    console.log(`[WebRTC][server][mediasoup] ${message}`, data);
+  }
+};
+
 const resolveHostAddresses = async (hostname: string): Promise<string[]> => {
   const normalized = hostname.trim().replace(/^\[|\]$/g, '');
   if (!normalized) {
@@ -355,7 +363,7 @@ export async function logMediasoupNetworkConfig(): Promise<void> {
     && Boolean(iceConfig.iceServers?.some((server) => server.urls.length > 0));
   const resolvedAddress = await resolveMediasoupAnnouncedAddress(configuredAddress, relayOnly, iceConfig);
 
-  console.log('[WebRTC][server][mediasoup] Network configuration resolved', {
+  logMedia('Network configuration resolved', {
     listenIp: process.env.MEDIASOUP_LISTEN_IP || '0.0.0.0',
     configuredAnnouncedAddress: configuredAddress,
     effectiveAnnouncedAddress: resolvedAddress,
@@ -385,7 +393,7 @@ export async function createWebRtcTransport(
   const announcedAddress = await resolveMediasoupAnnouncedAddress(configuredAnnouncedAddress, relayOnly, iceConfig);
   const portRange = { min: 10000, max: 10100 };
 
-  console.log('[WebRTC][server][mediasoup] Creating WebRtcTransport', {
+  logMedia('Creating WebRtcTransport', {
     ...context,
     listenIp,
     configuredAnnouncedAddress,
@@ -415,7 +423,7 @@ export async function createWebRtcTransport(
   });
 
   const logContext = { ...context, transportId: transport.id };
-  console.log('[WebRTC][server][mediasoup] WebRtcTransport created', {
+  logMedia('WebRtcTransport created', {
     ...logContext,
     iceRole: transport.iceRole,
     iceParameters: {
@@ -434,32 +442,32 @@ export async function createWebRtcTransport(
   });
 
   transport.on('icestatechange', (iceState) => {
-    console.log('[WebRTC][server][mediasoup] transport icestatechange', {
+    logMedia('transport icestatechange', {
       ...logContext,
       iceState,
       selectedTuple: transport.iceSelectedTuple ?? null,
     });
   });
   transport.on('iceselectedtuplechange', (tuple) => {
-    console.log('[WebRTC][server][mediasoup] transport iceselectedtuplechange', {
+    logMedia('transport iceselectedtuplechange', {
       ...logContext,
       tuple,
     });
   });
   transport.on('dtlsstatechange', (dtlsState) => {
-    console.log('[WebRTC][server][mediasoup] transport dtlsstatechange', {
+    logMedia('transport dtlsstatechange', {
       ...logContext,
       dtlsState,
     });
   });
   transport.on('sctpstatechange', (sctpState) => {
-    console.log('[WebRTC][server][mediasoup] transport sctpstatechange', {
+    logMedia('transport sctpstatechange', {
       ...logContext,
       sctpState,
     });
   });
   transport.observer.on('close', () => {
-    console.log('[WebRTC][server][mediasoup] transport observer close', {
+    logMedia('transport observer close', {
       ...logContext,
       iceState: transport.iceState,
       dtlsState: transport.dtlsState,
@@ -468,7 +476,7 @@ export async function createWebRtcTransport(
 
   try {
     await transport.setMaxIncomingBitrate(TRANSPORT_MAX_INCOMING_BITRATE_BPS);
-    console.log('[WebRTC][server][mediasoup] transport max incoming bitrate set', {
+    logMedia('transport max incoming bitrate set', {
       ...logContext,
       maxIncomingBitrate: TRANSPORT_MAX_INCOMING_BITRATE_BPS,
     });

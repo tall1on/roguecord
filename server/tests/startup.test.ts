@@ -28,6 +28,7 @@ test('startup waits for schema before listening and never logs GPS payloads', as
     './db': { channelsSchemaReady, dataDir: process.cwd() },
     './mediasoup': { logMediasoupNetworkConfig: async () => {} },
     './turn': { getClientIceConfig: () => ({}) },
+    './turnProbe': { probeTurnServerConfig: async () => {} },
     './ws/connectionManager': { connectionManager: { addClient: (ws: EventEmitter) => ({ ws, userId: 'user', isAlive: true }) } },
     './ws/handlers': { handleMessage: async (_client: unknown, message: string) => { handled = message; } },
     './admin': {},
