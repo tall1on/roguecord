@@ -4,11 +4,17 @@ import { Device } from 'mediasoup-client';
 import { useChatStore } from './chat';
 import { useDriveCameraShare } from '../composables/useDriveCameraShare';
 import {
+  applyVoiceCameraTrackPreference,
+  DEFAULT_CAMERA_STREAM_PREFERENCE,
+  getAdaptiveVideoMaxBitrate,
   getDriveCameraCaptureConstraints,
   getDriveCameraProducerOptions,
   getVoiceCameraCaptureConstraints,
   getVoiceCameraProducerOptions,
-  MAX_VOICE_CAMERA_CAPTURE_SIDE
+  getVoiceCameraResolutionShortSide,
+  type CameraStreamFps,
+  type CameraStreamPreference,
+  type CameraStreamResolution
 } from '../utils/driveCamera';
 import { useWakeLock } from '../composables/useWakeLock';
 import type { AudioProcessingPipeline } from '../audio/AudioProcessingPipeline';
@@ -142,6 +148,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const userCameraStreams = shallowRef<Map<string, MediaStream>>(new Map());
   const screenStreamMuteState = ref<Map<string, boolean>>(new Map());
   const screenStreamPreferenceState = ref<Map<string, ScreenStreamPreference>>(new Map());
+  const cameraStreamPreferenceState = ref<Map<string, CameraStreamPreference>>(new Map());
   const screenStreamVolumeState = ref<Map<string, number>>(new Map());
   const screenStreamLastNonZeroVolumeState = ref<Map<string, number>>(new Map());
   const voiceParticipantMuteState = ref<Map<string, boolean>>(new Map());
@@ -231,6 +238,18 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const getScreenStreamResolution = (userId: string): ScreenStreamResolution => {
     return getScreenStreamPreference(userId).resolution;
+  };
+
+  const getCameraStreamPreference = (userId: string): CameraStreamPreference => {
+    return cameraStreamPreferenceState.value.get(userId) || DEFAULT_CAMERA_STREAM_PREFERENCE;
+  };
+
+  const getCameraStreamFps = (userId: string): CameraStreamFps => {
+    return getCameraStreamPreference(userId).fps;
+  };
+
+  const getCameraStreamResolution = (userId: string): CameraStreamResolution => {
+    return getCameraStreamPreference(userId).resolution;
   };
 
   const isScreenStreamMuted = (userId: string) => {
@@ -727,6 +746,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const {
     producer: cameraProducer,
+    stream: cameraShareRawStream,
     error: cameraShareError,
     starting: cameraShareStarting,
     detached: cameraShareDetached,
@@ -740,20 +760,40 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     stop: stopCameraShare,
     confirmRotation: confirmCameraRotation,
     cancelRotation: cancelCameraRotation,
-    rotate: rotateCamera
+    rotate: rotateCamera,
+    applyQuality: applyCameraShareQuality
   } = useDriveCameraShare({
     getChannelId: () => activeVoiceChannelId.value,
     isDriveChannel: () => isDriveChannel.value,
     isChannelSupported: () => Boolean(activeVoiceChannelId.value),
-    getCaptureConstraints: () => (isDriveChannel.value
-      ? getDriveCameraCaptureConstraints()
-      : getVoiceCameraCaptureConstraints()),
-    getProducerOptions: () => (isDriveChannel.value
-      ? getDriveCameraProducerOptions()
-      : getVoiceCameraProducerOptions()),
-    getPipelineOptions: () => (isDriveChannel.value
-      ? { frameRate: 20 }
-      : { frameRate: 24, maxOutputSide: MAX_VOICE_CAMERA_CAPTURE_SIDE }),
+    getCaptureConstraints: () => {
+      if (isDriveChannel.value) return getDriveCameraCaptureConstraints();
+      return getVoiceCameraCaptureConstraints(
+        getCameraStreamPreference(chatStore.currentUser?.id || '')
+      );
+    },
+    getProducerOptions: (outputTrack, captureTrack) => {
+      if (isDriveChannel.value) return getDriveCameraProducerOptions();
+      const preference = getCameraStreamPreference(chatStore.currentUser?.id || '');
+      const sourceSettings = captureTrack?.getSettings?.()
+        ?? outputTrack?.getSettings?.()
+        ?? null;
+      return getVoiceCameraProducerOptions(preference, sourceSettings);
+    },
+    getPipelineOptions: () => {
+      if (isDriveChannel.value) return { frameRate: 20 };
+      const preference = getCameraStreamPreference(chatStore.currentUser?.id || '');
+      return {
+        frameRate: preference.fps,
+        maxOutputSide: 0,
+        maxOutputShortSide: getVoiceCameraResolutionShortSide(preference.resolution) ?? 0
+      };
+    },
+    prepareCaptureTrack: async (track) => {
+      if (isDriveChannel.value) return;
+      const preference = getCameraStreamPreference(chatStore.currentUser?.id || '');
+      await applyVoiceCameraTrackPreference(track, preference);
+    },
     getSendTransport: () => sendTransport.value,
     getDevice: () => device.value,
     waitForSendTransport,
@@ -762,6 +802,52 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     deleteUserStream: deleteUserCameraStream,
     send: (type, payload) => chatStore.send(type, payload)
   });
+
+  const updateCameraProducerEncoding = async (preference: CameraStreamPreference) => {
+    const activeProducer = cameraProducer.value;
+    if (!activeProducer || isDriveChannel.value) return;
+    if (typeof activeProducer.setRtpEncodingParameters !== 'function') return;
+    const captureSettings = cameraShareRawStream.value?.getVideoTracks()[0]?.getSettings?.() ?? null;
+    const options = getVoiceCameraProducerOptions(preference, captureSettings);
+    const encoding = options.encodings[0];
+    if (!encoding) return;
+    try {
+      await activeProducer.setRtpEncodingParameters({
+        maxBitrate: encoding.maxBitrate,
+        maxFramerate: encoding.maxFramerate
+      });
+    } catch (error) {
+      console.warn('[WebRTC][camera] Failed to update producer encoding parameters:', error);
+    }
+  };
+
+  const setCameraStreamPreference = async (
+    userId: string,
+    updates: Partial<CameraStreamPreference>
+  ) => {
+    const currentPreference = getCameraStreamPreference(userId);
+    const nextPreference: CameraStreamPreference = {
+      fps: updates.fps ?? currentPreference.fps,
+      resolution: updates.resolution ?? currentPreference.resolution
+    };
+
+    cameraStreamPreferenceState.value.set(userId, nextPreference);
+    cameraStreamPreferenceState.value = new Map(cameraStreamPreferenceState.value);
+
+    const localUserId = chatStore.currentUser?.id;
+    if (localUserId !== userId || isDriveChannel.value) return;
+
+    await applyCameraShareQuality(nextPreference);
+    await updateCameraProducerEncoding(nextPreference);
+  };
+
+  const setCameraStreamFps = async (userId: string, fps: CameraStreamFps) => {
+    await setCameraStreamPreference(userId, { fps });
+  };
+
+  const setCameraStreamResolution = async (userId: string, resolution: CameraStreamResolution) => {
+    await setCameraStreamPreference(userId, { resolution });
+  };
 
   const startScreenShare = async () => {
     if (!activeVoiceChannelId.value) {
@@ -898,11 +984,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         track: videoTrack,
         encodings: [
           {
-            maxBitrate: ((videoTrack.getSettings().width || 1920) * (videoTrack.getSettings().height || 1080) * (videoTrack.getSettings().frameRate || 30) >= 3840 * 2160 * 60)
-              ? 35_000_000
-              : ((videoTrack.getSettings().width || 1920) * (videoTrack.getSettings().height || 1080) * (videoTrack.getSettings().frameRate || 30) >= 1920 * 1080 * 30)
-                ? 20_000_000
-                : 8_000_000
+            maxBitrate: getAdaptiveVideoMaxBitrate(
+              videoTrack.getSettings().width || 1920,
+              videoTrack.getSettings().height || 1080,
+              videoTrack.getSettings().frameRate || 30
+            )
           }
         ],
         appData: { source: 'screen' as MediaSourceType }
@@ -2736,6 +2822,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     isDeafened,
     screenStreamMuteState,
     screenStreamPreferenceState,
+    cameraStreamPreferenceState,
     screenStreamVolumeState,
     voiceParticipantMuteState,
     voiceParticipantVolumeState,
@@ -2763,12 +2850,17 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     getScreenStreamPreference,
     getScreenStreamFps,
     getScreenStreamResolution,
+    getCameraStreamPreference,
+    getCameraStreamFps,
+    getCameraStreamResolution,
     isVoiceParticipantMuted,
     getVoiceParticipantVolume,
     setVoiceParticipantVolume,
     setVoiceParticipantMuted,
     setScreenStreamFps,
     setScreenStreamResolution,
+    setCameraStreamFps,
+    setCameraStreamResolution,
     toggleMute,
     toggleDeafen,
     startScreenShare,

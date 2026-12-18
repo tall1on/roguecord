@@ -96,9 +96,19 @@ export const subscribeOrientationChange = (listener: () => void): (() => void) =
   }
 }
 
+export type CameraPipelineQuality = {
+  frameRate?: number
+  /** Legacy maximum output long-side cap (used by the low-bandwidth drive camera). */
+  maxOutputSide?: number
+  /** Maximum output short-side cap (e.g. 1080 for 1080p in either orientation); 0 disables the cap. */
+  maxOutputShortSide?: number
+}
+
 export type OrientationAwareStream = {
   stream: MediaStream
   setRotation: (rotation: CameraRotation) => void
+  /** Updates output FPS and resolution caps without replacing the published canvas track. */
+  setQuality: (quality: CameraPipelineQuality) => void
   refresh: () => void
   /** Swaps in a fresh camera stream (after the previous capture ended) without dropping the output. */
   replaceSource: (source: MediaStream) => void
@@ -115,15 +125,19 @@ export type OrientationAwareStream = {
  * the chosen rotation.
  */
 export const createOrientationAwareStream = (
-  source: MediaStream, options: { frameRate?: number; rotation?: CameraRotation; maxOutputSide?: number } = {}
+  source: MediaStream, options: CameraPipelineQuality & { rotation?: CameraRotation } = {}
 ): OrientationAwareStream | null => {
   // Non-browser environments (SSR/tests) cannot run the canvas pipeline; callers fall back to the raw track.
   if (typeof document === 'undefined' || typeof HTMLCanvasElement === 'undefined' || !document.body) return null
   const canvas = document.createElement('canvas')
   if (typeof canvas.captureStream !== 'function') return null
 
-  const frameRate = options.frameRate && options.frameRate > 0 ? options.frameRate : 20
-  const maxOutputSide = options.maxOutputSide && options.maxOutputSide > 0 ? options.maxOutputSide : MAX_OUTPUT_SIDE
+  let frameRate = options.frameRate && options.frameRate > 0 ? options.frameRate : 20
+  const hasExplicitOutputCap = options.maxOutputSide !== undefined || options.maxOutputShortSide !== undefined
+  let maxOutputSide = hasExplicitOutputCap
+    ? (options.maxOutputSide && options.maxOutputSide > 0 ? options.maxOutputSide : 0)
+    : MAX_OUTPUT_SIDE
+  let maxOutputShortSide = options.maxOutputShortSide && options.maxOutputShortSide > 0 ? options.maxOutputShortSide : 0
   let rotation: CameraRotation = normalizeCameraRotation(options.rotation ?? loadCameraRotation())
   const video = document.createElement('video')
   video.muted = true
@@ -138,7 +152,10 @@ export const createOrientationAwareStream = (
   void video.play().catch(() => { /* autoplay of a muted camera stream may still be rejected */ })
 
   const context = canvas.getContext('2d')
-  const output = canvas.captureStream(frameRate)
+  // Capture at the highest supported output rate and throttle drawing in schedule(): the manual
+  // draw loop controls the real FPS, so quality changes can adjust 15/24/30/60 FPS live without
+  // replacing the producer's track.
+  const output = canvas.captureStream(Math.max(60, frameRate))
   let disposed = false
   let dirty = true
   let currentRotation: CameraRotation = rotation
@@ -146,7 +163,7 @@ export const createOrientationAwareStream = (
   let watchdog: ReturnType<typeof setTimeout> | null = null
   let pendingFrameCallback = false
   let frameCallbackHandle: number | null = null
-  const frameIntervalMs = Math.max(1, Math.round(1000 / frameRate))
+  let frameIntervalMs = Math.max(1, Math.round(1000 / frameRate))
   let nextDrawAt = 0
 
   const clearWatchdog = () => {
@@ -167,9 +184,15 @@ export const createOrientationAwareStream = (
     const rawHeight = video.videoHeight
     const rotatedWidth = rotation % 180 === 0 ? rawWidth : rawHeight
     const rotatedHeight = rotation % 180 === 0 ? rawHeight : rawWidth
-    const scale = rotatedWidth > 0 && rotatedHeight > 0
-      ? Math.min(1, maxOutputSide / Math.max(rotatedWidth, rotatedHeight))
-      : 1
+    let scale = 1
+    if (rotatedWidth > 0 && rotatedHeight > 0) {
+      if (maxOutputShortSide > 0) {
+        scale = Math.min(scale, maxOutputShortSide / Math.min(rotatedWidth, rotatedHeight))
+      }
+      if (maxOutputSide > 0) {
+        scale = Math.min(scale, maxOutputSide / Math.max(rotatedWidth, rotatedHeight))
+      }
+    }
     return {
       rotation,
       width: Math.max(2, Math.round((rotatedWidth * scale) / 2) * 2),
@@ -258,6 +281,21 @@ export const createOrientationAwareStream = (
     stream: output,
     setRotation: (next: CameraRotation) => {
       rotation = normalizeCameraRotation(next)
+      dirty = true
+      schedule()
+    },
+    setQuality: (quality: CameraPipelineQuality) => {
+      if (typeof quality.frameRate === 'number' && quality.frameRate > 0) {
+        frameRate = quality.frameRate
+        frameIntervalMs = Math.max(1, Math.round(1000 / frameRate))
+        nextDrawAt = 0
+      }
+      if (typeof quality.maxOutputSide === 'number') {
+        maxOutputSide = quality.maxOutputSide > 0 ? quality.maxOutputSide : 0
+      }
+      if (typeof quality.maxOutputShortSide === 'number') {
+        maxOutputShortSide = quality.maxOutputShortSide > 0 ? quality.maxOutputShortSide : 0
+      }
       dirty = true
       schedule()
     },

@@ -1,5 +1,11 @@
 import { ref, shallowRef } from 'vue'
-import { getDriveCameraCaptureConstraints, getDriveCameraProducerOptions } from '../utils/driveCamera'
+import {
+  applyVoiceCameraTrackPreference,
+  getDriveCameraCaptureConstraints,
+  getDriveCameraProducerOptions,
+  getVoiceCameraResolutionShortSide,
+  type CameraStreamPreference
+} from '../utils/driveCamera'
 import {
   createOrientationAwareStream,
   hasConfiguredCameraRotation,
@@ -7,6 +13,7 @@ import {
   markCameraRotationConfigured,
   normalizeCameraRotation,
   saveCameraRotation,
+  type CameraPipelineQuality,
   type CameraRotation,
   type OrientationAwareStream
 } from '../utils/cameraOrientation'
@@ -24,8 +31,13 @@ type CameraShareOptions = {
   /** Overrides the drive-only restriction so camera sharing also works in regular voice channels. */
   isChannelSupported?: () => boolean
   getCaptureConstraints?: () => MediaStreamConstraints
-  getProducerOptions?: () => Record<string, unknown>
-  getPipelineOptions?: () => { frameRate?: number; maxOutputSide?: number }
+  getProducerOptions?: (
+    outputTrack?: MediaStreamTrack | null,
+    captureTrack?: MediaStreamTrack | null
+  ) => Record<string, unknown>
+  getPipelineOptions?: () => CameraPipelineQuality
+  /** Optional extra device tuning applied to the raw camera track right after capture. */
+  prepareCaptureTrack?: (track: MediaStreamTrack) => Promise<void>
 }
 
 // Bounded retries so a persistent failure (no camera, no transport) cannot spin forever.
@@ -58,7 +70,10 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
 
   const isSupportedChannel = () => options.isChannelSupported ? options.isChannelSupported() : options.isDriveChannel()
   const getCaptureConstraints = () => options.getCaptureConstraints ? options.getCaptureConstraints() : getDriveCameraCaptureConstraints()
-  const getProducerOptions = () => options.getProducerOptions ? options.getProducerOptions() : getDriveCameraProducerOptions()
+  const getProducerOptions = (outputTrack?: MediaStreamTrack | null, captureTrack?: MediaStreamTrack | null) =>
+    options.getProducerOptions
+      ? options.getProducerOptions(outputTrack, captureTrack)
+      : getDriveCameraProducerOptions()
   const getPipelineOptions = () => options.getPipelineOptions ? options.getPipelineOptions() : { frameRate: 20 }
 
   const clearResumeRetry = () => {
@@ -173,7 +188,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   ): Promise<boolean> => {
     const cameraProducer = await sendTransport.produce({
       track: outputTrack,
-      ...getProducerOptions(),
+      ...getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
       appData: { source: 'camera' }
     })
     if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
@@ -329,7 +344,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     try {
       const cameraProducer = await sendTransport.produce({
         track: outputTrack,
-        ...getProducerOptions(),
+        ...getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
         appData: { source: 'camera' }
       })
       producer.value = cameraProducer
@@ -401,6 +416,14 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
         requestedStream.getTracks().forEach((track) => track.stop())
         return
+      }
+
+      if (options.prepareCaptureTrack) {
+        await options.prepareCaptureTrack(videoTrack)
+        if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
+          requestedStream.getTracks().forEach((track) => track.stop())
+          return
+        }
       }
 
       videoTrack.contentHint = 'motion'
@@ -516,8 +539,27 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     return rotation.value
   }
 
+  /**
+   * Applies a live voice-camera quality preset: the raw camera is re-constrained to the chosen
+   * resolution/FPS and the canvas pipeline updates its output caps/FPS in place, keeping the
+   * published producer track alive (no black frame / reconnect).
+   */
+  const applyQuality = async (preference: CameraStreamPreference): Promise<void> => {
+    if (options.isDriveChannel()) return
+    const captureTrack = stream.value?.getVideoTracks()[0] || null
+    if (captureTrack) {
+      await applyVoiceCameraTrackPreference(captureTrack, preference)
+    }
+    orientationStream?.setQuality({
+      frameRate: preference.fps,
+      maxOutputSide: 0,
+      maxOutputShortSide: getVoiceCameraResolutionShortSide(preference.resolution) ?? 0
+    })
+  }
+
   return {
     producer,
+    stream,
     error,
     starting,
     detached,
@@ -531,6 +573,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     stop,
     confirmRotation,
     cancelRotation,
-    rotate
+    rotate,
+    applyQuality
   }
 }

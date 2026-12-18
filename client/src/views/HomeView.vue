@@ -5,6 +5,12 @@ import { EmojiPicker } from 'vue3-twemoji-picker-final'
 import AppAvatar from '../components/common/AppAvatar.vue'
 import { useChatStore, type Message, type MessageEmbed, type FolderChannelFile, type MessageAttachment, type MessageReaction, type MessageReplyReference } from '../stores/chat'
 import { useWebRtcStore } from '../stores/webrtc'
+import {
+  CAMERA_STREAM_FPS_OPTIONS,
+  CAMERA_STREAM_RESOLUTION_OPTIONS,
+  type CameraStreamFps,
+  type CameraStreamResolution
+} from '../utils/driveCamera'
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
 import { openExternalUrl } from '../utils/openExternalUrl'
 
@@ -198,6 +204,14 @@ const screenContextMenu = ref<ScreenContextMenuState>({
   isOwner: false
 })
 const screenContextMenuRef = ref<HTMLElement | null>(null)
+const cameraContextMenu = ref<ScreenContextMenuState>({
+  visible: false,
+  x: 0,
+  y: 0,
+  userId: null,
+  isOwner: false
+})
+const cameraContextMenuRef = ref<HTMLElement | null>(null)
 const messageContextMenu = ref<MessageContextMenuState>({
   visible: false,
   x: 0,
@@ -263,6 +277,10 @@ const closeScreenContextMenu = () => {
   screenContextMenu.value.visible = false
 }
 
+const closeCameraContextMenu = () => {
+  cameraContextMenu.value.visible = false
+}
+
 const closeMessageContextMenu = () => {
   messageContextMenu.value = {
     visible: false,
@@ -288,12 +306,36 @@ const openScreenContextMenu = (event: MouseEvent, userId: string) => {
   const maxX = Math.max(8, window.innerWidth - estimatedWidth - 8)
   const maxY = Math.max(8, window.innerHeight - estimatedHeight - 8)
 
+  closeCameraContextMenu()
   screenContextMenu.value = {
     visible: true,
     x: Math.min(event.clientX, maxX),
     y: Math.min(event.clientY, maxY),
     userId,
     isOwner
+  }
+}
+
+const openCameraContextMenu = (event: MouseEvent, userId: string) => {
+  event.preventDefault()
+  event.stopPropagation()
+  // Only the camera owner can change its quality; viewers have nothing to configure on this track.
+  if (!isCurrentUserStreamOwner(userId)) {
+    closeCameraContextMenu()
+    return
+  }
+  closeScreenContextMenu()
+  const estimatedHeight = (CAMERA_STREAM_FPS_OPTIONS.length + CAMERA_STREAM_RESOLUTION_OPTIONS.length) * 38 + 96
+  const estimatedWidth = 188
+  const maxX = Math.max(8, window.innerWidth - estimatedWidth - 8)
+  const maxY = Math.max(8, window.innerHeight - estimatedHeight - 8)
+
+  cameraContextMenu.value = {
+    visible: true,
+    x: Math.min(event.clientX, maxX),
+    y: Math.min(event.clientY, maxY),
+    userId,
+    isOwner: true
   }
 }
 
@@ -382,6 +424,20 @@ const onSelectScreenResolution = (resolution: ScreenStreamResolution) => {
   closeScreenContextMenu()
 }
 
+const onSelectCameraFps = (fps: CameraStreamFps) => {
+  const userId = cameraContextMenu.value.userId
+  if (!userId) return
+  void webrtcStore.setCameraStreamFps(userId, fps)
+  closeCameraContextMenu()
+}
+
+const onSelectCameraResolution = (resolution: CameraStreamResolution) => {
+  const userId = cameraContextMenu.value.userId
+  if (!userId) return
+  void webrtcStore.setCameraStreamResolution(userId, resolution)
+  closeCameraContextMenu()
+}
+
 const onToggleLocalScreenMute = () => {
   const userId = screenContextMenu.value.userId
   if (!userId) return
@@ -423,6 +479,9 @@ const onGlobalPointerDown = (event: MouseEvent) => {
   if (screenContextMenu.value.visible && !screenContextMenuRef.value?.contains(target || null)) {
     closeScreenContextMenu()
   }
+  if (cameraContextMenu.value.visible && !cameraContextMenuRef.value?.contains(target || null)) {
+    closeCameraContextMenu()
+  }
   if (messageContextMenu.value.visible && !messageContextMenuRef.value?.contains(target || null)) {
     closeMessageContextMenu()
   }
@@ -433,6 +492,9 @@ const onGlobalContextMenu = (event: MouseEvent) => {
   if (screenContextMenu.value.visible && !screenContextMenuRef.value?.contains(target || null)) {
     closeScreenContextMenu()
   }
+  if (cameraContextMenu.value.visible && !cameraContextMenuRef.value?.contains(target || null)) {
+    closeCameraContextMenu()
+  }
   if (messageContextMenu.value.visible && !messageContextMenuRef.value?.contains(target || null)) {
     closeMessageContextMenu()
   }
@@ -441,6 +503,7 @@ const onGlobalContextMenu = (event: MouseEvent) => {
 const onGlobalKeyDown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
     closeScreenContextMenu()
+    closeCameraContextMenu()
     closeMessageContextMenu()
   }
 }
@@ -1968,6 +2031,7 @@ watch(
               :class="getUserScreenStream(user.id)
                 ? 'absolute right-3 top-3 z-30 aspect-video w-28 overflow-hidden rounded-xl border border-white/15 bg-black shadow-xl sm:w-36 md:w-44'
                 : 'flex h-full min-h-0 flex-1 items-center justify-center bg-black'"
+              @contextmenu.prevent.stop="openCameraContextMenu($event, user.id)"
             >
               <MediaStreamVideo
                 :stream="getUserCameraStream(user.id)"
@@ -2063,6 +2127,47 @@ watch(
         >
           {{ screenContextMenu.userId && webrtcStore.isScreenStreamMuted(screenContextMenu.userId) ? 'Unmute stream' : 'Mute stream' }}
         </button>
+      </div>
+
+      <div
+        v-if="cameraContextMenu.visible"
+        ref="cameraContextMenuRef"
+        class="fixed z-50 min-w-[200px] rounded-xl border border-white/10 bg-zinc-950 p-1.5 shadow-2xl backdrop-blur-md"
+        :style="{ left: `${cameraContextMenu.x}px`, top: `${cameraContextMenu.y}px` }"
+        role="menu"
+      >
+        <template v-if="cameraContextMenu.isOwner && cameraContextMenu.userId">
+          <div class="px-3 pb-1.5 pt-2 text-[10px] font-bold uppercase tracking-widest text-zinc-500">FPS</div>
+          <button
+            v-for="option in CAMERA_STREAM_FPS_OPTIONS"
+            :key="option.value"
+            type="button"
+            class="flex w-full items-center justify-between px-3 py-2 rounded-md text-sm text-left text-zinc-300 hover:bg-zinc-900 hover:text-white transition-colors"
+            :class="webrtcStore.getCameraStreamFps(cameraContextMenu.userId) === option.value ? 'bg-zinc-900/50 text-white font-medium' : ''"
+            role="menuitemradio"
+            :aria-checked="webrtcStore.getCameraStreamFps(cameraContextMenu.userId) === option.value"
+            @click="onSelectCameraFps(option.value)"
+          >
+            <span>{{ option.label }}</span>
+            <span v-if="webrtcStore.getCameraStreamFps(cameraContextMenu.userId) === option.value" class="text-indigo-400">✓</span>
+          </button>
+
+          <div class="my-1.5 border-t border-white/5 mx-2"></div>
+          <div class="px-3 pb-1.5 pt-1 text-[10px] font-bold uppercase tracking-widest text-zinc-500">Resolution</div>
+          <button
+            v-for="option in CAMERA_STREAM_RESOLUTION_OPTIONS"
+            :key="option.value"
+            type="button"
+            class="flex w-full items-center justify-between px-3 py-2 rounded-md text-sm text-left text-zinc-300 hover:bg-zinc-900 hover:text-white transition-colors"
+            :class="webrtcStore.getCameraStreamResolution(cameraContextMenu.userId) === option.value ? 'bg-zinc-900/50 text-white font-medium' : ''"
+            role="menuitemradio"
+            :aria-checked="webrtcStore.getCameraStreamResolution(cameraContextMenu.userId) === option.value"
+            @click="onSelectCameraResolution(option.value)"
+          >
+            <span>{{ option.label }}</span>
+            <span v-if="webrtcStore.getCameraStreamResolution(cameraContextMenu.userId) === option.value" class="text-indigo-400">✓</span>
+          </button>
+        </template>
       </div>
     </template>
     
