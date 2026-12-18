@@ -1,5 +1,4 @@
 import * as mediasoup from 'mediasoup';
-import os from 'node:os';
 import net from 'node:net';
 import dns from 'node:dns/promises';
 import type {
@@ -12,7 +11,7 @@ import type {
   Producer,
   Consumer,
 } from 'mediasoup/types';
-import { getClientIceConfig, type ClientIceConfig } from './turn';
+import { getClientIceConfig } from './turn';
 
 let worker: Worker;
 
@@ -41,129 +40,30 @@ const resolveHostAddresses = async (hostname: string): Promise<string[]> => {
   }
 };
 
-const extractTurnHost = (rawUrl: string): string | null => {
-  const match = rawUrl.match(/^turns?:(?:[^@/]+@)?(\[[^\]]+\]|[^:?]+)(?::\d+)?/i);
-  if (!match?.[1]) {
-    return null;
-  }
-  return match[1].replace(/^\[|\]$/g, '');
-};
-
-const getLocalIPv4Addresses = (): Array<{ interfaceName: string; address: string }> => {
-  const addresses: Array<{ interfaceName: string; address: string }> = [];
-  for (const [interfaceName, entries] of Object.entries(os.networkInterfaces())) {
-    for (const entry of entries ?? []) {
-      if (entry.family === 'IPv4' && !entry.internal) {
-        addresses.push({ interfaceName, address: entry.address });
-      }
-    }
-  }
-  const virtualInterfacePattern = /^(docker|br-|veth|virbr|vmnet|vboxnet|tun|tap|wg|tailscale|zt|utun|ham)/i;
-  return addresses.sort((left, right) => {
-    const leftVirtual = virtualInterfacePattern.test(left.interfaceName) ? 1 : 0;
-    const rightVirtual = virtualInterfacePattern.test(right.interfaceName) ? 1 : 0;
-    return leftVirtual - rightVirtual;
-  });
-};
-
-const resolveMediasoupAnnouncedAddress = async (
-  configuredAddress: string,
-  relayOnly: boolean,
-  iceConfig: ClientIceConfig
-): Promise<string> => {
-  const explicitRelayAddress = relayOnly ? process.env.MEDIASOUP_RELAY_ANNOUNCED_IP?.trim() : '';
-  if (explicitRelayAddress) {
-    console.log('[WebRTC][server][mediasoup] Using MEDIASOUP_RELAY_ANNOUNCED_IP for relay mode', {
-      configuredAnnouncedAddress: configuredAddress,
-      relayAnnouncedAddress: explicitRelayAddress,
-    });
-    return explicitRelayAddress;
-  }
-
-  const localAddressSet = new Set<string>();
-  for (const entries of Object.values(os.networkInterfaces())) {
-    for (const entry of entries ?? []) {
-      if (entry.address) {
-        localAddressSet.add(entry.address);
-      }
-    }
+const resolveMediasoupAnnouncedAddress = async (configuredAddress: string): Promise<string> => {
+  const ignoredRelayAddress = process.env.MEDIASOUP_RELAY_ANNOUNCED_IP?.trim();
+  if (ignoredRelayAddress) {
+    console.warn(
+      '[WebRTC][server][mediasoup] MEDIASOUP_RELAY_ANNOUNCED_IP is ignored: advertise the public MEDIASOUP_ANNOUNCED_IP and set external-ip=PUBLIC_IP/PRIVATE_IP in turnserver.conf so Coturn rewrites peer addresses between public and LAN'
+    );
   }
 
   const announcedHost = configuredAddress.trim().replace(/^\[|\]$/g, '');
-  const resolvedAnnounced = await resolveHostAddresses(announcedHost);
-  const preferredResolved = resolvedAnnounced.find((address) => net.isIP(address) === 4)
-    ?? resolvedAnnounced[0]
+  const resolvedAddresses = await resolveHostAddresses(announcedHost);
+  const preferredAddress = resolvedAddresses.find((address) => net.isIP(address) === 4)
+    ?? resolvedAddresses[0]
     ?? null;
-  const locallyBoundAnnounced = resolvedAnnounced.find((address) => localAddressSet.has(address))
-    ?? (localAddressSet.has(announcedHost) ? announcedHost : null);
-
-  if (!relayOnly) {
-    if (locallyBoundAnnounced) {
-      return locallyBoundAnnounced;
-    }
-    if (preferredResolved) {
-      if (preferredResolved !== announcedHost) {
-        console.log('[WebRTC][server][mediasoup] Resolved MEDIASOUP_ANNOUNCED_IP hostname to IP address', {
-          configuredAnnouncedAddress: configuredAddress,
-          resolvedAddress: preferredResolved,
-          allResolvedAddresses: resolvedAnnounced,
-        });
-      }
-      return preferredResolved;
-    }
+  if (!preferredAddress) {
     return configuredAddress;
   }
-
-  if (locallyBoundAnnounced) {
-    return locallyBoundAnnounced;
-  }
-  if (!preferredResolved) {
-    return configuredAddress;
-  }
-
-  const turnUrls = iceConfig.iceServers?.flatMap((server) => server.urls) ?? [];
-  const turnHosts = [...new Set(turnUrls.map(extractTurnHost).filter((host): host is string => Boolean(host)))];
-  const turnResolved = new Set<string>();
-  for (const turnHost of turnHosts) {
-    for (const address of await resolveHostAddresses(turnHost)) {
-      turnResolved.add(address);
-    }
-  }
-  const sharesAddressWithTurn = turnHosts.some((turnHost) => turnHost.toLowerCase() === announcedHost.toLowerCase())
-    || resolvedAnnounced.some((address) => turnResolved.has(address));
-  if (!sharesAddressWithTurn) {
-    console.log('[WebRTC][server][mediasoup] NAT detected but TURN is on a different address; keeping MEDIASOUP_ANNOUNCED_IP', {
-      announcedHost,
-      resolvedAnnounced,
-      resolvedAddress: preferredResolved,
-      turnHosts,
-      turnResolved: [...turnResolved],
+  if (preferredAddress !== announcedHost) {
+    logMedia('Resolved MEDIASOUP_ANNOUNCED_IP hostname to IP address', {
+      configuredAnnouncedAddress: configuredAddress,
+      resolvedAddress: preferredAddress,
+      allResolvedAddresses: resolvedAddresses,
     });
-    return preferredResolved;
   }
-
-  const localIPv4Addresses = getLocalIPv4Addresses();
-  const chosen = localIPv4Addresses[0];
-  if (!chosen) {
-    console.warn('[WebRTC][server][mediasoup] NAT detected with co-located TURN but no local IPv4 address was found; keeping MEDIASOUP_ANNOUNCED_IP', {
-      announcedHost,
-      resolvedAnnounced,
-      turnHosts,
-    });
-    return preferredResolved;
-  }
-
-  console.log('[WebRTC][server][mediasoup] NAT detected with co-located TURN: advertising local IPv4 for relay mode', {
-    configuredAnnouncedAddress: configuredAddress,
-    resolvedAnnounced,
-    resolvedAddress: preferredResolved,
-    turnHosts,
-    turnResolved: [...turnResolved],
-    chosenInterface: chosen.interfaceName,
-    chosenLocalAddress: chosen.address,
-    otherLocalAddresses: localIPv4Addresses.slice(1).map((entry) => `${entry.interfaceName}:${entry.address}`),
-  });
-  return chosen.address;
+  return preferredAddress;
 };
 
 function parsePositiveIntEnv(name: string, fallback: number): number {
@@ -359,38 +259,27 @@ export function getPeer(room: Room, peerId: string): Peer {
 export async function logMediasoupNetworkConfig(): Promise<void> {
   const configuredAddress = process.env.MEDIASOUP_ANNOUNCED_IP || '127.0.0.1';
   const iceConfig = getClientIceConfig();
-  const relayOnly = iceConfig.iceTransportPolicy === 'relay'
-    && Boolean(iceConfig.iceServers?.some((server) => server.urls.length > 0));
-  const resolvedAddress = await resolveMediasoupAnnouncedAddress(configuredAddress, relayOnly, iceConfig);
+  const resolvedAddress = await resolveMediasoupAnnouncedAddress(configuredAddress);
 
   logMedia('Network configuration resolved', {
     listenIp: process.env.MEDIASOUP_LISTEN_IP || '0.0.0.0',
     configuredAnnouncedAddress: configuredAddress,
     effectiveAnnouncedAddress: resolvedAddress,
-    relayOnly,
-    relayAddressOverride: process.env.MEDIASOUP_RELAY_ANNOUNCED_IP?.trim() || null,
-    localIPv4Addresses: getLocalIPv4Addresses().map((entry) => ({
-      interface: entry.interfaceName,
-      address: entry.address,
-    })),
     turnUrls: iceConfig.iceServers?.flatMap((server) => server.urls) ?? [],
     iceTransportPolicy: iceConfig.iceTransportPolicy ?? null,
+    ignoredRelayAnnouncedIp: process.env.MEDIASOUP_RELAY_ANNOUNCED_IP?.trim() || null,
   });
 }
 
 export async function createWebRtcTransport(
   router: Router,
-  context: Record<string, unknown> = {},
-  options: { iceConfig?: ClientIceConfig } = {}
+  context: Record<string, unknown> = {}
 ): Promise<WebRtcTransport> {
   // For remote servers, you MUST set MEDIASOUP_ANNOUNCED_IP to your public IP or domain name.
   // MEDIASOUP_LISTEN_IP defaults to 0.0.0.0 to listen on all interfaces.
   const listenIp = process.env.MEDIASOUP_LISTEN_IP || '0.0.0.0';
   const configuredAnnouncedAddress = process.env.MEDIASOUP_ANNOUNCED_IP || '127.0.0.1';
-  const iceConfig = options.iceConfig ?? getClientIceConfig();
-  const relayOnly = iceConfig.iceTransportPolicy === 'relay'
-    && Boolean(iceConfig.iceServers?.some((server) => server.urls.length > 0));
-  const announcedAddress = await resolveMediasoupAnnouncedAddress(configuredAnnouncedAddress, relayOnly, iceConfig);
+  const announcedAddress = await resolveMediasoupAnnouncedAddress(configuredAnnouncedAddress);
   const portRange = { min: 10000, max: 10100 };
 
   logMedia('Creating WebRtcTransport', {
@@ -398,7 +287,6 @@ export async function createWebRtcTransport(
     listenIp,
     configuredAnnouncedAddress,
     announcedAddress,
-    relayOnly,
     listenInfos: [{ protocol: 'udp', ip: listenIp, announcedAddress, portRange }],
     enableUdp: true,
     enableTcp: false,

@@ -4185,7 +4185,7 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
       channel_id,
       userId: client.userId,
       direction,
-    }, { iceConfig });
+    });
   } catch (error) {
     console.error('[WebRTC][server][transport] createWebRtcTransport failed', {
       userId: client.userId,

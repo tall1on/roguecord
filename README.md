@@ -233,7 +233,6 @@ All variables are optional and have safe code defaults. The defaults below are t
 | `PORT` | HTTP/WebSocket port. | `1337` |
 | `MEDIASOUP_LISTEN_IP` | Mediasoup bind IP for WebRTC traffic (`0.0.0.0` for external access). | `0.0.0.0` |
 | `MEDIASOUP_ANNOUNCED_IP` | Public IP/host that clients use to reach Mediasoup. | `127.0.0.1` |
-| `MEDIASOUP_RELAY_ANNOUNCED_IP` | Optional local/LAN IP advertised to the TURN relay in `relay` mode when RogueCord and Coturn share a host/LAN behind NAT. Auto-detected (first non-virtual IPv4 interface) when unset; set explicitly if the host has multiple interfaces. | auto-detected |
 | `MEDIASOUP_LOG_LEVEL` | Mediasoup worker log level: `debug`, `warn`, `error`, or `none`. `debug` prints detailed ICE/DTLS/RTP logs. | `debug` |
 
 **Media / WebRTC bitrate** (all parsed as positive integers; invalid values log a warning and fall back to the default)
@@ -363,7 +362,7 @@ TURN_ICE_TRANSPORT_POLICY=relay
 
 Media path with relay policy: client → `YOUR_TURN_HOST:3478/udp` → Coturn relay port (`49152–65535/udp`) → mediasoup (`MEDIASOUP_ANNOUNCED_IP:10000–10100/udp`).
 
-**NAT / co-located Coturn (important for home routers and cloud NAT):** set `external-ip=PUBLIC_IP/PRIVATE_IP` in `turnserver.conf` (for example `external-ip=203.0.113.10/192.168.3.10`). If `MEDIASOUP_ANNOUNCED_IP` resolves to a public IP that is not bound to a local interface and the TURN host shares that public IP, RogueCord automatically advertises the server's local IPv4 address to Coturn in `relay` mode. This makes Coturn relay directly over the LAN instead of hairpinning through NAT (which often drops TURN packets or breaks TURN permissions). Use `MEDIASOUP_RELAY_ANNOUNCED_IP` to override the selected interface; the server logs `NAT detected with co-located TURN: advertising local IPv4 for relay mode` when this applies.
+**NAT / co-located Coturn (important for home routers and cloud NAT):** keep `MEDIASOUP_ANNOUNCED_IP` set to the public hostname/IP and set `external-ip=PUBLIC_IP/PRIVATE_IP` in `turnserver.conf` (for example `external-ip=203.0.113.10/192.168.3.10`). Coturn automatically rewrites peer addresses between the public mapping and the LAN address: browser-permitted public peer addresses are translated to the private IP before Coturn sends relayed traffic, and private source addresses are translated back to the public address when delivered to the browser. Do not advertise the server's LAN IP as the mediasoup candidate — that breaks Coturn's address matching and causes every ICE check to time out (`responsesReceived: 0`). `MEDIASOUP_RELAY_ANNOUNCED_IP` is ignored and logs a warning if present.
 
 ### 3. Debug logs and room analytics
 
