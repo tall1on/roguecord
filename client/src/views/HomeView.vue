@@ -1365,7 +1365,7 @@ watch(
   <div class="flex-1 flex flex-col h-full bg-zinc-950">
     <template v-if="activeTextChannel">
       <!-- Chat Header -->
-      <header class="h-12 border-b border-white/5 flex items-center px-4 shadow-sm shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
+      <header class="h-12 border-b border-white/5 flex items-center px-4 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
         <h2 class="font-bold text-white flex items-center text-[15px]">
           <span class="text-zinc-500 text-lg mr-1.5 font-medium">#</span>
           {{ activeTextChannel.name }}
@@ -1376,7 +1376,7 @@ watch(
       <main ref="messagesContainer" class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-1.5 custom-scrollbar bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-zinc-900/40 via-zinc-950 to-zinc-950" @scroll.passive="onMessagesScroll">
           <div v-if="isFetchingOlderMessages" class="text-center text-xs text-zinc-400 py-1 font-medium">Loading older messages...</div>
           <div v-if="chatStore.activeChannelMessages.length === 0" class="flex flex-col justify-end h-full pb-6">
-            <div class="w-14 h-14 rounded-2xl bg-zinc-900 border border-white/5 flex items-center justify-center mb-4 shadow-sm">
+            <div class="w-14 h-14 rounded-2xl bg-zinc-900 border border-white/5 flex items-center justify-center mb-4 shadow-xs">
               <span class="text-2xl text-zinc-400 font-medium">#</span>
             </div>
             <h1 class="text-2xl font-bold text-white mb-1.5 tracking-tight">Welcome to #{{ activeTextChannel.name }}!</h1>
@@ -1678,7 +1678,7 @@ watch(
             {{ formatFileSize(pendingAttachmentUploadSummary.loadedBytes) }} / {{ formatFileSize(pendingAttachmentUploadSummary.totalBytes) }}
           </p>
         </div>
-        <div class="bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 flex items-center gap-2.5 shadow-sm focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="isReadOnlyRssChannel ? 'opacity-80' : ''">
+        <div class="bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 flex items-center gap-2.5 shadow-xs focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="isReadOnlyRssChannel ? 'opacity-80' : ''">
           <button type="button" class="w-6 h-6 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="isReadOnlyRssChannel || isSendingMessage" @click="onOpenMessageAttachmentPicker">
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
           </button>
@@ -1691,7 +1691,7 @@ watch(
               type="text" 
               :placeholder="messagePlaceholder"
               :disabled="isReadOnlyRssChannel || isSendingMessage"
-              class="message-input-native bg-transparent border-none outline-none flex-1 text-[14px]"
+              class="message-input-native bg-transparent border-none outline-hidden flex-1 text-[14px]"
             />
           </div>
           <div ref="messageEmojiPickerRef" class="relative shrink-0">
@@ -1734,7 +1734,7 @@ watch(
     </template>
 
     <template v-else-if="activeFolderChannel">
-      <header class="h-14 border-b border-white/5 flex items-center justify-between px-6 shadow-sm shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
+      <header class="h-14 border-b border-white/5 flex items-center justify-between px-6 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
         <h2 class="font-bold text-white flex items-center text-[15px]">
           <span v-twemoji="'📁'" class="text-zinc-500 text-lg mr-1.5 font-medium inline-flex items-center"></span>
           {{ activeFolderChannel.name }}
@@ -1744,7 +1744,7 @@ watch(
             <button
               type="button"
               class="px-2.5 py-1 text-xs rounded-md text-zinc-400 transition-colors font-medium"
-              :class="folderViewMode === 'list' ? 'bg-zinc-800 text-white shadow-sm' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
+              :class="folderViewMode === 'list' ? 'bg-zinc-800 text-white shadow-xs' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
               @click="folderViewMode = 'list'"
             >
               List
@@ -1752,7 +1752,7 @@ watch(
             <button
               type="button"
               class="px-2.5 py-1 text-xs rounded-md text-zinc-400 transition-colors font-medium"
-              :class="folderViewMode === 'tiles' ? 'bg-zinc-800 text-white shadow-sm' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
+              :class="folderViewMode === 'tiles' ? 'bg-zinc-800 text-white shadow-xs' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
               @click="folderViewMode = 'tiles'"
             >
               Tiles
@@ -1768,7 +1768,7 @@ watch(
             />
             <button
               type="button"
-              class="px-3 py-1.5 text-sm rounded bg-indigo-500 hover:bg-indigo-600 text-white disabled:opacity-60"
+              class="px-3 py-1.5 text-sm rounded-sm bg-indigo-500 hover:bg-indigo-600 text-white disabled:opacity-60"
               :disabled="isUploadingFolderFile"
               @click="openFolderUploadPicker"
             >
@@ -1794,7 +1794,7 @@ watch(
             class="flex items-center justify-between gap-4 rounded-xl border border-white/5 bg-zinc-900/60 px-4 py-3 hover:bg-zinc-900/80 transition-colors"
           >
             <div class="min-w-0 flex items-center gap-4">
-              <div class="w-10 h-10 rounded-lg bg-zinc-800 border border-white/5 flex items-center justify-center shrink-0 shadow-sm group-hover:bg-zinc-700 transition-colors">
+              <div class="w-10 h-10 rounded-lg bg-zinc-800 border border-white/5 flex items-center justify-center shrink-0 shadow-xs group-hover:bg-zinc-700 transition-colors">
                 <component
                   :is="getFolderFileIcon(file.original_name)"
                   class="w-5 h-5"
@@ -1804,7 +1804,7 @@ watch(
               <div class="min-w-0">
                 <p class="truncate text-[13px] text-zinc-200 font-bold group-hover:text-white transition-colors">{{ file.original_name }}</p>
                 <div class="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 mt-0.5">
-                  <span class="bg-zinc-800 px-1.5 py-0.5 border border-white/5 rounded text-zinc-400">{{ formatFileSize(file.size_bytes) }}</span>
+                  <span class="bg-zinc-800 px-1.5 py-0.5 border border-white/5 rounded-sm text-zinc-400">{{ formatFileSize(file.size_bytes) }}</span>
                   <span>•</span>
                   <span>{{ file.uploader_username || 'Unknown uploader' }}</span>
                   <span>•</span>
@@ -1836,10 +1836,10 @@ watch(
           <div
             v-for="file in activeFolderFiles"
             :key="file.id"
-            class="group relative rounded-xl border border-white/5 bg-zinc-900/60 p-4 flex flex-col items-center justify-center hover:bg-zinc-800/80 hover:border-white/10 transition-all duration-300 shadow-sm overflow-hidden min-h-[160px]"
+            class="group relative rounded-xl border border-white/5 bg-zinc-900/60 p-4 flex flex-col items-center justify-center hover:bg-zinc-800/80 hover:border-white/10 transition-all duration-300 shadow-xs overflow-hidden min-h-[160px]"
           >
             <div class="w-full flex flex-col items-center justify-center text-center gap-3 transition-transform duration-300 group-hover:-translate-y-2">
-              <div class="flex justify-center items-center w-16 h-16 rounded-2xl bg-zinc-800 border border-white/5 shadow-sm text-zinc-400 group-hover:scale-110 group-hover:bg-zinc-700 transition-all duration-300">
+              <div class="flex justify-center items-center w-16 h-16 rounded-2xl bg-zinc-800 border border-white/5 shadow-xs text-zinc-400 group-hover:scale-110 group-hover:bg-zinc-700 transition-all duration-300">
                 <component
                   :is="getFolderFileIcon(file.original_name)"
                   class="w-8 h-8 shrink-0"
@@ -1854,10 +1854,10 @@ watch(
               </div>
             </div>
             
-            <div class="absolute inset-x-0 bottom-0 p-3 pt-6 w-full flex gap-1.5 opacity-0 group-hover:opacity-100 transition-all duration-300 bg-gradient-to-t from-zinc-950 via-zinc-900/90 to-transparent translate-y-2 group-hover:translate-y-0" :class="canManageFolderFiles ? 'grid grid-cols-2' : 'flex justify-center'">
+            <div class="absolute inset-x-0 bottom-0 p-3 pt-6 w-full flex gap-1.5 opacity-0 group-hover:opacity-100 transition-all duration-300 bg-linear-to-t from-zinc-950 via-zinc-900/90 to-transparent translate-y-2 group-hover:translate-y-0" :class="canManageFolderFiles ? 'grid grid-cols-2' : 'flex justify-center'">
               <button
                 type="button"
-                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white transition-colors shadow-sm"
+                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white transition-colors shadow-xs"
                 @click="requestFolderFileDownload(file.id)"
                 title="Download"
               >
@@ -1866,7 +1866,7 @@ watch(
               <button
                 v-if="canManageFolderFiles"
                 type="button"
-                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 transition-colors shadow-sm"
+                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 transition-colors shadow-xs"
                 @click="requestFolderFileDelete(file.id, file.original_name)"
                 title="Delete"
               >
@@ -1886,7 +1886,7 @@ watch(
     />
 
     <template v-else-if="activeVoiceChannel">
-      <header class="h-14 border-b border-white/5 flex items-center px-6 shadow-sm shrink-0 bg-zinc-950">
+      <header class="h-14 border-b border-white/5 flex items-center px-6 shadow-xs shrink-0 bg-zinc-950">
         <h2 class="font-bold text-white flex items-center">
           <span v-twemoji="'🔊'" class="text-zinc-500 text-xl mr-2 inline-flex items-center"></span>
           {{ activeVoiceChannel.name }}
@@ -1961,7 +1961,7 @@ watch(
                 :fallback="user.username"
                 wrapper-class="relative flex h-28 w-28 items-center justify-center overflow-visible rounded-full bg-zinc-800 text-4xl font-bold text-zinc-400 transition-all duration-300 md:h-32 md:w-32"
                 image-class="h-full w-full object-cover rounded-full"
-                :class="getAvatarBadgeType(user.id, false) === 'speaking' ? 'ring-4 ring-green-500 shadow-[0_0_20px_rgba(34,197,94,0.3)] bg-indigo-500/20 text-indigo-400' : 'shadow-sm'"
+                :class="getAvatarBadgeType(user.id, false) === 'speaking' ? 'ring-4 ring-green-500 shadow-[0_0_20px_rgba(34,197,94,0.3)] bg-indigo-500/20 text-indigo-400' : 'shadow-xs'"
               />
             </div>
           </div>

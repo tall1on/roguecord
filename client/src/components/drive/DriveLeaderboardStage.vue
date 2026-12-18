@@ -99,7 +99,7 @@ watch([selectedTrackId, allTimes], () => {
     </header>
     <div class="shrink-0 border-b border-white/5 px-3 py-2">
       <label for="drive-leaderboard-track" class="sr-only">Track</label>
-      <select id="drive-leaderboard-track" v-model="selectedTrackId" class="w-full rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white outline-none focus:border-indigo-400">
+      <select id="drive-leaderboard-track" v-model="selectedTrackId" class="w-full rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white outline-hidden focus:border-indigo-400">
         <option :value="null" disabled>Select a track</option>
         <option v-for="track in driveTracksStore.trackList" :key="track.id" :value="track.id">{{ track.name }}</option>
       </select>

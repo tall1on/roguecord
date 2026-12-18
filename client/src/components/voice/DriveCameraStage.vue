@@ -105,7 +105,7 @@ onBeforeUnmount(() => {
           playsinline
           class="drive-camera-video h-full w-full bg-black object-contain"
         />
-        <span class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-2 bg-gradient-to-t from-black/90 via-black/45 to-transparent px-3 pb-3 pt-8">
+        <span class="pointer-events-none absolute inset-x-0 bottom-0 flex items-center gap-2 bg-linear-to-t from-black/90 via-black/45 to-transparent px-3 pb-3 pt-8">
           <span class="min-w-0 flex-1 truncate text-xs font-semibold text-white">{{ tile.username }}</span>
           <span class="shrink-0 text-[10px] font-medium uppercase tracking-wide text-red-200">Live</span>
           <Maximize2 class="h-4 w-4 shrink-0 text-white/80 transition group-hover:text-white" aria-hidden="true" />

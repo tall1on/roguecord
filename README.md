@@ -12,7 +12,7 @@
 [![License](https://img.shields.io/github/license/tall1on/roguecord)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Vue.js](https://img.shields.io/badge/Vue.js-3-4FC08D?logo=vuedotjs&logoColor=white)](https://vuejs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![GitHub issues](https://img.shields.io/github/issues/tall1on/roguecord)](https://github.com/tall1on/roguecord/issues)
 [![GitHub last commit](https://img.shields.io/github/last-commit/tall1on/roguecord)](https://github.com/tall1on/roguecord/commits/main)
 
@@ -129,8 +129,8 @@ For a deeper component-level breakdown, see [`ARCHITECTURE.md`](ARCHITECTURE.md)
 | Layer | Technologies |
 |-------|--------------|
 | **Desktop client** | Tauri 2 (Rust shell); bundles for Linux (deb/rpm/AppImage), Windows (NSIS), and macOS (app/dmg) |
-| **Client UI** | Vue 3 (`<script setup>` Composition API), Vue Router 5, Pinia 3, TailwindCSS, `lucide-vue-next` icons, Twemoji (`twemoji` + `vue3-twemoji-picker-final`) |
-| **Client build** | Vite 8, TypeScript 6, `vue-tsc`, `mediasoup-client` |
+| **Client UI** | Vue 3 (`<script setup>` Composition API), Vue Router 5, Pinia 4, Tailwind CSS 4, `lucide-vue-next` icons, Twemoji (`twemoji` + `vue3-twemoji-picker-final`) |
+| **Client build** | Vite 8, TypeScript 7 (tsgo via `typescript-native-bridge`), `vue-tsc`, `mediasoup-client` |
 | **Server** | Node.js + TypeScript 6 (run via `ts-node`), `ws`, Mediasoup (SFU), SQLite (`sqlite3`), `dotenv` |
 | **Object storage** | AWS SDK v3 (`@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`) for S3-compatible backends with pre-signed URLs |
 | **Realtime** | JSON message protocol over WebSocket + WebRTC media (SFU via Mediasoup) |

@@ -290,7 +290,7 @@ onBeforeUnmount(() => {
     ></video>
 
     <div
-      class="pointer-events-none absolute inset-x-0 bottom-0 bg-gradient-to-t from-zinc-950/95 via-zinc-950/70 to-transparent px-2.5 pb-2.5 pt-10 transition-opacity duration-150"
+      class="pointer-events-none absolute inset-x-0 bottom-0 bg-linear-to-t from-zinc-950/95 via-zinc-950/70 to-transparent px-2.5 pb-2.5 pt-10 transition-opacity duration-150"
       :class="showOverlay ? 'opacity-100' : 'opacity-0'"
     >
       <div class="pointer-events-auto rounded-2xl border border-white/10 bg-zinc-900/55 px-2.5 py-2 backdrop-blur-md">
@@ -430,7 +430,7 @@ onBeforeUnmount(() => {
   object-fit: contain;
 }
 
-.video-player:fullscreen .pointer-events-none.absolute.inset-x-0.bottom-0.bg-gradient-to-t {
+.video-player:fullscreen .pointer-events-none.absolute.inset-x-0.bottom-0.bg-linear-to-t {
   padding-bottom: 1rem;
 }
 

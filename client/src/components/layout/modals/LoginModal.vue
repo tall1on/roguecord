@@ -13,7 +13,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div v-if="visible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+  <div v-if="visible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs">
     <div class="bg-zinc-950 border border-white/10 p-8 rounded-xl shadow-2xl w-96 text-center">
       <div class="w-12 h-12 mx-auto mb-4">
         <RougeCordMark :size="48" class="text-white" />
@@ -27,7 +27,7 @@ const emit = defineEmits<{
           <input
             v-model="username"
             type="text"
-            class="w-full bg-transparent text-white p-2.5 focus:outline-none text-sm placeholder:text-zinc-600 font-medium"
+            class="w-full bg-transparent text-white p-2.5 focus:outline-hidden text-sm placeholder:text-zinc-600 font-medium"
             placeholder="Enter your username"
             @keyup.enter="emit('login')"
           />
@@ -35,7 +35,7 @@ const emit = defineEmits<{
       </div>
 
       <button
-        class="w-full bg-indigo-500 hover:bg-indigo-600 text-white font-semibold py-2.5 rounded transition-colors"
+        class="w-full bg-indigo-500 hover:bg-indigo-600 text-white font-semibold py-2.5 rounded-sm transition-colors"
         @click="emit('login')"
       >
         Log In

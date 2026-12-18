@@ -406,7 +406,7 @@ const isDragTarget = (channelId: string) => dragOverChannelId.value === channelI
 
 const channelRowClass = (channel: Channel) => {
   const baseClass = isChannelActive(channel)
-    ? 'bg-zinc-800/80 text-white shadow-sm'
+    ? 'bg-zinc-800/80 text-white shadow-xs'
     : isChannelUnread(channel)
       ? 'text-white hover:bg-zinc-900/80'
       : 'hover:bg-zinc-900/60 text-zinc-400 hover:text-zinc-300'
@@ -841,7 +841,7 @@ const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.ha
   <aside class="bg-zinc-950 flex flex-col min-h-0" :class="phoneLayout ? 'phone-layout flex-1 min-w-0 w-auto' : 'w-60 shrink-0'">
     <template v-if="chatStore.activeConnectionId">
       <header class="h-14 px-4 flex items-center justify-between border-b border-white/5 hover:bg-zinc-900/80 cursor-pointer transition-colors shrink-0">
-        <h1 class="min-w-0 font-bold text-white truncate drop-shadow-sm">{{ activeServer.name }}</h1>
+        <h1 class="min-w-0 font-bold text-white truncate drop-shadow-xs">{{ activeServer.name }}</h1>
         <div class="flex items-center gap-2 shrink-0">
           <button v-if="canOpenServerSettings" class="text-zinc-400 hover:text-white transition-colors" title="Server Settings" @click.stop="emit('open-server-settings')">
             <Settings class="w-4 h-4" />
@@ -1145,7 +1145,7 @@ const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.ha
           <div>
             <div class="text-[10px] font-semibold text-zinc-500 uppercase tracking-wider mb-1.5 flex justify-between"><span>Ping History</span></div>
             <div class="h-10 flex items-end gap-[2px] bg-zinc-900 border border-white/5 p-1 rounded-lg">
-              <div v-for="(p, i) in webrtcStore.pingHistory" :key="i" class="flex-1 rounded-sm min-w-[2px]" :style="{ height: `${Math.min(100, Math.max(5, (p / 300) * 100))}%` }" :class="{ 'bg-green-500': p < 100, 'bg-yellow-500': p >= 100 && p < 250, 'bg-red-500': p >= 250 }"></div>
+              <div v-for="(p, i) in webrtcStore.pingHistory" :key="i" class="flex-1 rounded-xs min-w-[2px]" :style="{ height: `${Math.min(100, Math.max(5, (p / 300) * 100))}%` }" :class="{ 'bg-green-500': p < 100, 'bg-yellow-500': p >= 100 && p < 250, 'bg-red-500': p >= 250 }"></div>
             </div>
           </div>
 
@@ -1169,7 +1169,7 @@ const isUserScreenSharing = (userId: string) => webrtcStore.userScreenStreams.ha
           :class="chatStore.currentUser && isVoiceUserSpeaking(chatStore.currentUser.id) ? 'ring-2 ring-green-500 ring-offset-1 ring-offset-zinc-900' : ''"
         />
         <div class="ml-2.5 flex-1 min-w-0">
-          <div class="text-[13px] font-bold text-white truncate drop-shadow-sm">{{ userPanelName }}</div>
+          <div class="text-[13px] font-bold text-white truncate drop-shadow-xs">{{ userPanelName }}</div>
           <div class="text-[11px] font-medium text-zinc-400 flex items-center gap-1.5 truncate mt-0.5">
             <span class="w-1.5 h-1.5 rounded-full" :class="getPresenceStatusColorClass(currentPresenceStatus)"></span>
             {{ hasCurrentUser ? getPresenceStatusLabel(currentPresenceStatus) : 'Offline' }}
