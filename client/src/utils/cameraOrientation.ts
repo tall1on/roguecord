@@ -132,14 +132,14 @@ type TrackGeneratorLike = {
 type TrackProcessorCtor = new (init: { track: MediaStreamTrack }) => TrackProcessorLike
 
 const createTrackProcessor = (track: MediaStreamTrack): TrackProcessorLike | null => {
+  if (track.readyState !== 'live') return null
   const Processor = (globalThis as unknown as { MediaStreamTrackProcessor?: TrackProcessorCtor }).MediaStreamTrackProcessor
   if (typeof Processor !== 'function') return null
   try {
     const processor = new Processor({ track })
     if (!processor?.readable) return null
     return processor
-  } catch (error) {
-    console.warn('[WebRTC][camera] MediaStreamTrackProcessor unavailable for track:', error)
+  } catch (_error) {
     return null
   }
 }
@@ -155,8 +155,8 @@ const createTrackGenerator = (): TrackGeneratorLike | null => {
       if (generator?.writable && typeof generator.stop === 'function') {
         return { track: generator, writable: generator.writable }
       }
-    } catch (error) {
-      console.warn('[WebRTC][camera] MediaStreamTrackGenerator unavailable:', error)
+    } catch (_error) {
+      // Try the newer VideoTrackGenerator constructor below.
     }
   }
   if (typeof globals.VideoTrackGenerator === 'function') {
@@ -165,8 +165,8 @@ const createTrackGenerator = (): TrackGeneratorLike | null => {
       if (generator?.track && generator?.writable) {
         return { track: generator.track, writable: generator.writable }
       }
-    } catch (error) {
-      console.warn('[WebRTC][camera] VideoTrackGenerator unavailable:', error)
+    } catch (_error) {
+      // Neither generator API is usable in this environment.
     }
   }
   return null
@@ -189,7 +189,7 @@ const createWorkerOrientationStream = (
 ): OrientationAwareStream | null => {
   if (!canUseCameraWorker()) return null
   const sourceTrack = source.getVideoTracks()[0]
-  if (!sourceTrack) return null
+  if (!sourceTrack || sourceTrack.readyState !== 'live') return null
   const initialProcessor = createTrackProcessor(sourceTrack)
   if (!initialProcessor) return null
   const generator = createTrackGenerator()
@@ -201,8 +201,7 @@ const createWorkerOrientationStream = (
       type: 'module',
       name: 'camera-orientation'
     })
-  } catch (error) {
-    console.warn('[WebRTC][camera] Failed to create camera worker, falling back to main thread:', error)
+  } catch (_error) {
     return null
   }
 
@@ -233,8 +232,8 @@ const createWorkerOrientationStream = (
     try {
       if (transfer) worker.postMessage(message, transfer)
       else worker.postMessage(message)
-    } catch (error) {
-      console.warn('[WebRTC][camera] Failed to post message to camera worker:', error)
+    } catch (_error) {
+      // Worker already terminated.
     }
   }
 
@@ -252,9 +251,8 @@ const createWorkerOrientationStream = (
         if (!writerErrored) {
           try {
             await writer.write(frame)
-          } catch (error) {
+          } catch (_error) {
             writerErrored = true
-            console.warn('[WebRTC][camera] Camera output track writer failed:', error)
           }
         }
         closeFrame(frame)
@@ -283,14 +281,10 @@ const createWorkerOrientationStream = (
       void flushFrames()
       return
     }
-    if (message.type === 'error') {
-      console.warn('[WebRTC][camera] Camera worker reported an error:', message.message)
-    }
   }
 
-  const onWorkerError = (event: ErrorEvent) => {
-    if (disposed) return
-    console.warn('[WebRTC][camera] Camera worker failed:', event.message || event)
+  const onWorkerError = () => {
+    // Worker errors leave the output track silent; the composable's capture recovery handles it.
   }
 
   worker.addEventListener('message', onWorkerMessage)
@@ -379,6 +373,8 @@ const createWorkerOrientationStream = (
 export const createOrientationAwareStream = (
   source: MediaStream, options: CameraPipelineQuality & { rotation?: CameraRotation } = {}
 ): OrientationAwareStream | null => {
+  const sourceTrack = source.getVideoTracks()[0]
+  if (!sourceTrack || sourceTrack.readyState !== 'live') return null
   const workerStream = createWorkerOrientationStream(source, options)
   if (workerStream) return workerStream
   return createMainThreadOrientationStream(source, options)

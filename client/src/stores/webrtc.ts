@@ -157,7 +157,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const screenAudioConsumersByUser = new Map<string, Set<string>>();
   const voiceAudioConsumersByUser = new Map<string, Set<string>>();
 
-  const closeConsumer = (consumerId: string, reason: string) => {
+  const closeConsumer = (consumerId: string, _reason: string) => {
     const producerId = consumerToProducer.get(consumerId);
     const source = producerId ? producerToSource.get(producerId) : null;
     const userId = producerId ? producerToUser.get(producerId) : null;
@@ -203,11 +203,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
 
     consumerToProducer.delete(consumerId);
-
-    console.info('[WebRTC][consume] Consumer closed locally', {
-      consumerId,
-      reason
-    });
   };
 
   const playScreenShareNotificationSound = () => {
@@ -223,9 +218,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     const audio = new Audio('/wav/screenshare.mp3');
     audio.volume = 0.7;
-    void audio.play().catch((error) => {
-      console.debug('[WebRTC][sound] screenshare notification playback blocked/failed', error);
-    });
+    void audio.play().catch(() => {});
   };
 
   const getScreenStreamPreference = (userId: string): ScreenStreamPreference => {
@@ -492,12 +485,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     try {
       await track.applyConstraints(preferredConstraints);
       return;
-    } catch (error) {
-      console.warn('[WebRTC][screen] Failed to apply preferred screen constraints, retrying with fps-only', {
-        preference,
-        preferredConstraints,
-        error
-      });
+    } catch (_error) {
+      // Retry with FPS-only constraints below.
     }
 
     try {
@@ -508,20 +497,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         }
       });
       return;
-    } catch (error) {
-      console.warn('[WebRTC][screen] Failed to apply fps-only constraints, retrying with unconstrained track', {
-        preference,
-        error
-      });
+    } catch (_error) {
+      // Retry with unconstrained track below.
     }
 
     try {
       await track.applyConstraints({});
-    } catch (error) {
-      console.warn('[WebRTC][screen] Failed to reset track constraints after unsupported preference', {
-        preference,
-        error
-      });
+    } catch (_error) {
+      // Track cannot change constraints; keep the current capture quality.
     }
   };
 
@@ -540,10 +523,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     const localUserId = chatStore.currentUser?.id;
     if (localUserId !== userId) {
-      console.info('[WebRTC][screen] Screen preference updated for remote stream (hook point)', {
-        userId,
-        preference: nextPreference
-      });
       return;
     }
 
@@ -566,15 +545,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const setUserScreenStream = (userId: string, stream: MediaStream) => {
     userScreenStreams.value.set(userId, stream);
     userScreenStreams.value = new Map(userScreenStreams.value);
-
-    const track = stream.getVideoTracks()[0] || null;
-    console.info('[WebRTC][screen] User screen stream updated', {
-      userId,
-      streamId: stream.id,
-      trackId: track?.id || null,
-      trackReadyState: track?.readyState || null,
-      trackMuted: track?.muted ?? null
-    });
   };
 
   const deleteUserScreenStream = (userId: string) => {
@@ -617,10 +587,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     if (notifyServer && activeVoiceChannelId.value) {
       if (currentScreenProducerId) {
-        console.info('[WebRTC][screen] Requesting server-side producer close', {
-          channelId: activeVoiceChannelId.value,
-          producerId: currentScreenProducerId
-        });
         chatStore.send('close_producer', {
           channel_id: activeVoiceChannelId.value,
           producer_id: currentScreenProducerId
@@ -628,10 +594,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       }
 
       if (currentScreenAudioProducerId) {
-        console.info('[WebRTC][screen] Requesting server-side producer close', {
-          channelId: activeVoiceChannelId.value,
-          producerId: currentScreenAudioProducerId
-        });
         chatStore.send('close_producer', {
           channel_id: activeVoiceChannelId.value,
           producer_id: currentScreenAudioProducerId
@@ -862,10 +824,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     const channelId = activeVoiceChannelId.value;
     screenShareError.value = null;
-    console.info('[WebRTC][screen] Share requested', {
-      channelId: activeVoiceChannelId.value,
-      hasSendTransport: Boolean(sendTransport.value)
-    });
 
     const readySendTransport = await waitForSendTransport();
     const isRequestCurrent = () => activeVoiceChannelId.value === channelId
@@ -874,20 +832,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     if (!isRequestCurrent()) return;
     if (!readySendTransport) {
       screenShareError.value = 'Screen share is not ready yet. Please try again in a moment.';
-      console.warn('[WebRTC][screen] Share failed: send transport not ready');
       return;
     }
 
     const canProduceVideo = Boolean(device.value?.canProduce('video'));
-    console.info('[WebRTC][screen] Capability check', {
-      hasDevice: Boolean(device.value),
-      canProduceVideo,
-      routerVideoCodecs: (device.value?.rtpCapabilities?.codecs || []).filter((codec: any) => codec.kind === 'video').map((codec: any) => codec.mimeType)
-    });
-
     if (!canProduceVideo) {
       screenShareError.value = 'Failed to start screen share. Please try again.';
-      console.error('[WebRTC][screen] Aborting: device cannot produce video');
       return;
     }
 
@@ -904,9 +854,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             suppressLocalAudioPlayback: false
           } as MediaTrackConstraints
         });
-      } catch (displayAudioError) {
+      } catch (_displayAudioError) {
         if (!isRequestCurrent()) return;
-        console.warn('[WebRTC][screen] getDisplayMedia with audio constraints failed, retrying with audio=true', displayAudioError);
         displayStream = await navigator.mediaDevices.getDisplayMedia({
           video: true,
           audio: true
@@ -929,23 +878,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       };
       if (abortStaleShare()) return;
 
-      console.info('[WebRTC][screen] getDisplayMedia resolved', {
-        streamId: displayStream.id,
-        trackCount: displayStream.getTracks().length
-      });
-
       const videoTrack = displayStream.getVideoTracks()[0];
       if (!videoTrack) {
         displayStream.getTracks().forEach((track) => track.stop());
         screenShareError.value = 'No screen video track was provided by the browser.';
-        console.warn('[WebRTC][screen] Share failed: missing video track after picker confirm');
         return;
       }
-
-      console.info('[WebRTC][screen] Producing screen track', {
-        trackId: videoTrack.id,
-        readyState: videoTrack.readyState
-      });
 
       const localUserId = chatStore.currentUser?.id;
       if (localUserId) {
@@ -1008,11 +946,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           screenAudioProducer.value = null;
         });
       }
-
-      console.info('[WebRTC][screen] Produce resolved', {
-        producerId: screenProducer.value?.id
-      });
-
 
       if (localUserId) {
         setUserScreenStream(localUserId, displayStream);
@@ -2568,36 +2501,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
           if (remoteSource === 'screen' && payload.kind === 'video') {
             consumer.track.onended = () => {
-              console.warn('[WebRTC][screen] Remote screen track ended', {
-                consumerId: consumer.id,
-                producerId: payload.producer_id,
-                remoteUserId
-              });
-
               closeConsumer(consumer.id, 'remote screen track ended');
               if (remoteUserId) {
                 deleteUserScreenStream(remoteUserId);
               }
               remoteStreams.value = new Map(remoteStreams.value);
             };
-
-            consumer.track.onmute = () => {
-              console.warn('[WebRTC][screen] Remote screen track muted', {
-                consumerId: consumer.id,
-                producerId: payload.producer_id,
-                remoteUserId,
-                readyState: consumer.track.readyState
-              });
-            };
-
-              consumer.track.onunmute = () => {
-                console.info('[WebRTC][screen] Remote screen track unmuted', {
-                  consumerId: consumer.id,
-                  producerId: payload.producer_id,
-                  remoteUserId,
-                  readyState: consumer.track.readyState
-                });
-              };
             } else if (remoteSource === 'camera' && payload.kind === 'video') {
               consumer.track.onended = () => {
                 closeConsumer(consumer.id, 'remote camera track ended');

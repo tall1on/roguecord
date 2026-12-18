@@ -153,8 +153,7 @@ const tryApplyCameraConstraints = async (track: MediaStreamTrack, constraints: M
   try {
     await track.applyConstraints(constraints)
     return true
-  } catch (error) {
-    console.warn('[WebRTC][camera] Failed to apply preferred camera constraints', { constraints, error })
+  } catch (_error) {
     return false
   }
 }

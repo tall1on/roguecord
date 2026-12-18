@@ -31,7 +31,16 @@ const stringifyLogData = (data: unknown): string => {
   }
 };
 
+const isWebrtcDebugEnabled = (): boolean => {
+  try {
+    return typeof localStorage !== 'undefined' && localStorage.getItem('roguecord.webrtcDebug') === '1';
+  } catch {
+    return false;
+  }
+};
+
 export const webrtcLog = (scope: string, message: string, data?: unknown) => {
+  if (!isWebrtcDebugEnabled()) return;
   const suffix = data === undefined ? '' : ` ${stringifyLogData(data)}`;
   console.info(`[WebRTC][client][${scope}] ${message}${suffix}`);
 };

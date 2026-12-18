@@ -253,9 +253,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       previous?.getTracks().forEach((track) => {
         try { track.stop() } catch (_error) { /* no-op */ }
       })
-      console.info('[WebRTC][camera] Re-acquired the camera source after an unexpected end')
-    } catch (cause) {
-      console.warn('[WebRTC][camera] Failed to re-acquire the camera source:', cause)
+    } catch (_cause) {
       scheduleCaptureRecovery()
     }
   }
@@ -309,7 +307,6 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
 
   const onCaptureEnded = () => {
     if (userStopped) return
-    console.warn('[WebRTC][camera] Camera capture ended unexpectedly; attempting to recover')
     scheduleCaptureRecovery()
   }
 
@@ -355,9 +352,8 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       const userId = options.getUserId()
       if (userId) options.setUserStream(userId, localOutput)
       return true
-    } catch (cause) {
+    } catch (_cause) {
       // Keep the capture and the detached flag so a later reconnect/retry can try again.
-      console.warn('[WebRTC][camera] Failed to resume camera capture after reconnect:', cause)
       scheduleResumeRetry()
       return false
     }
@@ -431,11 +427,6 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       // An unexpected end (screen lock, another app claiming the camera) is recovered automatically
       // instead of silently dropping the driver's feed.
       videoTrack.onended = onCaptureEnded
-
-      console.info('[WebRTC][camera] Captured stream', {
-        settings: typeof videoTrack.getSettings === 'function' ? videoTrack.getSettings() : null,
-        rotation: rotation.value
-      })
 
       // Normalise the user's rotation choice into the encoded frames so every viewer and the
       // recording see the same picture without per-client CSS transforms. Regular voice cameras
@@ -547,7 +538,11 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       return
     }
     const rawStream = stream.value
-    if (!rawStream) return
+    const rawTrack = rawStream?.getVideoTracks()[0] || null
+    if (!rawStream || !rawTrack || rawTrack.readyState !== 'live') {
+      scheduleCaptureRecovery()
+      return
+    }
     const pipeline = createOrientationAwareStream(rawStream, { ...getPipelineOptions(), rotation: rotation.value })
     if (!pipeline) return
 
@@ -565,8 +560,8 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     const userId = options.getUserId()
     if (userId) options.setUserStream(userId, nextStream)
     if (producer.value && nextTrack) {
-      void replacePublishedTrack(producer.value, nextTrack).catch((error: unknown) => {
-        console.warn('[WebRTC][camera] Failed to publish the rotated camera track:', error)
+      void replacePublishedTrack(producer.value, nextTrack).catch(() => {
+        scheduleCaptureRecovery()
       })
     }
   }
@@ -575,7 +570,10 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const switchToRawSource = () => {
     const rawStream = stream.value
     const rawTrack = rawStream?.getVideoTracks()[0] || null
-    if (!rawStream || !rawTrack) return
+    if (!rawStream || !rawTrack || rawTrack.readyState !== 'live') {
+      scheduleCaptureRecovery()
+      return
+    }
     rawTrack.contentHint = 'motion'
     const previousPipeline = orientationStream
     orientationStream = null
@@ -591,8 +589,8 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     if (userId) options.setUserStream(userId, rawStream)
     if (producer.value) {
       void replacePublishedTrack(producer.value, rawTrack)
-        .catch((error: unknown) => {
-          console.warn('[WebRTC][camera] Failed to restore the raw camera track after rotation reset:', error)
+        .catch(() => {
+          scheduleCaptureRecovery()
         })
         .finally(() => { previousPipeline?.dispose() })
     } else {

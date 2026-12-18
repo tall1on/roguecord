@@ -524,24 +524,7 @@ const setScreenVideoRef = (userId: string, video: HTMLVideoElement | null) => {
   if (video.srcObject !== nextStream) {
     video.srcObject = nextStream
     if (nextStream) {
-      const videoTrack = nextStream.getVideoTracks()[0] || null
-      console.info('[WebRTC][screen][view] Attaching stream to video element', {
-        userId,
-        streamId: nextStream.id,
-        trackId: videoTrack?.id || null,
-        trackEnabled: videoTrack?.enabled ?? null,
-        trackMuted: videoTrack?.muted ?? null,
-        trackReadyState: videoTrack?.readyState || null,
-        mutedAttr: video.muted,
-        autoplay: video.autoplay,
-        paused: video.paused
-      })
-      void video.play().catch((error) => {
-        console.warn('[WebRTC][screen] Remote screen video play() blocked/failed on attach', {
-          userId,
-          error
-        })
-      })
+      void video.play().catch(() => {})
     }
   }
 }
@@ -638,24 +621,7 @@ watch(
       if (el.srcObject !== nextStream) {
         el.srcObject = nextStream
         if (nextStream) {
-          const videoTrack = nextStream.getVideoTracks()[0] || null
-          console.info('[WebRTC][screen][view] Updating stream on existing video element', {
-            userId,
-            streamId: nextStream.id,
-            trackId: videoTrack?.id || null,
-            trackEnabled: videoTrack?.enabled ?? null,
-            trackMuted: videoTrack?.muted ?? null,
-            trackReadyState: videoTrack?.readyState || null,
-            mutedAttr: el.muted,
-            autoplay: el.autoplay,
-            paused: el.paused
-          })
-          void el.play().catch((error) => {
-            console.warn('[WebRTC][screen] Remote screen video play() blocked/failed on stream update', {
-              userId,
-              error
-            })
-          })
+          void el.play().catch(() => {})
         }
       }
     }
@@ -1975,10 +1941,9 @@ watch(
           <div
             v-for="user in visibleVoiceParticipants"
             :key="user.id"
-            class="group relative flex flex-col overflow-hidden rounded-2xl border border-white/5 bg-zinc-900/80 shadow-lg"
-            :class="voiceTileClass"
+            class="group relative flex flex-col overflow-hidden rounded-2xl border bg-zinc-900/80 shadow-lg transition-shadow duration-300"
+            :class="[voiceTileClass, getAvatarBadgeType(user.id, false) === 'speaking' ? 'border-green-500 ring-2 ring-inset ring-green-500/60 shadow-[0_0_20px_rgba(34,197,94,0.25)]' : 'border-white/5']"
           >
-            <div class="absolute inset-0 bg-indigo-500/5 transition-opacity duration-300" :class="getAvatarBadgeType(user.id, false) === 'speaking' ? 'opacity-100' : 'opacity-0'"></div>
             <div
               v-show="getUserScreenStream(user.id)"
               :ref="(el) => setScreenContainerRef(user.id, el)"

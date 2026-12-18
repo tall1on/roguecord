@@ -1220,18 +1220,6 @@ export const useChatStore = defineStore('chat', () => {
     const hasPort = hostMatch ? Boolean(hostMatch[2]) : /:\d+$/.test(normalizedHostAndPort);
     const normalizedPath = pathParts.length > 0 ? `/${pathParts.join('/')}` : '';
 
-    console.log('[DEBUG] normalizeServerAddress', {
-      input: address,
-      trimmedInput: wsUrl,
-      hasProtocol,
-      rawHostAndPort,
-      normalizedHostAndPort,
-      hostForProtocol,
-      selectedProtocol: protocol,
-      hasPort,
-      normalizedPath,
-    });
-
     return `${protocol}${normalizedHostAndPort}${hasPort ? '' : `:${DEFAULT_SERVER_PORT}`}${normalizedPath}`;
   };
 
@@ -1568,7 +1556,6 @@ export const useChatStore = defineStore('chat', () => {
     const jitter = Math.random() * 200; // Add up to 200ms of jitter
     const delay = Math.floor(baseDelay + jitter);
     
-    console.log(`Scheduling reconnect in ${delay}ms (attempt ${reconnectAttempts + 1})`);
     isConnecting.value = true;
     
     reconnectTimer = window.setTimeout(() => {
@@ -1585,9 +1572,6 @@ export const useChatStore = defineStore('chat', () => {
       reconnectTimer = null;
     }
 
-    console.log(`[DEBUG] connect called with address: ${address}`);
-    console.log(`[DEBUG] window.location.hostname: ${window.location.hostname}`);
-    
     let wsUrl = address;
     if (!wsUrl) {
       // Use wss:// and the current hostname, fallback to localhost:1337
@@ -1599,15 +1583,9 @@ export const useChatStore = defineStore('chat', () => {
       // Use wss:// if the page is loaded over https, otherwise ws://
       const protocol = window.location.protocol === 'https:' ? 'wss://' : 'ws://';
       wsUrl = `${protocol}${host}:${port}`;
-    } else if (wsUrl.startsWith('ws://') && window.location.protocol === 'https:') {
-      console.log('[DEBUG] Preserving explicit ws:// address on https page', { input: wsUrl });
     }
 
-    console.log('[DEBUG] connect pre-normalize wsUrl', { inputAddress: address, preNormalizedWsUrl: wsUrl });
-
     wsUrl = normalizeServerAddress(wsUrl);
-
-    console.log(`[DEBUG] Final wsUrl: ${wsUrl}`);
 
     if (ws.value) {
       if (ws.value.url === wsUrl) return;
@@ -1636,7 +1614,6 @@ export const useChatStore = defineStore('chat', () => {
       isConnecting.value = false;
       connectionError.value = null;
       reconnectAttempts = 0;
-      console.log('WebSocket connected');
       
       if (localUsername.value) {
         authenticate(localUsername.value);
@@ -1670,7 +1647,6 @@ export const useChatStore = defineStore('chat', () => {
       hasReceivedInitialChannels.value = false;
       hasReceivedInitialMemberList.value = false;
       ws.value = null;
-      console.log('WebSocket disconnected');
       
       if (pingInterval) {
         window.clearInterval(pingInterval);
@@ -1684,7 +1660,6 @@ export const useChatStore = defineStore('chat', () => {
       if (!isIntentionalDisconnect) {
         connectionError.value = 'Connection lost. Reconnecting...';
         if (isAutoStartup && !hasConnectedOnce) {
-          console.log('Connection failed on automatic startup, not reconnecting.');
           connectionError.value = 'Failed to connect to server.';
           return;
         }
@@ -2041,9 +2016,7 @@ export const useChatStore = defineStore('chat', () => {
 
     const audio = new Audio('/wav/new_notification.mp3');
     audio.volume = 0.7;
-    void audio.play().catch((error) => {
-      console.debug('[Chat][sound] new message notification playback blocked/failed', error);
-    });
+    void audio.play().catch(() => {});
   };
 
   const handleMessage = async (message: any) => {
@@ -3065,12 +3038,6 @@ export const useChatStore = defineStore('chat', () => {
 
     users.value = users.value.filter((u) => u.id !== targetUserId);
     onlineUserIds.value.delete(targetUserId);
-    console.debug('[WS DEBUG] Sending kick_member', {
-      targetUserId: payload.targetUserId,
-      deleteMode: payload.deleteMode,
-      deleteHours: payload.deleteHours ?? null,
-      hasReason: Boolean(payload.reason)
-    });
     send('kick_member', payload);
   };
 
@@ -3113,14 +3080,6 @@ export const useChatStore = defineStore('chat', () => {
 
     users.value = users.value.filter((u) => u.id !== targetUserId);
     onlineUserIds.value.delete(targetUserId);
-    console.debug('[WS DEBUG] Sending ban_member', {
-      targetUserId: payload.targetUserId,
-      deleteMode: payload.deleteMode,
-      deleteHours: payload.deleteHours ?? null,
-      blacklistIdentity: payload.blacklistIdentity === true,
-      blacklistIp: payload.blacklistIp === true,
-      hasReason: Boolean(payload.reason)
-    });
     send('ban_member', payload);
   };
 
