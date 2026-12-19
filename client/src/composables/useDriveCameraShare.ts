@@ -1,4 +1,4 @@
-import { ref, shallowRef } from 'vue'
+import { ref, shallowRef, triggerRef } from 'vue'
 import {
   applyVoiceCameraTrackPreference,
   getDriveCameraCaptureConstraints,
@@ -67,6 +67,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   let userStopped = false
   let resumeTimer: ReturnType<typeof setTimeout> | null = null
   let resumeAttempts = 0
+  let resumeInFlight: { generation: number; promise: Promise<boolean> } | null = null
   let recoveryTimer: ReturnType<typeof setTimeout> | null = null
   let recoveryAttempts = 0
   let recoveryResetTimer: ReturnType<typeof setTimeout> | null = null
@@ -189,6 +190,33 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     detached.value = true
   }
 
+  const discardProducer = (cameraProducer: any, channelId: string) => {
+    if (!cameraProducer) return
+    const producerId = cameraProducer?.id as string | undefined
+    try {
+      cameraProducer.close?.()
+    } catch (_error) {
+      // no-op
+    }
+    if (producerId) {
+      options.send('close_producer', { channel_id: channelId, producer_id: producerId })
+    }
+  }
+
+  const currentOutputTrack = (): { stream: MediaStream | null; track: MediaStreamTrack | null } => {
+    const oriented = orientationStream?.stream ?? null
+    if (oriented) {
+      const track = oriented.getVideoTracks()[0] ?? null
+      if (track) return { stream: oriented, track }
+    }
+    const raw = stream.value
+    if (raw) {
+      const track = raw.getVideoTracks()[0] ?? null
+      if (track) return { stream: raw, track }
+    }
+    return { stream: null, track: null }
+  }
+
   const publish = async (
     requestGeneration: number,
     channelId: string,
@@ -196,19 +224,54 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     outputStream: MediaStream,
     outputTrack: MediaStreamTrack
   ): Promise<boolean> => {
-    const cameraProducer = await produceVideoWithSimulcast(sendTransport, {
-      track: outputTrack,
-      producerOptions: getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
+    const produce = (track: MediaStreamTrack) => produceVideoWithSimulcast(sendTransport, {
+      track,
+      producerOptions: getProducerOptions(track, stream.value?.getVideoTracks()[0] ?? null),
       appData: { source: 'camera' }
     })
+
+    let activeTrack = outputTrack
+    let activeStream = outputStream
+    let cameraProducer = await produce(activeTrack)
     if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
-      cameraProducer.close()
-      options.send('close_producer', { channel_id: channelId, producer_id: cameraProducer.id })
+      discardProducer(cameraProducer, channelId)
       return false
     }
 
+    // If the orientation pipeline fell back to another backend while the producer was being
+    // created, move the producer onto the live replacement track instead of publishing a dead one.
+    const latest = currentOutputTrack()
+    if (latest.track && latest.track !== activeTrack && latest.track.readyState === 'live') {
+      let replaced = false
+      if (typeof cameraProducer?.replaceTrack === 'function') {
+        try {
+          await cameraProducer.replaceTrack(latest.track)
+          replaced = true
+        } catch (_error) {
+          replaced = false
+        }
+      }
+      if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
+        discardProducer(cameraProducer, channelId)
+        return false
+      }
+      if (replaced) {
+        activeTrack = latest.track
+        activeStream = latest.stream ?? activeStream
+      } else {
+        discardProducer(cameraProducer, channelId)
+        cameraProducer = await produce(latest.track)
+        if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
+          discardProducer(cameraProducer, channelId)
+          return false
+        }
+        activeTrack = latest.track
+        activeStream = latest.stream ?? activeStream
+      }
+    }
+
     producer.value = cameraProducer
-    localOutput = outputStream
+    localOutput = activeStream
     previewing.value = false
     previewStream.value = null
     // A successful re-publish is a fresh resume cycle.
@@ -216,7 +279,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     clearResumeRetry()
     markCaptureHealthy()
     const userId = options.getUserId()
-    if (userId) options.setUserStream(userId, outputStream)
+    if (userId) options.setUserStream(userId, activeStream)
     // Keep the capture alive on transport loss so a short outage does not stop the recording.
     cameraProducer.on('transportclose', () => detach())
     return true
@@ -331,11 +394,12 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   }
 
   /** Re-publishes the preserved local capture on a new send transport after a reconnect. */
-  const resume = async (): Promise<boolean> => {
+  const resumeInternal = async (): Promise<boolean> => {
     if (!detached.value || !localOutput) return false
     const channelId = options.getChannelId()
     if (!channelId || !isSupportedChannel()) return false
-    const outputTrack = localOutput.getVideoTracks()[0]
+    const outputStream = localOutput
+    const outputTrack = outputStream.getVideoTracks()[0]
     if (!outputTrack || outputTrack.readyState !== 'live') {
       // The preserved capture died while detached (for example the OS ended the camera track):
       // fall back to a fresh capture instead of leaving the camera silently off.
@@ -343,30 +407,100 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       scheduleCaptureRecovery()
       return false
     }
-    const sendTransport = await options.waitForSendTransport()
+    const requestGeneration = generation
+    const isCurrent = (transport: any | null): boolean => generation === requestGeneration
+      && detached.value
+      && producer.value === null
+      && options.getChannelId() === channelId
+      && isSupportedChannel()
+      && options.getSendTransport() === transport
+
+    let sendTransport: any | null = null
+    try {
+      sendTransport = await options.waitForSendTransport()
+    } catch (_cause) {
+      if (generation === requestGeneration && detached.value && producer.value === null
+        && options.getChannelId() === channelId && isSupportedChannel()) {
+        scheduleResumeRetry()
+      }
+      return false
+    }
+    if (!isCurrent(sendTransport)) {
+      // Left/cleaned up or switched transport while waiting: discard this stale continuation.
+      return false
+    }
     if (!sendTransport || !options.getDevice()?.canProduce('video')) {
       scheduleResumeRetry()
       return false
     }
+    let cameraProducer: any = null
     try {
-      const cameraProducer = await produceVideoWithSimulcast(sendTransport, {
-        track: outputTrack,
-        producerOptions: getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
+      const beforeProduce = currentOutputTrack()
+      const sourceTrack = beforeProduce.track && beforeProduce.track.readyState === 'live'
+        ? beforeProduce.track
+        : outputTrack
+      cameraProducer = await produceVideoWithSimulcast(sendTransport, {
+        track: sourceTrack,
+        producerOptions: getProducerOptions(sourceTrack, stream.value?.getVideoTracks()[0] ?? null),
         appData: { source: 'camera' }
       })
+      if (!isCurrent(sendTransport)) {
+        discardProducer(cameraProducer, channelId)
+        return false
+      }
+      let activeStream = beforeProduce.stream ?? outputStream
+      const latest = currentOutputTrack()
+      if (latest.track && latest.track !== sourceTrack && latest.track.readyState === 'live') {
+        if (typeof cameraProducer?.replaceTrack === 'function') {
+          await cameraProducer.replaceTrack(latest.track)
+          if (!isCurrent(sendTransport)) {
+            discardProducer(cameraProducer, channelId)
+            return false
+          }
+          activeStream = latest.stream ?? activeStream
+        } else {
+          discardProducer(cameraProducer, channelId)
+          return false
+        }
+      } else if (latest.track === sourceTrack && latest.stream) {
+        activeStream = latest.stream
+      }
+      cameraProducer.on('transportclose', () => detach())
+      const userId = options.getUserId()
+      if (userId) options.setUserStream(userId, activeStream)
       producer.value = cameraProducer
+      localOutput = activeStream
       detached.value = false
       resumeAttempts = 0
       clearResumeRetry()
-      cameraProducer.on('transportclose', () => detach())
-      const userId = options.getUserId()
-      if (userId) options.setUserStream(userId, localOutput)
       return true
     } catch (_cause) {
+      if (cameraProducer) discardProducer(cameraProducer, channelId)
       // Keep the capture and the detached flag so a later reconnect/retry can try again.
-      scheduleResumeRetry()
+      if (isCurrent(sendTransport)) scheduleResumeRetry()
       return false
     }
+  }
+
+  const resume = (): Promise<boolean> => {
+    if (!detached.value || !localOutput) return Promise.resolve(false)
+    const entryGeneration = generation
+    const existing = resumeInFlight
+    if (existing && existing.generation === entryGeneration) return existing.promise
+    const token: { generation: number; promise: Promise<boolean> } = {
+      generation: entryGeneration,
+      promise: Promise.resolve(false)
+    }
+    const run = async (): Promise<boolean> => {
+      try {
+        return await resumeInternal()
+      } finally {
+        if (resumeInFlight === token) resumeInFlight = null
+      }
+    }
+    token.promise = run()
+    resumeInFlight = token
+    return token.promise
   }
 
   const beginCapture = async () => {
@@ -445,7 +579,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       // color metadata intact (important for SDR feeds on HDR displays) and skips extra work.
       const needsOrientationPipeline = options.isDriveChannel() || rotation.value !== 0
       orientationStream = needsOrientationPipeline
-        ? createOrientationAwareStream(requestedStream, { ...getPipelineOptions(), rotation: rotation.value })
+        ? createTrackedOrientationStream(requestedStream)
         : null
       const outputTrack = orientationStream?.stream.getVideoTracks()[0] ?? videoTrack
       outputTrack.contentHint = 'motion'
@@ -541,6 +675,66 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     await activeProducer.replaceTrack(track)
   }
 
+  function handleOrientationFallback(pipeline: OrientationAwareStream) {
+    if (orientationStream !== pipeline) return
+    const nextStream = pipeline.stream
+    localOutput = nextStream
+    const nextTrack = nextStream.getVideoTracks()[0] ?? null
+    if (!nextTrack) return
+    try { nextTrack.contentHint = 'motion' } catch (_error) { /* no-op */ }
+    if (previewing.value) {
+      previewStream.value = nextStream
+      triggerRef(previewStream)
+      return
+    }
+    const userId = options.getUserId()
+    if (userId && (producer.value || detached.value)) options.setUserStream(userId, nextStream)
+    if (producer.value) {
+      void replacePublishedTrack(producer.value, nextTrack).catch(() => {
+        scheduleCaptureRecovery()
+      })
+    }
+  }
+
+  function handleOrientationFatal(pipeline: OrientationAwareStream) {
+    if (orientationStream !== pipeline) return
+    orientationStream = null
+    const rawStream = stream.value
+    const rawTrack = rawStream?.getVideoTracks()[0] ?? null
+    if (!rawStream || !rawTrack || rawTrack.readyState !== 'live') {
+      scheduleCaptureRecovery()
+      return
+    }
+    try { rawTrack.contentHint = 'motion' } catch (_error) { /* no-op */ }
+    localOutput = rawStream
+    if (previewing.value) {
+      previewStream.value = rawStream
+      return
+    }
+    const userId = options.getUserId()
+    if (userId && (producer.value || detached.value)) options.setUserStream(userId, rawStream)
+    if (producer.value) {
+      void replacePublishedTrack(producer.value, rawTrack).catch(() => {
+        scheduleCaptureRecovery()
+      })
+    }
+  }
+
+  function createTrackedOrientationStream(sourceStream: MediaStream): OrientationAwareStream | null {
+    let pipeline: OrientationAwareStream | null = null
+    pipeline = createOrientationAwareStream(sourceStream, {
+      ...getPipelineOptions(),
+      rotation: rotation.value,
+      onFallback: () => {
+        if (pipeline) handleOrientationFallback(pipeline)
+      },
+      onFatal: () => {
+        if (pipeline) handleOrientationFatal(pipeline)
+      }
+    })
+    return pipeline
+  }
+
   /** Creates the transform pipeline on demand when a raw (0°) voice camera is rotated. */
   const ensureOrientationPipeline = () => {
     if (orientationStream) {
@@ -553,7 +747,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       scheduleCaptureRecovery()
       return
     }
-    const pipeline = createOrientationAwareStream(rawStream, { ...getPipelineOptions(), rotation: rotation.value })
+    const pipeline = createTrackedOrientationStream(rawStream)
     if (!pipeline) return
 
     orientationStream = pipeline

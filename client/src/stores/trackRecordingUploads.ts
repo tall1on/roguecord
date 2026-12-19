@@ -5,7 +5,8 @@ import { getDriveRecordingStatus } from '../utils/driveTracks'
 import {
   countTrackRecordings,
   enqueueTrackRecording,
-  listTrackRecordings,
+  getTrackRecording,
+  listTrackRecordingMetadata,
   removeTrackRecording,
   type QueuedTrackRecording
 } from '../utils/trackRecordingQueue'
@@ -36,6 +37,7 @@ export const useTrackRecordingUploadsStore = defineStore('trackRecordingUploads'
   let retryTimer: ReturnType<typeof setTimeout> | null = null
   let retryAttempt = 0
   let initialized = false
+  let rescanRequested = false
 
   const refreshCount = async (): Promise<void> => {
     try { pendingCount.value = await countTrackRecordings() } catch { /* non-fatal */ }
@@ -76,13 +78,18 @@ export const useTrackRecordingUploadsStore = defineStore('trackRecordingUploads'
     if (processing || !chatStore.isConnected) return
     processing = true
     try {
-      // Re-list after each sweep so clips enqueued mid-run (or on reconnect) are also handled.
       const processed = new Set<string>()
+      // Process a snapshot per sweep. New work enqueued (or a reconnect) during the sweep requests
+      // one fresh snapshot afterwards instead of re-listing the queue for every entry.
       while (chatStore.isConnected) {
-        const entries = await listTrackRecordings()
-        if (!entries.length) break
+        rescanRequested = false
+        const entries = await listTrackRecordingMetadata()
+        if (!chatStore.isConnected) break
+        if (!entries.length) {
+          if (!rescanRequested) break
+          continue
+        }
         const activeConnectionId = chatStore.activeConnectionId ?? null
-        let progressed = false
         let scheduledRetry = false
         for (const entry of entries) {
           if (!chatStore.isConnected) break
@@ -96,24 +103,26 @@ export const useTrackRecordingUploadsStore = defineStore('trackRecordingUploads'
             const alreadyStored = await getDriveRecordingStatus(chatStore, entry.runId, new AbortController().signal)
             if (alreadyStored) {
               await removeTrackRecording(entry.runId)
-              progressed = true
+              continue
+            }
+            const recording = await getTrackRecording(entry.runId)
+            if (!recording) {
+              await removeTrackRecording(entry.runId)
               continue
             }
             await chatStore.uploadTrackRecording({
-              runId: entry.runId,
-              file: entry.blob,
-              mimeType: entry.mimeType,
-              durationMs: entry.durationMs
+              runId: recording.runId,
+              file: recording.blob,
+              mimeType: recording.mimeType,
+              durationMs: recording.durationMs
             })
             await removeTrackRecording(entry.runId)
             retryAttempt = 0
-            progressed = true
           } catch (error) {
             if (isNonRetryable(error)) {
               console.warn('[Drive][recording] Dropping un-uploadable recording:', entry.runId, error)
               await removeTrackRecording(entry.runId)
               retryAttempt = 0
-              progressed = true
               continue
             }
             console.warn('[Drive][recording] Upload failed, retrying later:', error)
@@ -122,7 +131,7 @@ export const useTrackRecordingUploadsStore = defineStore('trackRecordingUploads'
             break
           }
         }
-        if (scheduledRetry || !progressed) break
+        if (scheduledRetry || !chatStore.isConnected || !rescanRequested) break
       }
     } finally {
       processing = false
@@ -141,6 +150,7 @@ export const useTrackRecordingUploadsStore = defineStore('trackRecordingUploads'
       connectionId: input.connectionId ?? null
     }
     await enqueueTrackRecording(entry)
+    rescanRequested = true
     await refreshCount()
     void process()
   }
@@ -152,6 +162,7 @@ export const useTrackRecordingUploadsStore = defineStore('trackRecordingUploads'
       if (!connected) return
       retryAttempt = 0
       clearRetry()
+      rescanRequested = true
       void process()
     })
     void refreshCount()

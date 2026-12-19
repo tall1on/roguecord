@@ -63,11 +63,17 @@ export class DriveParticipants {
       sharingSession: source.sharingSession, location: source.location as Readonly<Location> };
   }
 
-  admit(channelId: string, client: ClientConnection): void {
+  admit(channelId: string, client: ClientConnection, options?: { takeover?: boolean }): void {
     if (!client.userId || client.ws.readyState !== WebSocket.OPEN) throw new Error('Connection is not active');
     const participants = this.channels.get(channelId) || new Map<string, Participant>();
     const existing = participants.get(client.userId);
-    if (existing && existing.client !== client) throw new Error('Drive channel already joined on another connection');
+    if (existing && existing.client !== client) {
+      if (options?.takeover === true) {
+        existing.client = client;
+      } else {
+        throw new Error('Drive channel already joined on another connection');
+      }
+    }
     if (!existing) participants.set(client.userId, { client, location: null, sharingSession: null, lastUpdate: null, lastDestinationUpdate: null });
     this.channels.set(channelId, participants);
   }
@@ -81,7 +87,8 @@ export class DriveParticipants {
         destination: this.destinationFor(channelId, client),
         generated_at: Date.now(),
         locations: Array.from(this.channels.get(channelId)!.entries())
-          .flatMap(([user_id, participant]) => participant.location ? [{ user_id, ...participant.location }] : [])
+          .flatMap(([user_id, participant]) => participant.location && participant.client.userId === user_id
+            ? [{ user_id, ...participant.location }] : [])
       }
     }));
   }
@@ -150,7 +157,8 @@ export class DriveParticipants {
 
   private relay(channelId: string, userId: string, location: Location | null): void {
     const data = JSON.stringify({ type: 'drive_location_updated', payload: { channel_id: channelId, user_id: userId, location } });
-    for (const { client } of this.channels.get(channelId)?.values() || []) {
+    for (const [memberUserId, { client }] of this.channels.get(channelId)?.entries() || []) {
+      if (client.userId !== memberUserId) continue;
       if (client.ws.readyState === WebSocket.OPEN) client.ws.send(data);
     }
   }

@@ -17,6 +17,7 @@ import ChannelListSidebar from '../components/layout/ChannelListSidebar.vue'
 import MemberListSidebar from '../components/layout/MemberListSidebar.vue'
 import { isTauri } from '../utils/isTauri'
 import { isCachyOS } from '../utils/isCachyOS'
+import { imageBlobToDataUrl } from '../utils/imageWorkerClient'
 import { usePhoneLayout } from '../composables/usePhoneLayout'
 
 const ServerSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/ServerSettingsModal.vue'))
@@ -97,6 +98,7 @@ const serverIconDataUrl = ref<string | null>(null)
 const removeServerIcon = ref(false)
 const serverIconPreviewUrl = ref<string | null>(null)
 const serverIconError = ref<string | null>(null)
+let serverIconSelectionToken = 0
 
 const serverSettingsForm = ref({
   title: '',
@@ -636,7 +638,7 @@ const saveServerSettings = async () => {
   }
 }
 
-const handleServerIconSelected = (file: File) => {
+const handleServerIconSelected = async (file: File) => {
   if (!canManageServerSettings.value) return
 
   serverIconError.value = null
@@ -646,27 +648,35 @@ const handleServerIconSelected = (file: File) => {
     return
   }
 
-  const reader = new FileReader()
-  reader.onload = () => {
-    const result = typeof reader.result === 'string' ? reader.result : ''
-    if (!result.startsWith('data:image/')) {
-      serverIconError.value = 'Failed to read image. Please try another file.'
-      return
+  const selectionToken = ++serverIconSelectionToken
+  let result = ''
+  try {
+    result = await imageBlobToDataUrl(file, { maxSide: 256 })
+  } catch (_error) {
+    if (selectionToken === serverIconSelectionToken) {
+      serverIconError.value = 'Failed to read image. Please try again.'
     }
+    return
+  }
 
-    serverIconDataUrl.value = result
-    serverIconPreviewUrl.value = result
-    removeServerIcon.value = false
+  if (selectionToken !== serverIconSelectionToken) {
+    return
   }
-  reader.onerror = () => {
-    serverIconError.value = 'Failed to read image. Please try again.'
+
+  if (!result.startsWith('data:image/')) {
+    serverIconError.value = 'Failed to read image. Please try another file.'
+    return
   }
-  reader.readAsDataURL(file)
+
+  serverIconDataUrl.value = result
+  serverIconPreviewUrl.value = result
+  removeServerIcon.value = false
 }
 
 const handleRemoveServerIcon = () => {
   if (!canManageServerSettings.value) return
 
+  serverIconSelectionToken += 1
   serverIconError.value = null
   serverIconDataUrl.value = null
   serverIconPreviewUrl.value = null
@@ -790,6 +800,7 @@ watch(autoConnectLastServer, (value) => {
 })
 
 watch(showServerSettingsModal, (newVal) => {
+  serverIconSelectionToken += 1
   if (newVal && chatStore.server) {
     activeServerSettingsSection.value = getDefaultServerSettingsSection()
     if (canManageStorageSettings.value) {

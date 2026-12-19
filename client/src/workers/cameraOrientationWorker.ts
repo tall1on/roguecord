@@ -1,4 +1,5 @@
 import type {
+  CameraWorkerCanvasFrame,
   CameraWorkerInboundMessage,
   CameraWorkerOutboundMessage,
   CameraWorkerQuality
@@ -26,7 +27,48 @@ let disposed = false
 let currentReader: ReadableStreamDefaultReader<VideoFrame> | null = null
 let canvas: OffscreenCanvas | null = null
 let context: OffscreenCanvasRenderingContext2D | null = null
+let canvasOutput: OffscreenCanvas | null = null
+let canvasOutputContext: OffscreenCanvasRenderingContext2D | null = null
 let lastOutputTimestampUs = 0
+let fatalError = false
+let readyPosted = false
+
+const postReady = () => {
+  if (disposed || fatalError || readyPosted) return
+  try {
+    scope.postMessage({ type: 'ready' })
+    readyPosted = true
+  } catch (_error) {
+    // The worker is shutting down.
+  }
+}
+
+const postFatalError = (error: unknown) => {
+  if (disposed) return
+  try {
+    scope.postMessage({
+      type: 'error',
+      message: error instanceof Error ? error.message : String(error),
+      fatal: true
+    })
+  } catch (_closeError) {
+    // The worker channel is already gone.
+  }
+}
+
+const cancelCurrentReader = () => {
+  const reader = currentReader
+  currentReader = null
+  if (!reader) return
+  try { reader.cancel().catch(() => { /* no-op */ }) } catch (_error) { /* no-op */ }
+}
+
+const failFatal = (error: unknown) => {
+  if (disposed || fatalError) return
+  fatalError = true
+  postFatalError(error)
+  cancelCurrentReader()
+}
 
 const normalizeRotation = (degrees: number): Rotation => {
   if (!Number.isFinite(degrees)) return 0
@@ -69,6 +111,40 @@ const computeOutputDimensions = (rawWidth: number, rawHeight: number) => {
   }
 }
 
+const drawRotatedFrame = (
+  targetCanvas: OffscreenCanvas,
+  targetContext: OffscreenCanvasRenderingContext2D,
+  source: CanvasImageSource,
+  width: number,
+  height: number
+) => {
+  if (targetCanvas.width !== width || targetCanvas.height !== height) {
+    targetCanvas.width = width
+    targetCanvas.height = height
+    // Resizing an OffscreenCanvas resets context state; the cached context object stays valid.
+  }
+  targetContext.save()
+  targetContext.clearRect(0, 0, width, height)
+  targetContext.translate(width / 2, height / 2)
+  targetContext.rotate((rotation * Math.PI) / 180)
+  if (rotation % 180 === 0) {
+    targetContext.drawImage(source, -width / 2, -height / 2, width, height)
+  } else {
+    targetContext.drawImage(source, -height / 2, -width / 2, height, width)
+  }
+  targetContext.restore()
+}
+
+const getCanvasFrameDimensions = (frame: CameraWorkerCanvasFrame) => {
+  if ('displayWidth' in frame) {
+    return {
+      width: frame.displayWidth || frame.codedWidth,
+      height: frame.displayHeight || frame.codedHeight
+    }
+  }
+  return { width: frame.width, height: frame.height }
+}
+
 const nextOutputTimestamp = () => {
   const timestampUs = Math.max(lastOutputTimestampUs + 1, Math.round(performance.now() * 1000))
   lastOutputTimestampUs = timestampUs
@@ -93,7 +169,7 @@ const postOutputFrame = (outputFrame: VideoFrame, generation: number) => {
 const processFrame = (frame: VideoFrame, generation: number) => {
   let openFrame: VideoFrame | null = frame
   try {
-    if (disposed || generation !== sourceGeneration || inFlightFrames >= MAX_IN_FLIGHT_FRAMES) {
+    if (disposed || fatalError || generation !== sourceGeneration || inFlightFrames >= MAX_IN_FLIGHT_FRAMES) {
       frame.close()
       openFrame = null
       return
@@ -153,30 +229,25 @@ const processFrame = (frame: VideoFrame, generation: number) => {
     }
 
     if (!canvas) {
-      canvas = new OffscreenCanvas(width, height)
-      context = canvas.getContext('2d', { alpha: false, colorSpace: 'srgb' })
+      try {
+        canvas = new OffscreenCanvas(width, height)
+        context = canvas.getContext('2d', { alpha: false, colorSpace: 'srgb' })
+      } catch (error) {
+        canvas = null
+        context = null
+        failFatal(error)
+        frame.close()
+        openFrame = null
+        return
+      }
     }
     if (!context) {
+      failFatal(new Error('OffscreenCanvas 2D context unavailable'))
       frame.close()
       openFrame = null
       return
     }
-    if (canvas.width !== width || canvas.height !== height) {
-      canvas.width = width
-      canvas.height = height
-      // Resizing an OffscreenCanvas resets context state; the cached context object stays valid.
-    }
-
-    context.save()
-    context.clearRect(0, 0, width, height)
-    context.translate(width / 2, height / 2)
-    context.rotate((rotation * Math.PI) / 180)
-    if (rotation % 180 === 0) {
-      context.drawImage(frame, -width / 2, -height / 2, width, height)
-    } else {
-      context.drawImage(frame, -height / 2, -width / 2, height, width)
-    }
-    context.restore()
+    drawRotatedFrame(canvas, context, frame, width, height)
 
     const outputFrame = new VideoFrame(canvas, { timestamp: nextOutputTimestamp() })
     frame.close()
@@ -186,11 +257,12 @@ const processFrame = (frame: VideoFrame, generation: number) => {
     if (openFrame) {
       try { openFrame.close() } catch (_closeError) { /* no-op */ }
     }
-    scope.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+    failFatal(error)
   }
 }
 
 const startPump = (stream: ReadableStream<VideoFrame>) => {
+  if (disposed || fatalError) return
   sourceGeneration += 1
   const generation = sourceGeneration
   nextFrameAt = 0
@@ -200,23 +272,30 @@ const startPump = (stream: ReadableStream<VideoFrame>) => {
     try { previousReader.cancel().catch(() => { /* no-op */ }) } catch (_error) { /* no-op */ }
   }
 
-  const reader = stream.getReader()
+  let reader: ReadableStreamDefaultReader<VideoFrame>
+  try {
+    reader = stream.getReader()
+  } catch (error) {
+    failFatal(error)
+    return
+  }
   currentReader = reader
+  postReady()
   void (async () => {
     try {
-      while (!disposed && generation === sourceGeneration) {
+      while (!disposed && !fatalError && generation === sourceGeneration) {
         const { done, value: frame } = await reader.read()
         if (done) break
         if (!frame) continue
-        if (disposed || generation !== sourceGeneration) {
+        if (disposed || fatalError || generation !== sourceGeneration) {
           frame.close()
           break
         }
         processFrame(frame, generation)
       }
     } catch (error) {
-      if (!disposed && generation === sourceGeneration) {
-        scope.postMessage({ type: 'error', message: error instanceof Error ? error.message : String(error) })
+      if (!disposed && !fatalError && generation === sourceGeneration) {
+        failFatal(error)
       }
     } finally {
       if (currentReader === reader) currentReader = null
@@ -225,9 +304,13 @@ const startPump = (stream: ReadableStream<VideoFrame>) => {
   })()
 }
 
-scope.addEventListener('message', (event) => {
-  const message = event.data
-  if (!message || typeof message !== 'object') return
+const handleMessage = (message: CameraWorkerInboundMessage) => {
+  if (fatalError && message.type !== 'dispose') {
+    if (message.type === 'canvasFrame' && message.frame) {
+      try { message.frame.close() } catch (_closeError) { /* no-op */ }
+    }
+    return
+  }
 
   switch (message.type) {
     case 'configure':
@@ -236,10 +319,78 @@ scope.addEventListener('message', (event) => {
       maxOutputSide = message.config.maxOutputSide > 0 ? message.config.maxOutputSide : 0
       maxOutputShortSide = message.config.maxOutputShortSide > 0 ? message.config.maxOutputShortSide : 0
       nextFrameAt = 0
+      postReady()
       break
     case 'attach':
       if (!disposed && message.stream) startPump(message.stream)
       break
+    case 'attachCanvas': {
+      if (disposed) break
+      sourceGeneration += 1
+      cancelCurrentReader()
+      rotation = normalizeRotation(message.config.rotation)
+      setFrameRate(message.config.frameRate)
+      maxOutputSide = message.config.maxOutputSide > 0 ? message.config.maxOutputSide : 0
+      maxOutputShortSide = message.config.maxOutputShortSide > 0 ? message.config.maxOutputShortSide : 0
+      nextFrameAt = 0
+      canvasOutput = message.canvas
+      canvasOutputContext = null
+      if (!canvasOutput) {
+        failFatal(new Error('OffscreenCanvas unavailable'))
+        break
+      }
+      try {
+        canvasOutputContext = canvasOutput.getContext('2d', { alpha: false, colorSpace: 'srgb' })
+      } catch (error) {
+        canvasOutputContext = null
+        failFatal(error)
+        break
+      }
+      if (!canvasOutputContext) {
+        failFatal(new Error('OffscreenCanvas 2D context unavailable'))
+        break
+      }
+      postReady()
+      break
+    }
+    case 'canvasFrame': {
+      const frame = message.frame
+      if (disposed) {
+        if (frame) {
+          try { frame.close() } catch (_closeError) { /* no-op */ }
+        }
+        break
+      }
+      // Once a fatal error has been reported, stop consuming/acking frames so the main thread can
+      // fall back to another pipeline instead of publishing a frozen black canvas track forever.
+      if (fatalError || !canvasOutput || !canvasOutputContext) {
+        if (frame) {
+          try { frame.close() } catch (_closeError) { /* no-op */ }
+        }
+        break
+      }
+      let failed = false
+      try {
+        if (frame) {
+          const { width: rawWidth, height: rawHeight } = getCanvasFrameDimensions(frame)
+          if (rawWidth > 0 && rawHeight > 0) {
+            const { width, height } = computeOutputDimensions(rawWidth, rawHeight)
+            drawRotatedFrame(canvasOutput, canvasOutputContext, frame, width, height)
+          }
+        }
+      } catch (error) {
+        failed = true
+        failFatal(error)
+      } finally {
+        if (frame) {
+          try { frame.close() } catch (_closeError) { /* no-op */ }
+        }
+      }
+      if (!failed && !fatalError && !disposed && canvasOutputContext) {
+        try { scope.postMessage({ type: 'ack' }) } catch (_error) { /* no-op */ }
+      }
+      break
+    }
     case 'setRotation':
       rotation = normalizeRotation(message.rotation)
       nextFrameAt = 0
@@ -256,14 +407,23 @@ scope.addEventListener('message', (event) => {
     case 'dispose': {
       disposed = true
       sourceGeneration += 1
-      const reader = currentReader
-      currentReader = null
-      if (reader) {
-        try { reader.cancel().catch(() => { /* no-op */ }) } catch (_error) { /* no-op */ }
-      }
+      cancelCurrentReader()
       canvas = null
       context = null
+      canvasOutput = null
+      canvasOutputContext = null
+      inFlightFrames = 0
       break
     }
+  }
+}
+
+scope.addEventListener('message', (event) => {
+  const message = event.data
+  if (!message || typeof message !== 'object') return
+  try {
+    handleMessage(message)
+  } catch (error) {
+    failFatal(error)
   }
 })

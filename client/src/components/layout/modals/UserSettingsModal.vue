@@ -6,6 +6,7 @@ import { useChatStore } from '../../../stores/chat'
 import { useWebRtcStore } from '../../../stores/webrtc'
 import { useDriveTracksStore } from '../../../stores/driveTracks'
 import type { DriveTrack, DriveTrackVote } from '../../../utils/driveTracks'
+import { imageBlobToDataUrl } from '../../../utils/imageWorkerClient'
 
 type TwemojiPickerSelection = {
   i?: string
@@ -66,6 +67,8 @@ const driverAvatarPreviewUrl = ref<string | null>(chatStore.currentUser?.driver_
 const driverAvatarPreviewLoadFailed = ref(false)
 const driverAvatarStatus = ref<string | null>(null)
 const driverAvatarError = ref<string | null>(null)
+let avatarSelectionToken = 0
+let driverAvatarSelectionToken = 0
 const statusEmojiPickerOpen = ref(false)
 const statusEmojiPickerRef = ref<HTMLElement | null>(null)
 const sharedEmojiPickerOptions = {
@@ -161,6 +164,7 @@ const promptAvatarSelection = () => {
 }
 
 const clearAvatar = () => {
+  avatarSelectionToken += 1
   void chatStore.saveLocalAvatar(null)
   avatarPreviewUrl.value = null
   avatarPreviewLoadFailed.value = false
@@ -171,7 +175,7 @@ const clearAvatar = () => {
   }
 }
 
-const handleAvatarSelected = (event: Event) => {
+const handleAvatarSelected = async (event: Event) => {
   const target = event.target as HTMLInputElement
   const file = target.files?.[0] ?? null
 
@@ -194,36 +198,38 @@ const handleAvatarSelected = (event: Event) => {
     return
   }
 
-  const reader = new FileReader()
-  reader.onload = () => {
-    const result = typeof reader.result === 'string' ? reader.result : null
-    if (!result) {
-      avatarError.value = 'Failed to read selected profile picture.'
-      avatarStatus.value = null
-      target.value = ''
-      return
-    }
-
-    if (!/^data:image\/(png|jpeg|gif);base64,/i.test(result)) {
-      avatarError.value = 'Profile picture must be a PNG, JPG, or GIF image.'
-      avatarStatus.value = null
-      target.value = ''
-      return
-    }
-
-    void chatStore.saveLocalAvatar(result)
-    avatarPreviewUrl.value = result
-    avatarPreviewLoadFailed.value = false
-    avatarStatus.value = 'Profile picture selected. Save your profile changes to upload it to the server.'
-    avatarError.value = null
-    target.value = ''
+  const selectionToken = ++avatarSelectionToken
+  let result: string | null = null
+  try {
+    result = await imageBlobToDataUrl(file, { maxSide: 1024 })
+  } catch (_error) {
+    result = null
   }
-  reader.onerror = () => {
+
+  if (selectionToken !== avatarSelectionToken) {
+    return
+  }
+
+  if (!result) {
     avatarError.value = 'Failed to read selected profile picture.'
     avatarStatus.value = null
     target.value = ''
+    return
   }
-  reader.readAsDataURL(file)
+
+  if (!/^data:image\/(png|jpeg|gif);base64,/i.test(result)) {
+    avatarError.value = 'Profile picture must be a PNG, JPG, or GIF image.'
+    avatarStatus.value = null
+    target.value = ''
+    return
+  }
+
+  void chatStore.saveLocalAvatar(result)
+  avatarPreviewUrl.value = result
+  avatarPreviewLoadFailed.value = false
+  avatarStatus.value = 'Profile picture selected. Save your profile changes to upload it to the server.'
+  avatarError.value = null
+  target.value = ''
 }
 
 const handleAdminKeySubmit = () => {
@@ -248,6 +254,7 @@ const promptDriverAvatarSelection = () => {
 }
 
 const clearDriverAvatar = () => {
+  driverAvatarSelectionToken += 1
   void chatStore.saveLocalDriverAvatar(null)
   driverAvatarPreviewUrl.value = null
   driverAvatarPreviewLoadFailed.value = false
@@ -258,7 +265,7 @@ const clearDriverAvatar = () => {
   }
 }
 
-const handleDriverAvatarSelected = (event: Event) => {
+const handleDriverAvatarSelected = async (event: Event) => {
   const target = event.target as HTMLInputElement
   const file = target.files?.[0] ?? null
 
@@ -281,36 +288,38 @@ const handleDriverAvatarSelected = (event: Event) => {
     return
   }
 
-  const reader = new FileReader()
-  reader.onload = () => {
-    const result = typeof reader.result === 'string' ? reader.result : null
-    if (!result) {
-      driverAvatarError.value = 'Failed to read selected driver avatar.'
-      driverAvatarStatus.value = null
-      target.value = ''
-      return
-    }
-
-    if (!/^data:image\/(png|jpeg);base64,/i.test(result)) {
-      driverAvatarError.value = 'Driver avatar must be a PNG or JPG image.'
-      driverAvatarStatus.value = null
-      target.value = ''
-      return
-    }
-
-    void chatStore.saveLocalDriverAvatar(result)
-    driverAvatarPreviewUrl.value = result
-    driverAvatarPreviewLoadFailed.value = false
-    driverAvatarStatus.value = 'Driver avatar selected. It uploads to the server the next time you connect.'
-    driverAvatarError.value = null
-    target.value = ''
+  const selectionToken = ++driverAvatarSelectionToken
+  let result: string | null = null
+  try {
+    result = await imageBlobToDataUrl(file, { maxSide: 1024 })
+  } catch (_error) {
+    result = null
   }
-  reader.onerror = () => {
+
+  if (selectionToken !== driverAvatarSelectionToken) {
+    return
+  }
+
+  if (!result) {
     driverAvatarError.value = 'Failed to read selected driver avatar.'
     driverAvatarStatus.value = null
     target.value = ''
+    return
   }
-  reader.readAsDataURL(file)
+
+  if (!/^data:image\/(png|jpeg);base64,/i.test(result)) {
+    driverAvatarError.value = 'Driver avatar must be a PNG or JPG image.'
+    driverAvatarStatus.value = null
+    target.value = ''
+    return
+  }
+
+  void chatStore.saveLocalDriverAvatar(result)
+  driverAvatarPreviewUrl.value = result
+  driverAvatarPreviewLoadFailed.value = false
+  driverAvatarStatus.value = 'Driver avatar selected. It uploads to the server the next time you connect.'
+  driverAvatarError.value = null
+  target.value = ''
 }
 
 const handleDriverAvatarPreviewError = () => {

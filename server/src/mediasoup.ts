@@ -12,6 +12,7 @@ import type {
   Consumer,
 } from 'mediasoup/types';
 import { getClientIceConfig } from './turn';
+import type { ClientConnection } from './ws/connectionManager';
 
 let worker: Worker;
 
@@ -245,6 +246,7 @@ export interface Peer {
   consumers: Map<string, Consumer>;
   isMuted?: boolean;
   isDeafened?: boolean;
+  ownerClient?: ClientConnection;
 }
 
 export interface Room {
@@ -350,6 +352,7 @@ export async function createWebRtcTransport(
     enableTcp: false,
     preferUdp: true,
     initialAvailableOutgoingBitrate: TRANSPORT_INITIAL_OUTGOING_BITRATE_BPS,
+    iceConsentTimeout: 60,
   });
 
   const logContext = { ...context, transportId: transport.id };
