@@ -24,7 +24,8 @@ const label = computed(() => {
 <template>
   <span
     v-if="startedAt != null"
-    class="text-zinc-400 text-xs font-medium tabular-nums"
+    class="text-xs font-medium tabular-nums"
+    :class="webrtcStore.activeVoiceChannelId === channelId ? 'text-indigo-400' : 'text-zinc-400'"
     :title="`Call duration ${label}`"
   >{{ label }}</span>
 </template>

@@ -939,7 +939,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               <Rss v-else-if="channel.type === 'rss'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
               <Folder v-else-if="channel.type === 'folder'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
               <Car v-else-if="channel.type === 'drive'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" title="Drive Together" />
-              <Volume2 v-else class="w-5 h-5 mr-1.5 text-zinc-400 group-hover:text-zinc-300" />
+              <Volume2 v-else class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
               <span class="truncate font-medium">{{ channel.name }}</span>
               <CallDurationLabel
                 v-if="(channel.type === 'voice' || channel.type === 'drive') && webrtcStore.getCallStartedAt(channel.id)"
@@ -1013,7 +1013,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               <Rss v-else-if="channel.type === 'rss'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
               <Folder v-else-if="channel.type === 'folder'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
               <Car v-else-if="channel.type === 'drive'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" title="Drive Together" />
-              <Volume2 v-else class="w-5 h-5 mr-1.5 text-zinc-400 group-hover:text-zinc-300" />
+              <Volume2 v-else class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
               <span class="truncate font-medium">{{ channel.name }}</span>
               <CallDurationLabel
                 v-if="(channel.type === 'voice' || channel.type === 'drive') && webrtcStore.getCallStartedAt(channel.id)"
