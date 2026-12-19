@@ -43,7 +43,7 @@ let serversSchemaMigrated = false;
 let usersSchemaMigrated = false;
 let rolesSchemaMigrated = false;
 let userServerRolesSchemaMigrated = false;
-let channelsSchemaMigrated = false;
+let channelsTableCreated = false;
 let folderFilesSchemaMigrated = false;
 let messageAttachmentsSchemaMigrated = false;
 let messagesSchemaMigrated = false;
@@ -60,7 +60,7 @@ function markSchemaStepDone(step: 'servers' | 'users' | 'roles' | 'user_server_r
   if (step === 'users') usersSchemaMigrated = true;
   if (step === 'roles') rolesSchemaMigrated = true;
   if (step === 'user_server_roles') userServerRolesSchemaMigrated = true;
-  if (step === 'channels') channelsSchemaMigrated = true;
+  if (step === 'channels') channelsTableCreated = true;
   if (step === 'folder_files') folderFilesSchemaMigrated = true;
   if (step === 'message_attachments') messageAttachmentsSchemaMigrated = true;
   if (step === 'messages') messagesSchemaMigrated = true;
@@ -68,8 +68,12 @@ function markSchemaStepDone(step: 'servers' | 'users' | 'roles' | 'user_server_r
   if (step === 'drive_geocode_cache') driveGeocodeSchemaMigrated = true;
   if (step === 'drive_tracks') driveTracksSchemaMigrated = true;
 
-  if (serversSchemaMigrated && usersSchemaMigrated && rolesSchemaMigrated && userServerRolesSchemaMigrated && channelsSchemaMigrated && folderFilesSchemaMigrated && messageAttachmentsSchemaMigrated && messagesSchemaMigrated && messageReactionsSchemaMigrated && driveGeocodeSchemaMigrated && driveTracksSchemaMigrated) {
-    resolveChannelsSchemaReady?.();
+  if (serversSchemaMigrated && usersSchemaMigrated && rolesSchemaMigrated && userServerRolesSchemaMigrated && channelsTableCreated && folderFilesSchemaMigrated && messageAttachmentsSchemaMigrated && messagesSchemaMigrated && messageReactionsSchemaMigrated && driveGeocodeSchemaMigrated && driveTracksSchemaMigrated) {
+    // The channel rebuild uses a second writer connection. Do not race startup DDL.
+    migrateChannelsTableSchema(error => {
+      if (error) failSchemaInitialization(error);
+      else resolveChannelsSchemaReady?.();
+    });
   }
 }
 
@@ -149,6 +153,12 @@ function initializeDatabase() {
       );
       CREATE INDEX IF NOT EXISTS dm_inbox ON dm_queue(recipient,expires);
       CREATE INDEX IF NOT EXISTS dm_expiry ON dm_queue(expires);
+      CREATE TABLE IF NOT EXISTS dm_prekeys (
+        owner TEXT PRIMARY KEY, device TEXT NOT NULL, batch TEXT NOT NULL,
+        signature TEXT NOT NULL, used INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TRIGGER IF NOT EXISTS dm_forget_device AFTER DELETE ON dm_members
+        BEGIN DELETE FROM dm_prekeys WHERE owner=OLD.fingerprint; END;
     `, err => { if (err) failSchemaInitialization(err); });
     // Servers Table
     db.run(`
@@ -351,14 +361,7 @@ function initializeDatabase() {
         return;
       }
 
-      migrateChannelsTableSchema((migrationErr) => {
-        if (migrationErr) {
-          failSchemaInitialization(migrationErr);
-          return;
-        }
-
-        markSchemaStepDone('channels');
-      });
+      markSchemaStepDone('channels');
     });
 
     // File metadata for folder channels

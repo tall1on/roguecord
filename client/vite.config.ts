@@ -14,6 +14,7 @@ const addEmojiCacheHeader = (req: { url?: string }, res: { setHeader: (name: str
 
 // https://vite.dev/config/
 export default defineConfig({
+    optimizeDeps: { exclude: ['@dtelecom/vodozemac-wasm'] },
     clearScreen: false,
     envPrefix: ['VITE_', 'TAURI_'],
     server: {

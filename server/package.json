@@ -25,5 +25,8 @@
     "tsx": "4.23.16",
     "typescript": "7.1.2",
     "ws": "8.23.4"
+  },
+  "devDependencies": {
+    "fake-indexeddb": "6.2.9"
   }
 }

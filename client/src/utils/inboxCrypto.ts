@@ -3,7 +3,11 @@ import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import type { Key } from './identityVault';
 
 const utf8 = new TextEncoder();
-const encode = (data: Uint8Array) => btoa(String.fromCharCode(...data));
+function encode(data: Uint8Array) {
+  let binary = '';
+  for (let i = 0; i < data.length; i += 8192) binary += String.fromCharCode(...data.subarray(i, i + 8192));
+  return btoa(binary);
+}
 const decode = (text: string) => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const hash = async (text: string) => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(text))));
@@ -12,12 +16,12 @@ const aes = (data: Uint8Array) => crypto.subtle.importKey('raw', new Uint8Array(
 export const randomId = () => hex(crypto.getRandomValues(new Uint8Array(32)));
 export type Bundle = { id: string; publicKey: string; kem: string; proof: string };
 
-async function encrypt(key: CryptoKey, label: string, value: unknown) {
+export async function encrypt(key: CryptoKey, label: string, value: unknown) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: utf8.encode(label) }, key, utf8.encode(JSON.stringify(value)));
   return encode(iv) + encode(new Uint8Array(data));
 }
-async function decrypt(key: CryptoKey, label: string, value: string) {
+export async function decrypt(key: CryptoKey, label: string, value: string) {
   const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: decode(value.slice(0, 16)), additionalData: utf8.encode(label) }, key, decode(value.slice(16)));
   return JSON.parse(new TextDecoder().decode(data));
 }
@@ -34,6 +38,20 @@ export async function checkBundle(id: string, bundle: Bundle) {
     throw new Error('Unverified encryption key');
   }
   return bundle;
+}
+
+export type Stock = { device: string; batch: string; signature: string; used: number };
+const prekeyProof = (id: string, device: string, batch: string) => `roguecord:olm:v2:${id}:${device}:${batch}`;
+
+export async function verifyPrekey(peer: Bundle, device: string, stock: Stock) {
+  if (!stock || stock.device !== device || typeof stock.batch !== 'string' || stock.batch.length > 1024
+    || !Number.isInteger(stock.used) || stock.used < 1 || stock.used > 16
+    || typeof stock.signature !== 'string' || !/^(?:[a-f0-9]{2}){1,4627}$/.test(stock.signature)
+    || !await verify(peer.publicKey, prekeyProof(peer.id, device, stock.batch),
+      Uint8Array.from(stock.signature.match(/../g)!, v => parseInt(v, 16)))) throw new Error('Invalid prekey proof');
+  const keys = JSON.parse(stock.batch);
+  if (!Array.isArray(keys) || keys.length !== 16 || !keys.every(key => typeof key === 'string' && /^[A-Za-z0-9+/]{43}$/.test(key))) throw new Error('Invalid prekeys');
+  return keys[stock.used - 1] as string;
 }
 
 export async function createMailbox(identity: Key) {
@@ -55,7 +73,8 @@ export async function createMailbox(identity: Key) {
   const proof = hex(await sign(certificate(id, kem)));
   return {
     id, registration: { kem, proof },
-    login: async (nonce: string) => hex(await sign(`roguecord:inbox:v1:${nonce}`)),
+    login: async (nonce: string, device?: string) => hex(await sign(device ? `roguecord:inbox:v2:${nonce}:${device}` : `roguecord:inbox:v1:${nonce}`)),
+    publish: async (device: string, keys: string[]) => ({ keys, signature: hex(await sign(prekeyProof(id, device, JSON.stringify(keys)))) }),
     store: (name: string, value: unknown) => encrypt(local, name, value),
     load: (name: string, value: string) => decrypt(local, name, value),
     async seal(peer: Bundle, packet: string, value: unknown) {

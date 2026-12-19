@@ -141,6 +141,78 @@ test('private inbox: signed keys, offline ciphertext, recipient ACK, receipts an
   assert.equal((await a.send('dm:send', { peer, id, body })).payload.error, 'No route to user');
 });
 
+test('v2 inbox: relay claims distinct signed prekeys, retries survive restart and delayed packets decrypt once', async () => {
+  await import('fake-indexeddb/auto');
+  const { openRatchet } = await import('../../client/src/utils/inboxRatchet');
+  const { createMailbox, checkBundle, verifyPrekey, randomId } = await import('../../client/src/utils/inboxCrypto');
+  async function enroll() {
+    const seed = crypto.randomBytes(32);
+    const pair = ml_dsa87.keygen(seed);
+    const publicKey = 'ml-dsa-87:' + Buffer.from(pair.publicKey).toString('base64');
+    const box = await createMailbox({ algorithm: 'ML-DSA-87', publicKey, seed: seed.toString('base64') });
+    const state = await openRatchet(box.id);
+    const guild = connection();
+    const { payload } = await guild.request(publicKey);
+    await guild.respond(Buffer.from(ml_dsa87.sign(Buffer.from(payload.challenge), pair.secretKey)).toString('hex'));
+    await guild.send('dm:register', box.registration);
+    const socket = connection();
+    const hello = await socket.send('dm:hello', {});
+    const { device } = state;
+    const signature = await box.login(hello.payload.nonce, device);
+    await socket.send('dm:login', { id: box.id, device, signature });
+    assert.ok(socket.messages.some(m => m.type === 'dm:refill'));
+    const publication = await box.publish(device, await state.prekeys());
+    assert.equal((await socket.send('dm:publish', publication)).payload.device, device);
+    return { box, socket, state, id: box.id, device };
+  }
+  const a = await enroll();
+  const b = await enroll();
+  const target = { peer: b.id, device: b.device };
+  const key = await checkBundle(b.id, (await a.socket.send('dm:key', target)).payload.bundle);
+  const source = await checkBundle(a.id, (await b.socket.send('dm:key', { peer: a.id })).payload.bundle);
+  const first = (await a.socket.send('dm:claim', target)).payload.stock;
+  const second = (await a.socket.send('dm:claim', target)).payload.stock;
+  const otk = await verifyPrekey(key, b.device, first);
+  assert.notEqual(otk, await verifyPrekey(key, b.device, second));
+  await assert.rejects(verifyPrekey(key, b.device, { ...first, batch: second.batch.replace(otk, a.device) }));
+  const noClaim = async (): Promise<string> => assert.fail('Unexpected prekey request');
+  const packet = randomId();
+  const one = await a.state.outgoing(b.id, b.device, packet, 'first', async () => otk);
+  const body = await a.box.seal(key, packet, one.frame);
+  await a.state.commit(one.changes.set('out', body), { name: packet, value: 'first' });
+  a.state.close();
+  a.state = await openRatchet(a.id);
+  assert.equal(await a.state.load('out'), body);
+  assert.deepEqual(await a.state.history(a.box.load), ['first']);
+  const later = randomId();
+  const two = await a.state.outgoing(b.id, b.device, later, 'second', noClaim);
+  await a.state.commit(two.changes);
+  const received = await b.state.incoming(a.id, later, two.frame);
+  assert.equal(received.content, 'second');
+  await b.state.commit(received.changes);
+  b.state.close();
+  b.state = await openRatchet(b.id);
+  const accepted = await a.socket.send('dm:send', { ...target, id: packet, body });
+  assert.ok(accepted.payload.expires > Date.now());
+  const frame = await b.box.open(source, packet, b.socket.messages.at(-1).payload.body);
+  const delayed = await b.state.incoming(a.id, packet, frame);
+  assert.equal(delayed.content, 'first');
+  await b.state.commit(delayed.changes);
+  await assert.rejects(b.state.incoming(a.id, packet, frame));
+  const reply = await b.state.outgoing(a.id, a.device, later, 'read', noClaim);
+  await b.state.commit(reply.changes);
+  const receipt = await a.state.incoming(b.id, later, reply.frame);
+  assert.equal(receipt.content, 'read');
+  await a.state.commit(receipt.changes);
+  const next = await a.state.outgoing(b.id, b.device, packet, 'third', noClaim);
+  assert.equal(next.frame.type, 1);
+  assert.equal((await b.state.incoming(a.id, packet, next.frame)).content, 'third');
+  await b.socket.send('dm:leave', {});
+  assert.equal((await a.socket.send('dm:claim', target)).payload.stock, undefined);
+  a.state.close();
+  b.state.close();
+});
+
 test('validates history and key encoding; no creation until ML-DSA proof', async () => {
   const target = pq();
   const c = connection();
