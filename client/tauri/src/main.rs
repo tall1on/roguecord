@@ -50,6 +50,10 @@ fn main() {
             Some(vec![START_MINIMIZED_ARG]),
         ))
         .setup(move |app| {
+            #[cfg(windows)]
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
+                register_media_permissions(&window)?;
+            }
             let tray_available = match setup_tray(app) {
                 Ok(()) => {
                     TRAY_AVAILABLE.store(true, Ordering::SeqCst);
@@ -81,6 +85,63 @@ fn main() {
         #[cfg(not(target_os = "macos"))]
         let _ = (app_handle, event);
     });
+}
+
+#[cfg(windows)]
+fn register_media_permissions(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+    use webview2_com::{
+        take_pwstr,
+        Microsoft::Web::WebView2::Win32::{
+            ICoreWebView2PermissionRequestedEventArgs3, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
+            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+        },
+        PermissionRequestedEventHandler,
+    };
+    use windows_core::Interface;
+
+    // Both the requester and top-level document must be the packaged app, never a guild or dev URL.
+    fn trusted(uri: &str) -> bool {
+        tauri::Url::parse(uri).is_ok_and(|url| {
+            url.scheme() == "http" && url.origin().ascii_serialization() == "http://tauri.localhost"
+        })
+    }
+
+    window.with_webview(|webview| unsafe {
+        let handler = PermissionRequestedEventHandler::create(Box::new(|sender, args| {
+            let (Some(view), Some(request)) = (sender, args) else {
+                return Ok(());
+            };
+            let mut kind = Default::default();
+            request.PermissionKind(&mut kind)?;
+            if kind != COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
+                && kind != COREWEBVIEW2_PERMISSION_KIND_CAMERA
+            {
+                return Ok(());
+            }
+            let mut uri = Default::default();
+            request.Uri(&mut uri)?;
+            if !trusted(&take_pwstr(uri)) {
+                return Ok(());
+            }
+            let mut source = Default::default();
+            view.Source(&mut source)?;
+            if trusted(&take_pwstr(source)) {
+                if let Ok(args) = request.cast::<ICoreWebView2PermissionRequestedEventArgs3>() {
+                    args.SetSavesInProfile(false)?;
+                    request.SetState(COREWEBVIEW2_PERMISSION_STATE_ALLOW)?;
+                }
+            }
+            Ok(())
+        }));
+        let mut token = 0;
+        if let Err(error) = webview
+            .controller()
+            .CoreWebView2()
+            .and_then(|view| view.add_PermissionRequested(&handler, &mut token))
+        {
+            eprintln!("[roguecord] using WebView2 permission prompts: {error}");
+        }
+    })
 }
 
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {

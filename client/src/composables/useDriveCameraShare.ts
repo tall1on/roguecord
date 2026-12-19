@@ -56,6 +56,15 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const stream = shallowRef<MediaStream | null>(null)
   const error = ref<string | null>(null)
   const starting = ref(false)
+  const cameraChoices = shallowRef<MediaDeviceInfo[]>([])
+  let pendingChoice: ((id: string | null) => void) | undefined
+  let cameraId = ''
+  const chooseCamera = (id: string | null) => {
+    if (id !== null && !cameraChoices.value.some(device => device.deviceId === id)) return
+    pendingChoice?.(id)
+    pendingChoice = undefined
+    cameraChoices.value = []
+  }
   const detached = ref(false)
   const rotation = ref<CameraRotation>(loadCameraRotation())
   const previewing = ref(false)
@@ -74,7 +83,12 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   let visibilityBound = false
 
   const isSupportedChannel = () => options.isChannelSupported ? options.isChannelSupported() : options.isDriveChannel()
-  const getCaptureConstraints = () => options.getCaptureConstraints ? options.getCaptureConstraints() : getDriveCameraCaptureConstraints()
+  const getCaptureConstraints = (): MediaStreamConstraints => {
+    const constraints = options.getCaptureConstraints ? options.getCaptureConstraints() : getDriveCameraCaptureConstraints()
+    if (!cameraId || options.isDriveChannel()) return constraints
+    const video = typeof constraints.video === 'object' ? constraints.video : {}
+    return { ...constraints, video: { ...video, deviceId: { exact: cameraId } } }
+  }
   const getProducerOptions = (outputTrack?: MediaStreamTrack | null, captureTrack?: MediaStreamTrack | null): VideoProducerOptions => {
     if (options.getProducerOptions) {
       return options.getProducerOptions(outputTrack, captureTrack)
@@ -115,6 +129,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   }
 
   const cleanup = (notifyServer = true) => {
+    chooseCamera(null)
     generation++
     starting.value = false
     detached.value = false
@@ -546,6 +561,31 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
         return
       }
 
+      if (!options.isDriveChannel() && !cameraId && navigator.mediaDevices.enumerateDevices) {
+        const current = () => isCaptureCurrent(requestGeneration, channelId, sendTransport)
+        const cameras = async () => (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput')
+        let devices = await cameras()
+        if (!current()) return
+        if (!devices.length || devices.some(d => !d.deviceId || !d.label)) {
+          // Browsers can hide all but one camera until a local capture grants permission.
+          const probe = await navigator.mediaDevices.getUserMedia({ video: true, audio: false })
+          try { devices = await cameras() }
+          finally { probe.getTracks().forEach(track => track.stop()) }
+          if (!current()) return
+        }
+        if (devices.length > 1) {
+          if (devices.some(d => !d.deviceId)) {
+            error.value = 'Cannot identify cameras. Check camera permissions and try again.'
+            return
+          }
+          const id = await new Promise<string | null>(resolve => {
+            pendingChoice = resolve
+            cameraChoices.value = devices
+          })
+          if (!current() || !id) return
+          cameraId = id
+        } else cameraId = devices[0]?.deviceId ?? ''
+      }
       requestedStream = await navigator.mediaDevices.getUserMedia(getCaptureConstraints())
       const videoTrack = requestedStream.getVideoTracks()[0]
       if (!videoTrack) {
@@ -611,6 +651,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
 
   /** Starts or retries a camera share. A deliberate start resets the automatic recovery budget. */
   const start = (): Promise<void> => {
+    if (!starting.value && !producer.value && !previewing.value && !detached.value) cameraId = ''
     userStopped = false
     recoveryAttempts = 0
     resumeAttempts = 0
@@ -846,6 +887,8 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     stream,
     error,
     starting,
+    cameraChoices,
+    chooseCamera,
     detached,
     rotation,
     previewing,

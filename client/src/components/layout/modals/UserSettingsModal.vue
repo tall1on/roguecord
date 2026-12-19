@@ -423,35 +423,8 @@ const handleOutputVolumeChange = (event: Event) => {
   webrtcStore.setOutputVolume(Number(target.value))
 }
 
-const handleNoiseGateToggle = (event: Event) => {
-  const target = event.target as HTMLInputElement
-  webrtcStore.setNoiseGateEnabled(target.checked)
-}
-
-const handleNoiseGateThresholdChange = (event: Event) => {
-  const target = event.target as HTMLInputElement
-  webrtcStore.setNoiseGateThreshold(Number(target.value))
-}
-
-const handleBrowserAudioProcessingToggle = (event: Event) => {
-  const target = event.target as HTMLInputElement
-  webrtcStore.setBrowserAudioProcessingEnabled(target.checked)
-}
-
-const handleEchoCancellationToggle = (event: Event) => {
-  const target = event.target as HTMLInputElement
-  webrtcStore.setEchoCancellationEnabled(target.checked)
-}
-
-const handleNoiseSuppressionToggle = (event: Event) => {
-  const target = event.target as HTMLInputElement
-  webrtcStore.setNoiseSuppressionEnabled(target.checked)
-}
-
-const handleAutoGainControlToggle = (event: Event) => {
-  const target = event.target as HTMLInputElement
-  webrtcStore.setAutoGainControlEnabled(target.checked)
-}
+const VoiceControls = defineAsyncComponent(() => import('./VoiceControls.vue'))
+const voice = computed(() => webrtcStore.voiceSettings)
 
 watch(() => chatStore.localUsername, (value) => {
   editedUsername.value = value || ''
@@ -679,6 +652,8 @@ onBeforeUnmount(() => {
                 <label class="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wide">Input Device</label>
                 <div class="relative">
                   <select :value="webrtcStore.selectedInputDeviceId" @change="handleInputDeviceChange" class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all">
+                    <option value="default">System Default</option>
+                    <option v-if="webrtcStore.selectedInputDeviceId !== 'default' && !webrtcStore.availableInputDevices.some(d => d.deviceId === webrtcStore.selectedInputDeviceId)" :value="webrtcStore.selectedInputDeviceId">Saved input (not detected)</option>
                     <option v-for="device in webrtcStore.availableInputDevices" :key="device.deviceId" :value="device.deviceId">{{ device.label || `Input ${device.deviceId.slice(0, 8)}` }}</option>
                   </select>
                   <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-zinc-400">
@@ -703,7 +678,7 @@ onBeforeUnmount(() => {
           </div>
 
           <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-6">
-            <div>
+            <div v-if="voice.profile !== 'Studio'">
               <div class="flex items-center justify-between text-xs font-medium text-zinc-400 mb-2"><span>Input Volume</span><span class="text-white">{{ webrtcStore.inputVolume }}%</span></div>
               <input type="range" min="0" max="200" step="1" :value="webrtcStore.inputVolume" @input="handleInputVolumeChange" class="w-full accent-indigo-500 h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer" />
             </div>
@@ -713,39 +688,34 @@ onBeforeUnmount(() => {
               <input type="range" min="0" max="100" step="1" :value="webrtcStore.outputVolume" @input="handleOutputVolumeChange" class="w-full accent-indigo-500 h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer" />
             </div>
             
-            <div class="pt-2">
-              <div class="flex items-center justify-between text-xs font-medium text-zinc-400 mb-2"><span>Mic Level Assessment</span><span :class="webrtcStore.micLevel > 85 ? 'text-red-400' : webrtcStore.micLevel > 55 ? 'text-yellow-400' : 'text-green-400'">{{ webrtcStore.micLevel }}%</span></div>
-              <div class="h-1.5 bg-zinc-950 rounded-full overflow-hidden border border-white/5">
-                <div class="h-full transition-all duration-100" :class="webrtcStore.micLevel > 85 ? 'bg-red-500' : webrtcStore.micLevel > 55 ? 'bg-yellow-500' : 'bg-green-500'" :style="{ width: `${webrtcStore.micLevel}%` }"></div>
-              </div>
-            </div>
+            <VoiceControls />
           </div>
 
           <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
             <label class="flex items-center justify-between cursor-pointer group mb-4 pb-4 border-b border-white/5">
               <div>
-                <span class="text-sm font-medium text-zinc-200 group-hover:text-white transition-colors">Audio Processing</span>
-                <p class="text-xs text-zinc-500 mt-1">Clean up your voice with WebRTC echo cancellation, neural noise suppression, and automatic gain control.</p>
+                <span class="text-sm font-medium text-zinc-200">Allow microphone fallback</span>
+                <p class="text-xs text-zinc-400 mt-1">Use the system microphone if the selected device disconnects.</p>
               </div>
               <div class="relative inline-flex items-center cursor-pointer">
-                <input type="checkbox" :checked="webrtcStore.browserAudioProcessingEnabled" @change="handleBrowserAudioProcessingToggle" class="sr-only peer" />
+                <input type="checkbox" v-model="voice.fallback" class="sr-only peer" />
                 <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
               </div>
             </label>
 
-            <div class="space-y-4 mb-6 pl-2" :class="{ 'opacity-50 pointer-events-none': !webrtcStore.browserAudioProcessingEnabled }">
+            <div v-if="voice.profile !== 'Studio'" class="space-y-4 mb-6">
               <label class="flex items-center justify-between cursor-pointer group">
                 <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">WebRTC Echo Cancellation</span>
                 <div class="relative inline-flex items-center cursor-pointer">
-                  <input type="checkbox" :checked="webrtcStore.echoCancellationEnabled" @change="handleEchoCancellationToggle" class="sr-only peer" />
+                  <input type="checkbox" v-model="voice.echo" class="sr-only peer" />
                   <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
                 </div>
               </label>
               
               <label class="flex items-center justify-between cursor-pointer group">
-                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Neural Noise Suppression (GTCRN)</span>
+                <span class="text-sm text-zinc-400">Automatic sensitivity</span>
                 <div class="relative inline-flex items-center cursor-pointer">
-                  <input type="checkbox" :checked="webrtcStore.noiseSuppressionEnabled" @change="handleNoiseSuppressionToggle" class="sr-only peer" />
+                  <input type="checkbox" v-model="voice.adaptive" class="sr-only peer" />
                   <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
                 </div>
               </label>
@@ -753,27 +723,28 @@ onBeforeUnmount(() => {
               <label class="flex items-center justify-between cursor-pointer group">
                 <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Automatic Gain Control</span>
                 <div class="relative inline-flex items-center cursor-pointer">
-                  <input type="checkbox" :checked="webrtcStore.autoGainControlEnabled" @change="handleAutoGainControlToggle" class="sr-only peer" />
+                  <input type="checkbox" v-model="voice.leveling" class="sr-only peer" />
                   <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
                 </div>
               </label>
             </div>
 
-            <div class="pt-4 border-t border-white/5">
+            <div v-if="voice.profile !== 'Studio'" class="pt-4 border-t border-white/5">
               <label class="flex items-center justify-between cursor-pointer group mb-4">
                 <div>
                   <span class="text-sm font-medium text-zinc-200 group-hover:text-white transition-colors">Enable Noise Gate</span>
                   <p class="text-xs text-zinc-500 mt-1">Soft gate attenuates background noise during pauses.</p>
                 </div>
                 <div class="relative inline-flex items-center cursor-pointer">
-                  <input type="checkbox" :checked="webrtcStore.noiseGateEnabled" @change="handleNoiseGateToggle" class="sr-only peer" />
+                  <input type="checkbox" v-model="voice.gate" class="sr-only peer" />
                   <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
                 </div>
               </label>
               
-              <div :class="{ 'opacity-50 pointer-events-none': !webrtcStore.noiseGateEnabled }">
-                <div class="flex items-center justify-between text-xs font-medium text-zinc-400 mb-2"><span>Gate Threshold</span><span class="text-white">{{ webrtcStore.noiseGateThreshold }}%</span></div>
-                <input type="range" min="0" max="100" step="1" :value="webrtcStore.noiseGateThreshold" @input="handleNoiseGateThresholdChange" class="w-full accent-indigo-500 h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer" />
+              <div v-if="!voice.adaptive && (voice.gate || voice.mode === 'Voice activity')" class="text-sm text-zinc-300">
+                <label>Opening threshold: {{ voice.threshold }} dBFS
+                  <input type="range" min="-60" max="-18" v-model.number="voice.threshold" class="w-full accent-indigo-500" />
+                </label>
               </div>
             </div>
           </div>

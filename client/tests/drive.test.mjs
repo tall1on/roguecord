@@ -946,8 +946,24 @@ test('Camera share supports regular voice channels with voice capture settings',
     send: () => {}
   })
 
-  await cameraShare.start()
-  assert.equal(requestedConstraints, voiceConstraints)
+  navigator.mediaDevices.enumerateDevices = async () => [
+    { kind: 'audioinput', label: 'Mic', deviceId: 'mic' },
+    { kind: 'videoinput', label: 'Laptop', deviceId: 'built-in' },
+    { kind: 'videoinput', label: 'USB', deviceId: 'usb' }
+  ]
+  const cancelled = cameraShare.start()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cameraShare.cameraChoices.value.length, 2)
+  assert.equal(requestedConstraints, null)
+  cameraShare.chooseCamera(null)
+  await cancelled
+  assert.equal(produced.length, 0)
+  const selected = cameraShare.start()
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(cameraShare.cameraChoices.value.length, 2)
+  cameraShare.chooseCamera('usb')
+  await selected
+  assert.deepEqual(requestedConstraints.video, { ...voiceConstraints.video, deviceId: { exact: 'usb' } })
   assert.equal(voiceConstraints.video.facingMode.ideal, 'user')
   assert.equal(voiceOptions.encodings[0].maxBitrate, 20_000_000)
   assert.equal(produced.length, 1)

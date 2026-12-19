@@ -1056,6 +1056,19 @@ onUnmounted(() => {
       :server-name="activeServer.name"
     />
 
+    <dialog v-if="webrtcStore.cameraChoices.length" aria-labelledby="camera-choice-title"
+      class="m-auto w-96 max-w-[92vw] rounded-xl border border-white/10 bg-zinc-900 p-5 text-zinc-100 shadow-xl backdrop:bg-black/70"
+      @vue:mounted="(node: import('vue').VNode) => node.el?.showModal()" @cancel.prevent="webrtcStore.chooseCamera(null)">
+      <h2 id="camera-choice-title" class="font-semibold">Choose a camera</h2>
+      <p class="mt-1 mb-4 text-sm text-zinc-400">Select the camera to share in this voice channel.</p>
+      <button v-for="(device, index) in webrtcStore.cameraChoices" :key="device.deviceId"
+        class="mb-2 flex w-full items-center gap-3 rounded-lg bg-zinc-800 px-3 py-3 text-left text-sm hover:bg-indigo-600 focus-visible:outline-indigo-400"
+        @click="webrtcStore.chooseCamera(device.deviceId)">
+        <span class="font-mono text-xs text-zinc-300">{{ index + 1 }}</span>{{ device.label || `Camera ${index + 1}` }}
+      </button>
+      <button class="mt-2 w-full rounded py-2 text-sm text-zinc-300 hover:bg-zinc-800" autofocus @click="webrtcStore.chooseCamera(null)">Cancel</button>
+    </dialog>
+
     <UserSettingsModal
       v-model:visible="showSettingsPage"
       v-model:activeSection="activeSettingsSection"

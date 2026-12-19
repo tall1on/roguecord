@@ -36,7 +36,8 @@ import {
   type ScreenStreamPreference
 } from '../utils/screenShare';
 import { useWakeLock } from '../composables/useWakeLock';
-import type { AudioProcessingPipeline } from '../audio/AudioProcessingPipeline';
+import type { Meter, Microphone } from '../audio/AudioProcessingPipeline';
+import { loadSettings, settingsKey } from '../audio/voiceSettings';
 import speakingDetectorProcessorSource from '../audio/speakingDetectorProcessor.js?raw';
 import {
   attachTransportDebugLogging,
@@ -59,6 +60,14 @@ type AudioElementWithSinkId = HTMLAudioElement & {
 };
 
 type MediaSourceType = 'mic' | 'screen' | 'screen-audio' | 'camera';
+
+const MIC_BITRATE_BPS = 384_000;
+const SCREEN_AUDIO_BITRATE_BPS = 384_000;
+const microphoneProducerOptions = (track: MediaStreamTrack) => ({
+  track,
+  encodings: [{ maxBitrate: MIC_BITRATE_BPS }],
+  codecOptions: { opusMaxAverageBitrate: MIC_BITRATE_BPS }
+});
 
 const resolveMediaSource = (source: unknown, kind?: unknown): MediaSourceType => {
   if (source === 'screen' && kind === 'audio') return 'screen-audio';
@@ -895,6 +904,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     stream: cameraShareRawStream,
     error: cameraShareError,
     starting: cameraShareStarting,
+    cameraChoices,
+    chooseCamera,
     detached: cameraShareDetached,
     rotation: cameraShareRotation,
     previewing: cameraSharePreviewing,
@@ -1093,12 +1104,20 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     let requestedDisplayStream: MediaStream | null = null;
     try {
+      const screenAudioConstraints = {
+        channelCount: { ideal: 2 },
+        sampleRate: { ideal: 48000 },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        suppressLocalAudioPlayback: false
+      };
       const displayOptions: DisplayMediaStreamOptions & {
         systemAudio?: 'include' | 'exclude';
         windowAudio?: 'system' | 'window' | 'exclude';
       } = {
         video: true,
-        audio: true
+        audio: screenAudioConstraints
       };
       if (isChromiumEngine()) {
         // Request both system audio (for whole-screen shares) and explicit per-window audio (for
@@ -1176,12 +1195,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       const audioTrack = displayStream.getAudioTracks()[0] || null;
       if (audioTrack) {
         if (typeof audioTrack.applyConstraints === 'function') {
-          void audioTrack.applyConstraints({
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-            suppressLocalAudioPlayback: false
-          } as MediaTrackConstraints).catch(() => {});
+          void audioTrack.applyConstraints(screenAudioConstraints).catch(() => {});
         }
         audioTrack.onended = () => {
           if (!screenAudioProducer.value) return;
@@ -1218,6 +1232,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         try {
           const newScreenAudioProducer = await readySendTransport.produce({
             track: audioTrack,
+            encodings: [{ maxBitrate: SCREEN_AUDIO_BITRATE_BPS }],
+            codecOptions: { opusStereo: true, opusMaxAverageBitrate: SCREEN_AUDIO_BITRATE_BPS },
             appData: { source: 'screen-audio' as MediaSourceType }
           });
           if (abortStaleShare(newScreenAudioProducer)) return;
@@ -1274,17 +1290,35 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const isDeafened = ref(false);
   const availableInputDevices = ref<MediaDeviceInfo[]>([]);
   const availableOutputDevices = ref<MediaDeviceInfo[]>([]);
-  const selectedInputDeviceId = ref<string>('default');
-  const selectedOutputDeviceId = ref<string>('default');
-  const inputVolume = ref<number>(100);
-  const outputVolume = ref<number>(100);
-  const noiseGateEnabled = ref<boolean>(true);
-  const noiseGateThreshold = ref<number>(35);
-  const micLevel = ref<number>(0);
-  const browserAudioProcessingEnabled = ref<boolean>(true);
-  const echoCancellationEnabled = ref<boolean>(true);
-  const noiseSuppressionEnabled = ref<boolean>(true);
-  const autoGainControlEnabled = ref<boolean>(true);
+  const saved = loadSettings();
+  const selectedInputDeviceId = ref(saved.input);
+  const selectedOutputDeviceId = ref(saved.output);
+  const inputVolume = ref(saved.gain);
+  const outputVolume = ref(saved.volume);
+  const voiceSettings = ref(saved.voice);
+  const micMeter = shallowRef<Meter | null>(null);
+  const micWarning = ref('');
+  const talking = ref(false);
+  const canTransmit = () => !isMuted.value && !isDeafened.value && (voiceSettings.value.mode !== 'Push to talk' || talking.value);
+  function syncTransmission() {
+    const enabled = canTransmit();
+    if (producer.value && !producer.value.closed) {
+      if (enabled) producer.value.resume();
+      else producer.value.pause();
+    }
+    for (const track of localStream.value?.getAudioTracks() ?? []) track.enabled = enabled;
+  }
+  function releaseKey() { talking.value = false; syncTransmission(); }
+  function handleTalk(event: KeyboardEvent) {
+    if (voiceSettings.value.mode !== 'Push to talk' || event.code !== voiceSettings.value.key) return;
+    if (event.type === 'keyup') return releaseKey();
+    if (!activeVoiceChannelId.value || event.repeat || isMicSuppressed() || event.defaultPrevented ||
+      (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input,textarea,select') ||
+        (event.code === 'Space' && event.target.closest('button'))))) return;
+    event.preventDefault();
+    talking.value = true;
+    syncTransmission();
+  }
   const canSelectOutputDevice = ref<boolean>(
     typeof HTMLMediaElement !== 'undefined' &&
     'setSinkId' in HTMLMediaElement.prototype
@@ -1296,34 +1330,29 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   let lastBytesReceived = 0;
   let lastStatsTime = 0;
   const analyticsPreviousSamples: StatsPreviousSamples = new Map();
-  let audioPipeline: AudioProcessingPipeline | null = null;
-  let localAudioGeneration = 0;
+  let audioPipeline: Microphone | null = null;
+  let capture: AbortController | undefined;
+  let lostInput = false;
   let deviceChangeBound = false;
 
-  const applyStoredAudioSettings = () => {
-    browserAudioProcessingEnabled.value = JSON.parse(localStorage.getItem('audio:browser_processing') ?? 'true');
-    echoCancellationEnabled.value = JSON.parse(localStorage.getItem('audio:echo_cancellation') ?? 'true');
-    noiseSuppressionEnabled.value = JSON.parse(localStorage.getItem('audio:noise_suppression') ?? 'true');
-    autoGainControlEnabled.value = JSON.parse(localStorage.getItem('audio:auto_gain_control') ?? 'true');
-  };
-
-  const destroyAudioPipeline = async () => {
-    const pipeline = audioPipeline;
-    audioPipeline = null;
-    micLevel.value = 0;
-
-    if (!pipeline) return;
-
+  watch([voiceSettings, selectedInputDeviceId, selectedOutputDeviceId, inputVolume, outputVolume], () => {
     try {
-      await pipeline.destroy();
-    } catch (error) {
-      console.error('Failed to destroy audio pipeline:', error);
-    }
-  };
+      localStorage.setItem(settingsKey, JSON.stringify({ voice: voiceSettings.value, input: selectedInputDeviceId.value,
+        output: selectedOutputDeviceId.value, gain: inputVolume.value, volume: outputVolume.value }));
+    } catch { /* Preferences remain usable in private browsing. */ }
+    audioPipeline?.update(voiceSettings.value, inputVolume.value);
+  }, { deep: true });
+  watch([() => voiceSettings.value.mode, () => voiceSettings.value.key], releaseKey, { flush: 'sync' });
+  watch([() => voiceSettings.value.profile, () => voiceSettings.value.engine, () => voiceSettings.value.echo], () => refreshActiveLocalAudio());
 
-  const stopLocalInput = async () => {
-    localAudioGeneration += 1;
-    await destroyAudioPipeline();
+  const stopLocalInput = () => {
+    capture?.abort();
+    capture = undefined;
+    audioPipeline = null;
+    micMeter.value = null;
+    micWarning.value = '';
+    lostInput = false;
+    talking.value = false;
 
     if (localStream.value) {
       localStream.value.getTracks().forEach(track => track.stop());
@@ -1332,11 +1361,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const applyOutputSettingsToAudioElement = async (audio: AudioElementWithSinkId) => {
-    audio.volume = Math.max(0, Math.min(1, outputVolume.value / 100));
-
-    if (canSelectOutputDevice.value && audio.setSinkId && selectedOutputDeviceId.value !== 'default') {
+    if (canSelectOutputDevice.value && audio.setSinkId) {
       try {
-        await audio.setSinkId(selectedOutputDeviceId.value);
+        await audio.setSinkId(selectedOutputDeviceId.value === 'default' ? '' : selectedOutputDeviceId.value);
       } catch (error) {
         console.error('Failed to set audio output device:', error);
       }
@@ -1347,15 +1374,15 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     try {
       const devices = await navigator.mediaDevices.enumerateDevices();
 
-      availableInputDevices.value = devices.filter(device => device.kind === 'audioinput');
-      availableOutputDevices.value = devices.filter(device => device.kind === 'audiooutput');
-
-      if (!availableInputDevices.value.find(device => device.deviceId === selectedInputDeviceId.value)) {
-        selectedInputDeviceId.value = availableInputDevices.value[0]?.deviceId || 'default';
+      availableInputDevices.value = devices.filter(d => d.kind === 'audioinput' && d.deviceId && d.deviceId !== 'default');
+      availableOutputDevices.value = devices.filter(d => d.kind === 'audiooutput' && d.deviceId && d.deviceId !== 'default');
+      if (lostInput && (voiceSettings.value.fallback || selectedInputDeviceId.value === 'default' ||
+        availableInputDevices.value.some(d => d.deviceId === selectedInputDeviceId.value))) {
+        refreshActiveLocalAudio();
       }
-
-      if (!availableOutputDevices.value.find(device => device.deviceId === selectedOutputDeviceId.value)) {
-        selectedOutputDeviceId.value = 'default';
+      if (selectedOutputDeviceId.value !== 'default' && availableOutputDevices.value.length &&
+        !availableOutputDevices.value.some(d => d.deviceId === selectedOutputDeviceId.value)) {
+        await setOutputDevice('default');
       }
     } catch (error) {
       console.error('Failed to enumerate audio devices:', error);
@@ -1363,139 +1390,54 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const initAudioSystem = async () => {
-    applyStoredAudioSettings();
     await refreshAudioDevices();
 
     if (!deviceChangeBound) {
       navigator.mediaDevices.addEventListener('devicechange', refreshAudioDevices);
+      window.addEventListener('keydown', handleTalk);
+      window.addEventListener('keyup', handleTalk, true);
+      window.addEventListener('blur', () => { if (talking.value) releaseKey(); });
       deviceChangeBound = true;
     }
   };
 
   const createLocalAudioTrack = async (): Promise<MediaStreamTrack | null> => {
-    const generation = ++localAudioGeneration;
-    await destroyAudioPipeline();
-
-    if (localStream.value) {
-      localStream.value.getTracks().forEach(track => track.stop());
-      localStream.value = null;
-    }
-
-    const requestedDeviceId = selectedInputDeviceId.value;
-    const processingEnabled = browserAudioProcessingEnabled.value;
-    const echoCancellationRequested = processingEnabled && echoCancellationEnabled.value;
-    const audioConstraints: MediaTrackConstraints = {
-      echoCancellation: echoCancellationRequested,
-      noiseSuppression: false,
-      autoGainControl: false,
-      channelCount: { ideal: 1 }
-    };
-
-    if (requestedDeviceId && requestedDeviceId !== 'default') {
-      audioConstraints.deviceId = { exact: requestedDeviceId };
-    }
-
-    const rawStream = await navigator.mediaDevices.getUserMedia({ audio: audioConstraints });
-
-    if (generation !== localAudioGeneration) {
-      rawStream.getTracks().forEach(track => track.stop());
-      return null;
-    }
-
-    const rawTrack = rawStream.getAudioTracks()[0];
-    if (!rawTrack) {
-      rawStream.getTracks().forEach(track => track.stop());
-      return null;
-    }
-
-    let pipeline: AudioProcessingPipeline | null = null;
-
+    stopLocalInput();
+    capture = new AbortController();
+    const { signal } = capture;
     try {
-      const { AudioProcessingPipeline: Pipeline } = await import('../audio/AudioProcessingPipeline');
-
-      if (generation !== localAudioGeneration) {
-        rawStream.getTracks().forEach(track => track.stop());
-        return null;
+      const { openMicrophone } = await import('../audio/AudioProcessingPipeline');
+      const open = (id: string) => openMicrophone(id, { ...voiceSettings.value }, inputVolume.value,
+        value => { if (!signal.aborted) micMeter.value = value; },
+        message => { if (!signal.aborted) micWarning.value = message; }, signal);
+      let session: Microphone;
+      try { session = await open(selectedInputDeviceId.value); }
+      catch (error) {
+        if (signal.aborted || !voiceSettings.value.fallback || selectedInputDeviceId.value === 'default' ||
+          !(error instanceof DOMException && ['OverconstrainedError', 'NotFoundError'].includes(error.name))) throw error;
+        micWarning.value = 'Selected microphone unavailable. Using the system default.';
+        session = await open('default');
       }
-
-      pipeline = await Pipeline.create({
-        sourceStream: rawStream,
-        inputGain: inputVolume.value / 100,
-        neuralNoiseSuppressionEnabled: processingEnabled && noiseSuppressionEnabled.value,
-        autoGainControlEnabled: processingEnabled && autoGainControlEnabled.value,
-        gateEnabled: noiseGateEnabled.value,
-        gateThresholdPercent: noiseGateThreshold.value,
-        onLevel: (level) => {
-          if (pipeline && audioPipeline === pipeline) {
-            micLevel.value = level;
-          }
-        }
-      });
-
-      if (generation !== localAudioGeneration) {
-        await pipeline.destroy();
-        return null;
-      }
-
-      audioPipeline = pipeline;
-      localStream.value = pipeline.outputStream;
-
-      const processedTrack = pipeline.outputTrack;
-      if (isMuted.value || isDeafened.value) {
-        processedTrack.enabled = false;
-      }
-
-      webrtcLog('audio', 'local audio processing pipeline ready', {
-        sampleRate: pipeline.sampleRate,
-        contextState: pipeline.contextState,
-        neuralNoiseSuppressionActive: pipeline.neuralNoiseSuppressionActive,
-        softGateActive: pipeline.softGateActive,
-        echoCancellationRequested,
-        inputGain: inputVolume.value / 100,
-        autoGainControlEnabled: processingEnabled && autoGainControlEnabled.value,
-        noiseGateEnabled: noiseGateEnabled.value,
-        noiseGateThreshold: noiseGateThreshold.value
-      });
-
-      return processedTrack;
+      if (signal.aborted) return null;
+      audioPipeline = session;
+      session.update(voiceSettings.value, inputVolume.value);
+      localStream.value = session.output;
+      const track = session.output.getAudioTracks()[0]!;
+      track.enabled = canTransmit();
+      session.input.getAudioTracks()[0]!.onended = () => {
+        if (signal.aborted) return;
+        stopLocalInput();
+        lostInput = true;
+        micWarning.value = 'Microphone disconnected. Reconnect it or choose another input.';
+        void refreshAudioDevices();
+      };
+      void refreshAudioDevices();
+      return track;
     } catch (error) {
-      webrtcError('audio', 'Failed to start audio processing pipeline; falling back to raw microphone track', { error });
-
-      if (generation !== localAudioGeneration) {
-        rawStream.getTracks().forEach(track => track.stop());
-        return null;
-      }
-
-      localStream.value = rawStream;
-      if (isMuted.value || isDeafened.value) {
-        rawTrack.enabled = false;
-      }
-      return rawTrack;
-    }
-  };
-
-  const replaceProducerTrack = async () => {
-    const newTrack = await createLocalAudioTrack();
-    if (!newTrack) return;
-
-    if (producer.value) {
-      try {
-        await producer.value.replaceTrack({ track: newTrack });
-      } catch (error) {
-        console.error('Failed to replace producer track:', error);
-        try {
-          producer.value.close();
-          producer.value = await sendTransport.value?.produce({ track: newTrack });
-        } catch (produceError) {
-          console.error('Failed to recover producer after replaceTrack error:', produceError);
-        }
-      }
-
-      if (isMuted.value || isDeafened.value) {
-        producer.value.pause();
-      } else {
-        producer.value.resume();
-      }
+      if (signal.aborted) return null;
+      lostInput = error instanceof DOMException && ['NotFoundError', 'OverconstrainedError'].includes(error.name);
+      micWarning.value = 'Microphone unavailable. Check your device and permissions, then retry.';
+      throw error;
     }
   };
 
@@ -1503,9 +1445,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const refreshActiveLocalAudio = () => {
     if (!activeVoiceChannelId.value || !sendTransport.value || isMicSuppressed()) return;
-    void replaceProducerTrack().catch((error) => {
-      webrtcError('audio', 'Failed to reacquire microphone after audio setting change', { error });
-    });
+    void acquireLocalMic();
   };
 
   // While muted/deafened the browser microphone is fully released: an open capture stream makes the
@@ -1519,7 +1459,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         console.error('Failed to pause producer:', error);
       }
     }
-    await stopLocalInput();
+    stopLocalInput();
   };
 
   const acquireLocalMic = async () => {
@@ -1541,13 +1481,13 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           } catch (_e) {
             // no-op
           }
-          producer.value = await transport.produce({ track });
+          producer.value = await transport.produce(microphoneProducerOptions(track));
         }
-        producer.value.resume();
+        syncTransmission();
         return;
       }
-      producer.value = await transport.produce({ track });
-      producer.value.resume();
+      producer.value = await transport.produce(microphoneProducerOptions(track));
+      syncTransmission();
     } catch (error) {
       console.error('Failed to open microphone:', error);
     }
@@ -1558,7 +1498,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     // Do not reopen the microphone while it is intentionally released.
     if (activeVoiceChannelId.value && sendTransport.value && !isMicSuppressed()) {
-      await replaceProducerTrack();
+      await acquireLocalMic();
     }
   };
 
@@ -1569,48 +1509,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const setInputVolume = (value: number) => {
     inputVolume.value = Math.max(0, Math.min(200, value));
-    audioPipeline?.setInputGain(inputVolume.value / 100);
   };
 
   const setOutputVolume = (value: number) => {
     outputVolume.value = Math.max(0, Math.min(100, value));
     applyAllRemoteAudioState();
-  };
-
-  const setNoiseGateEnabled = (enabled: boolean) => {
-    noiseGateEnabled.value = enabled;
-    audioPipeline?.setNoiseGateEnabled(enabled);
-  };
-
-  const setNoiseGateThreshold = (value: number) => {
-    noiseGateThreshold.value = Math.max(0, Math.min(100, value));
-    audioPipeline?.setNoiseGateThreshold(noiseGateThreshold.value);
-  };
-
-  const setBrowserAudioProcessingEnabled = (enabled: boolean) => {
-    browserAudioProcessingEnabled.value = enabled;
-    localStorage.setItem('audio:browser_processing', JSON.stringify(enabled));
-    audioPipeline?.setNeuralNoiseSuppressionEnabled(enabled && noiseSuppressionEnabled.value);
-    audioPipeline?.setAutoGainControlEnabled(enabled && autoGainControlEnabled.value);
-    refreshActiveLocalAudio();
-  };
-
-  const setEchoCancellationEnabled = (enabled: boolean) => {
-    echoCancellationEnabled.value = enabled;
-    localStorage.setItem('audio:echo_cancellation', JSON.stringify(enabled));
-    refreshActiveLocalAudio();
-  };
-
-  const setNoiseSuppressionEnabled = (enabled: boolean) => {
-    noiseSuppressionEnabled.value = enabled;
-    localStorage.setItem('audio:noise_suppression', JSON.stringify(enabled));
-    audioPipeline?.setNeuralNoiseSuppressionEnabled(browserAudioProcessingEnabled.value && enabled);
-  };
-
-  const setAutoGainControlEnabled = (enabled: boolean) => {
-    autoGainControlEnabled.value = enabled;
-    localStorage.setItem('audio:auto_gain_control', JSON.stringify(enabled));
-    audioPipeline?.setAutoGainControlEnabled(browserAudioProcessingEnabled.value && enabled);
   };
 
   const ensureSpeakingContext = () => {
@@ -3014,7 +2917,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
                 addSpeakingDetector('local', chatStore.currentUser.id, localStream.value, true);
               }
 
-              producer.value = await sendTransport.value.produce({ track: audioTrack });
+              producer.value = await sendTransport.value.produce(microphoneProducerOptions(audioTrack));
+              syncTransmission();
               webrtcLog('produce', 'local audio producer created', {
                 channelId: payload.channel_id,
                 producerId: producer.value?.id ?? null,
@@ -3609,6 +3513,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     cameraProducer,
     cameraShareError,
     cameraShareStarting,
+    cameraChoices,
+    chooseCamera,
     cameraShareDetached,
     cameraShareRotation,
     cameraSharePreviewing,
@@ -3637,13 +3543,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     selectedOutputDeviceId,
     inputVolume,
     outputVolume,
-    noiseGateEnabled,
-    noiseGateThreshold,
-    micLevel,
-    browserAudioProcessingEnabled,
-    echoCancellationEnabled,
-    noiseSuppressionEnabled,
-    autoGainControlEnabled,
+    voiceSettings,
+    micMeter,
+    micWarning,
+    talking,
     canSelectOutputDevice,
     joinVoiceChannel,
     leaveVoiceChannel,
@@ -3680,11 +3583,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     setOutputDevice,
     setInputVolume,
     setOutputVolume,
-    setNoiseGateEnabled,
-    setNoiseGateThreshold,
-    setBrowserAudioProcessingEnabled,
-    setEchoCancellationEnabled,
-    setNoiseSuppressionEnabled,
-    setAutoGainControlEnabled
+    refreshActiveLocalAudio
   };
 });

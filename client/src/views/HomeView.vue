@@ -1,10 +1,9 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount, type Component, type ComponentPublicInstance } from 'vue'
+import { defineAsyncComponent, ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount, type Component } from 'vue'
 import { Archive, Code2, File, FileText, Film, Folder, Image, Music2, Reply, Trash2, X } from 'lucide-vue-next'
 import { EmojiPicker } from 'vue3-twemoji-picker-final'
 import AppAvatar from '../components/common/AppAvatar.vue'
 import { useChatStore, type Message, type FolderChannelFile } from '../stores/chat'
-import { useWebRtcStore } from '../stores/webrtc'
 import {
   buildMessageViewEntries,
   createChatViewRoleContext,
@@ -21,35 +20,19 @@ import {
   type FolderFileCategory
 } from '../utils/chatViewCore'
 import { computeMessagesViewInWorker, isChatViewWorkerAvailable } from '../utils/chatViewWorkerClient'
-import {
-  CAMERA_STREAM_FPS_OPTIONS,
-  CAMERA_STREAM_RESOLUTION_OPTIONS,
-  type CameraStreamFps,
-  type CameraStreamResolution
-} from '../utils/driveCamera'
-import {
-  getScreenResolutionOptionsForSource,
-  SCREEN_STREAM_FPS_OPTIONS,
-  type ScreenStreamFps,
-  type ScreenStreamResolution
-} from '../utils/screenShare'
-import { registerVideoPlaybackElement } from '../utils/videoPlaybackQuality'
-import { computeVoiceGridLayout } from '../utils/voiceGridLayout'
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
 import { openExternalUrl } from '../utils/openExternalUrl'
 
 const MessageAttachmentVideoPlayer = defineAsyncComponent(() => import('../components/chat/MessageAttachmentVideoPlayer.vue'))
 const MessageReactionChip = defineAsyncComponent(() => import('../components/chat/MessageReactionChip.vue'))
-const CallDurationLabel = defineAsyncComponent(() => import('../components/voice/CallDurationLabel.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
-const MediaStreamVideo = defineAsyncComponent(() => import('../components/voice/MediaStreamVideo.vue'))
+const VoiceChannelPanel = defineAsyncComponent(() => import('../components/voice/VoiceChannelPanel.vue'))
 
 type TwemojiPickerSelection = {
   i?: string
 }
 
 const chatStore = useChatStore()
-const webrtcStore = useWebRtcStore()
 const messageInput = ref('')
 const messagesContainer = ref<HTMLElement | null>(null)
 const preserveScrollOnNextRender = ref(false)
@@ -109,170 +92,6 @@ const canManageFolderFiles = computed(() => chatStore.currentUserHasPermission('
 
 const canUploadToFolder = computed(() => canManageFolderFiles.value)
 
-const activeVoiceParticipants = computed(() => {
-  if (!activeVoiceChannel.value) return []
-  return webrtcStore.channelParticipants.get(activeVoiceChannel.value.id) || []
-})
-
-const HIDE_VOICE_MEMBERS_WITHOUT_SCREENSHARE_STORAGE_KEY = 'roguecord.voice.hide-members-without-screenshare'
-
-const getInitialHideVoiceMembersWithoutScreenshare = () => {
-  if (typeof window === 'undefined') {
-    return false
-  }
-
-  const storedValue = window.localStorage.getItem(HIDE_VOICE_MEMBERS_WITHOUT_SCREENSHARE_STORAGE_KEY)
-  return storedValue === 'true'
-}
-
-const hideVoiceMembersWithoutScreenshare = ref(getInitialHideVoiceMembersWithoutScreenshare())
-
-const activeVoiceParticipantsWithMediaState = computed(() => {
-  return activeVoiceParticipants.value.map((user) => {
-    const isScreenSharing = Boolean(getUserScreenStream(user.id))
-    const isCameraSharing = Boolean(getUserCameraStream(user.id))
-    return {
-      ...user,
-      isScreenSharing,
-      isCameraSharing,
-      isMediaSharing: isScreenSharing || isCameraSharing
-    }
-  })
-})
-
-const visibleVoiceParticipants = computed(() => {
-  if (!hideVoiceMembersWithoutScreenshare.value) {
-    return activeVoiceParticipantsWithMediaState.value
-  }
-
-  return activeVoiceParticipantsWithMediaState.value.filter((user) => user.isMediaSharing)
-})
-
-type VoiceMediaTile = {
-  key: string
-  user: (typeof activeVoiceParticipantsWithMediaState.value)[number]
-  kind: 'screen' | 'camera' | 'avatar'
-}
-
-// A participant sharing both screen and camera gets two independent grid boxes instead of a
-// camera popover covering the screen share.
-const visibleVoiceTiles = computed<VoiceMediaTile[]>(() => {
-  const tiles: VoiceMediaTile[] = []
-
-  for (const user of visibleVoiceParticipants.value) {
-    if (user.isScreenSharing) {
-      tiles.push({ key: `${user.id}:screen`, user, kind: 'screen' })
-      if (user.isCameraSharing) {
-        tiles.push({ key: `${user.id}:camera`, user, kind: 'camera' })
-      }
-      continue
-    }
-
-    if (user.isCameraSharing) {
-      tiles.push({ key: `${user.id}:camera`, user, kind: 'camera' })
-      continue
-    }
-
-    tiles.push({ key: `${user.id}:avatar`, user, kind: 'avatar' })
-  }
-
-  return tiles
-})
-
-const voiceGridAreaSize = ref({ width: 0, height: 0 })
-let voiceGridObservedElement: HTMLElement | null = null
-let voiceGridResizeObserver: ResizeObserver | null = null
-let voiceGridFallbackResizeHandler: (() => void) | null = null
-
-const updateVoiceGridAreaSize = (width: number, height: number) => {
-  const nextWidth = Math.max(0, Math.round(width * 100) / 100)
-  const nextHeight = Math.max(0, Math.round(height * 100) / 100)
-  const current = voiceGridAreaSize.value
-  if (Math.abs(current.width - nextWidth) < 0.5 && Math.abs(current.height - nextHeight) < 0.5) {
-    return
-  }
-  voiceGridAreaSize.value = { width: nextWidth, height: nextHeight }
-}
-
-const cleanupVoiceGridObserver = () => {
-  voiceGridResizeObserver?.disconnect()
-  voiceGridResizeObserver = null
-  if (voiceGridFallbackResizeHandler && typeof window !== 'undefined') {
-    window.removeEventListener('resize', voiceGridFallbackResizeHandler)
-  }
-  voiceGridFallbackResizeHandler = null
-}
-
-const setVoiceGridAreaRef = (el: Element | ComponentPublicInstance | null) => {
-  const element = typeof HTMLElement !== 'undefined' && el instanceof HTMLElement ? el : null
-  if (voiceGridObservedElement === element) return
-  cleanupVoiceGridObserver()
-  voiceGridObservedElement = element
-  if (!element) {
-    voiceGridAreaSize.value = { width: 0, height: 0 }
-    return
-  }
-
-  updateVoiceGridAreaSize(element.clientWidth, element.clientHeight)
-  if (typeof ResizeObserver !== 'undefined') {
-    voiceGridResizeObserver = new ResizeObserver((entries) => {
-      const entry = entries[0]
-      if (!entry) return
-      updateVoiceGridAreaSize(entry.contentRect.width, entry.contentRect.height)
-    })
-    voiceGridResizeObserver.observe(element)
-  } else if (typeof window !== 'undefined') {
-    voiceGridFallbackResizeHandler = () => {
-      updateVoiceGridAreaSize(element.clientWidth, element.clientHeight)
-    }
-    window.addEventListener('resize', voiceGridFallbackResizeHandler)
-  }
-}
-
-const voiceGridLayout = computed(() => computeVoiceGridLayout(
-  visibleVoiceTiles.value.length,
-  voiceGridAreaSize.value.width,
-  voiceGridAreaSize.value.height
-))
-
-const voiceTileGridStyle = computed(() => ({
-  width: voiceGridLayout.value.gridWidth > 0
-    ? `${voiceGridLayout.value.gridWidth + 0.5}px`
-    : '0px',
-  gap: `${voiceGridLayout.value.gap}px`
-}))
-
-const voiceTileStyle = computed(() => ({
-  width: `${voiceGridLayout.value.tileWidth}px`,
-  height: `${voiceGridLayout.value.tileHeight}px`,
-  aspectRatio: '16 / 9'
-}))
-
-const toggleHideVoiceMembersWithoutScreenshare = () => {
-  hideVoiceMembersWithoutScreenshare.value = !hideVoiceMembersWithoutScreenshare.value
-}
-
-watch(hideVoiceMembersWithoutScreenshare, (value) => {
-  if (typeof window === 'undefined') {
-    return
-  }
-
-  window.localStorage.setItem(HIDE_VOICE_MEMBERS_WITHOUT_SCREENSHARE_STORAGE_KEY, String(value))
-})
-
-const isVoiceUserSpeaking = (userId: string) => webrtcStore.isUserSpeaking(userId)
-const screenVideoElements = new Map<string, HTMLVideoElement>()
-const screenVideoPlaybackCleanups = new Map<string, () => void>()
-const screenContainerElements = new Map<string, HTMLElement>()
-
-type ScreenContextMenuState = {
-  visible: boolean
-  x: number
-  y: number
-  userId: string | null
-  isOwner: boolean
-}
-
 type MessageContextMenuState = {
   visible: boolean
   x: number
@@ -280,22 +99,6 @@ type MessageContextMenuState = {
   message: Message | null
 }
 
-const screenContextMenu = ref<ScreenContextMenuState>({
-  visible: false,
-  x: 0,
-  y: 0,
-  userId: null,
-  isOwner: false
-})
-const screenContextMenuRef = ref<HTMLElement | null>(null)
-const cameraContextMenu = ref<ScreenContextMenuState>({
-  visible: false,
-  x: 0,
-  y: 0,
-  userId: null,
-  isOwner: false
-})
-const cameraContextMenuRef = ref<HTMLElement | null>(null)
 const messageContextMenu = ref<MessageContextMenuState>({
   visible: false,
   x: 0,
@@ -304,80 +107,12 @@ const messageContextMenu = ref<MessageContextMenuState>({
 })
 const messageContextMenuRef = ref<HTMLElement | null>(null)
 
-const screenFpsOptions = SCREEN_STREAM_FPS_OPTIONS
-
-const getScreenResolutionOptions = (userId: string): Array<{ value: ScreenStreamResolution; label: string }> => {
-  const nativeResolution = webrtcStore.getScreenNativeResolution(userId)
-  const pixelRatio = window.devicePixelRatio || 1
-  const nativeHeight = nativeResolution?.height || Math.floor(window.screen.height * pixelRatio)
-  return getScreenResolutionOptionsForSource(nativeHeight)
-}
-
-const isCurrentUserStreamOwner = (userId: string) => chatStore.currentUser?.id === userId
-
-const closeScreenContextMenu = () => {
-  screenContextMenu.value.visible = false
-}
-
-const closeCameraContextMenu = () => {
-  cameraContextMenu.value.visible = false
-}
-
 const closeMessageContextMenu = () => {
   messageContextMenu.value = {
     visible: false,
     x: 0,
     y: 0,
     message: null
-  }
-}
-
-const syncScreenVideoAudioState = (userId: string) => {
-  const video = screenVideoElements.get(userId)
-  if (!video) return
-  video.muted = webrtcStore.isScreenStreamMuted(userId)
-  video.volume = webrtcStore.getScreenStreamVolume(userId)
-}
-
-const openScreenContextMenu = (event: MouseEvent, userId: string) => {
-  event.preventDefault()
-  event.stopPropagation()
-  const isOwner = isCurrentUserStreamOwner(userId)
-  const estimatedHeight = isOwner ? 336 : 52
-  const estimatedWidth = 188
-  const maxX = Math.max(8, window.innerWidth - estimatedWidth - 8)
-  const maxY = Math.max(8, window.innerHeight - estimatedHeight - 8)
-
-  closeCameraContextMenu()
-  screenContextMenu.value = {
-    visible: true,
-    x: Math.min(event.clientX, maxX),
-    y: Math.min(event.clientY, maxY),
-    userId,
-    isOwner
-  }
-}
-
-const openCameraContextMenu = (event: MouseEvent, userId: string) => {
-  event.preventDefault()
-  event.stopPropagation()
-  // Only the camera owner can change its quality; viewers have nothing to configure on this track.
-  if (!isCurrentUserStreamOwner(userId)) {
-    closeCameraContextMenu()
-    return
-  }
-  closeScreenContextMenu()
-  const estimatedHeight = (CAMERA_STREAM_FPS_OPTIONS.length + CAMERA_STREAM_RESOLUTION_OPTIONS.length) * 38 + 96
-  const estimatedWidth = 188
-  const maxX = Math.max(8, window.innerWidth - estimatedWidth - 8)
-  const maxY = Math.max(8, window.innerHeight - estimatedHeight - 8)
-
-  cameraContextMenu.value = {
-    visible: true,
-    x: Math.min(event.clientX, maxX),
-    y: Math.min(event.clientY, maxY),
-    userId,
-    isOwner: true
   }
 }
 
@@ -454,78 +189,8 @@ const deleteMessageFromContextMenu = () => {
   chatStore.deleteMessage(channelId, message.id)
 }
 
-const onSelectScreenFps = (fps: ScreenStreamFps) => {
-  const userId = screenContextMenu.value.userId
-  if (!userId) return
-  void webrtcStore.setScreenStreamFps(userId, fps)
-  closeScreenContextMenu()
-}
-
-const onSelectScreenResolution = (resolution: ScreenStreamResolution) => {
-  const userId = screenContextMenu.value.userId
-  if (!userId) return
-  void webrtcStore.setScreenStreamResolution(userId, resolution)
-  closeScreenContextMenu()
-}
-
-const onSelectCameraFps = (fps: CameraStreamFps) => {
-  const userId = cameraContextMenu.value.userId
-  if (!userId) return
-  void webrtcStore.setCameraStreamFps(userId, fps)
-  closeCameraContextMenu()
-}
-
-const onSelectCameraResolution = (resolution: CameraStreamResolution) => {
-  const userId = cameraContextMenu.value.userId
-  if (!userId) return
-  void webrtcStore.setCameraStreamResolution(userId, resolution)
-  closeCameraContextMenu()
-}
-
-const onToggleLocalScreenMute = () => {
-  const userId = screenContextMenu.value.userId
-  if (!userId) return
-  webrtcStore.setScreenStreamMuted(userId, !webrtcStore.isScreenStreamMuted(userId))
-  syncScreenVideoAudioState(userId)
-  closeScreenContextMenu()
-}
-
-const getScreenVolumePercent = (userId: string) => Math.round(webrtcStore.getScreenStreamVolume(userId) * 100)
-
-const onScreenVolumeInput = (userId: string, event: Event) => {
-  event.stopPropagation()
-  const input = event.target as HTMLInputElement | null
-  if (!input) return
-
-  const nextValue = Number(input.value)
-  if (!Number.isFinite(nextValue)) return
-  webrtcStore.setScreenStreamVolume(userId, nextValue / 100)
-  syncScreenVideoAudioState(userId)
-}
-
-const onToggleScreenVolumeMute = (userId: string, event: MouseEvent) => {
-  event.stopPropagation()
-  webrtcStore.setScreenStreamMuted(userId, !webrtcStore.isScreenStreamMuted(userId))
-  syncScreenVideoAudioState(userId)
-}
-
-const getScreenVolumeIcon = (userId: string) => {
-  if (webrtcStore.isScreenStreamMuted(userId)) return '🔇'
-
-  const volume = webrtcStore.getScreenStreamVolume(userId)
-  if (volume <= 0) return '🔇'
-  if (volume < 0.5) return '🔉'
-  return '🔊'
-}
-
 const onGlobalPointerDown = (event: MouseEvent) => {
   const target = event.target as Node | null
-  if (screenContextMenu.value.visible && !screenContextMenuRef.value?.contains(target || null)) {
-    closeScreenContextMenu()
-  }
-  if (cameraContextMenu.value.visible && !cameraContextMenuRef.value?.contains(target || null)) {
-    closeCameraContextMenu()
-  }
   if (messageContextMenu.value.visible && !messageContextMenuRef.value?.contains(target || null)) {
     closeMessageContextMenu()
   }
@@ -533,12 +198,6 @@ const onGlobalPointerDown = (event: MouseEvent) => {
 
 const onGlobalContextMenu = (event: MouseEvent) => {
   const target = event.target as Node | null
-  if (screenContextMenu.value.visible && !screenContextMenuRef.value?.contains(target || null)) {
-    closeScreenContextMenu()
-  }
-  if (cameraContextMenu.value.visible && !cameraContextMenuRef.value?.contains(target || null)) {
-    closeCameraContextMenu()
-  }
   if (messageContextMenu.value.visible && !messageContextMenuRef.value?.contains(target || null)) {
     closeMessageContextMenu()
   }
@@ -546,167 +205,14 @@ const onGlobalContextMenu = (event: MouseEvent) => {
 
 const onGlobalKeyDown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
-    closeScreenContextMenu()
-    closeCameraContextMenu()
     closeMessageContextMenu()
   }
 }
 
-const getUserScreenStream = (userId: string) => webrtcStore.userScreenStreams.get(userId) || null
-const getUserCameraStream = (userId: string) => webrtcStore.userCameraStreams.get(userId) || null
-
-const setScreenVideoRef = (userId: string, video: HTMLVideoElement | null) => {
-  if (!video) {
-    screenVideoPlaybackCleanups.get(userId)?.()
-    screenVideoPlaybackCleanups.delete(userId)
-    screenVideoElements.delete(userId)
-    return
-  }
-
-  // Function refs are invoked on every parent render; skip redundant property writes for the same
-  // video element so a 4K stream is not disturbed by unrelated reactive updates.
-  if (screenVideoElements.get(userId) === video) return
-
-  screenVideoPlaybackCleanups.get(userId)?.()
-  screenVideoElements.set(userId, video)
-  screenVideoPlaybackCleanups.set(userId, registerVideoPlaybackElement(video))
-  video.controls = false
-  syncScreenVideoAudioState(userId)
-  const nextStream = getUserScreenStream(userId)
-  if (video.srcObject !== nextStream) {
-    video.srcObject = nextStream
-    if (nextStream) {
-      void video.play().catch(() => {})
-    }
-  }
-}
-
-const setScreenVideoTemplateRef = (
-  userId: string,
-  el: Element | ComponentPublicInstance | null
-) => {
-  if (el === null) {
-    setScreenVideoRef(userId, null)
-    return
-  }
-
-  if (el instanceof HTMLVideoElement) {
-    setScreenVideoRef(userId, el)
-  }
-}
-
-const setScreenContainerRef = (
-  userId: string,
-  el: Element | ComponentPublicInstance | null
-) => {
-  if (el === null) {
-    screenContainerElements.delete(userId)
-    return
-  }
-
-  if (screenContainerElements.get(userId) === el) return
-  if (el instanceof HTMLElement) {
-    screenContainerElements.set(userId, el)
-  }
-}
-
-const enterScreenFullscreen = async (userId: string) => {
-  const container = screenContainerElements.get(userId)
-  if (!container) return
-
-  const requestFullscreen =
-    container.requestFullscreen
-      ? () => container.requestFullscreen()
-      : (container as HTMLElement & { webkitRequestFullscreen?: () => Promise<void> }).webkitRequestFullscreen
-        ? () => (container as HTMLElement & { webkitRequestFullscreen: () => Promise<void> }).webkitRequestFullscreen()
-        : null
-
-  if (!requestFullscreen) return
-
-  try {
-    await requestFullscreen()
-  } catch (_e) {
-    // no-op
-  }
-}
-
-const exitScreenFullscreen = async () => {
-  const exitFullscreen =
-    document.exitFullscreen
-      ? () => document.exitFullscreen()
-      : (document as Document & { webkitExitFullscreen?: () => Promise<void> }).webkitExitFullscreen
-        ? () => (document as Document & { webkitExitFullscreen: () => Promise<void> }).webkitExitFullscreen()
-        : null
-
-  if (!exitFullscreen) return
-
-  try {
-    await exitFullscreen()
-  } catch (_e) {
-    // no-op
-  }
-}
-
-const getFullscreenElement = () => {
-  return document.fullscreenElement ||
-    (document as Document & { webkitFullscreenElement?: Element | null }).webkitFullscreenElement ||
-    null
-}
-
-const onScreenVideoClick = async (userId: string) => {
-  const container = screenContainerElements.get(userId)
-  if (!container) return
-
-  const fullscreenElement = getFullscreenElement()
-  if (fullscreenElement === container) {
-    await exitScreenFullscreen()
-    return
-  }
-
-  await enterScreenFullscreen(userId)
-}
-
-watch(
-  () => webrtcStore.userScreenStreams,
-  (streams) => {
-    for (const [userId, el] of screenVideoElements.entries()) {
-      const nextStream = streams.get(userId) || null
-      if (el.srcObject !== nextStream) {
-        el.srcObject = nextStream
-        if (nextStream) {
-          void el.play().catch(() => {})
-        }
-      }
-    }
-
-    const fsEl = getFullscreenElement()
-    if (fsEl) {
-      let fullscreenUserId: string | null = null
-      for (const [userId, container] of screenContainerElements.entries()) {
-        if (container === fsEl) {
-          fullscreenUserId = userId
-          break
-        }
-      }
-
-      if (fullscreenUserId && !streams.has(fullscreenUserId)) {
-        void exitScreenFullscreen()
-      }
-    }
-  },
-  { deep: false }
-)
-
 onBeforeUnmount(() => {
-  cleanupVoiceGridObserver()
   window.removeEventListener('mousedown', onGlobalPointerDown)
   window.removeEventListener('contextmenu', onGlobalContextMenu)
   window.removeEventListener('keydown', onGlobalKeyDown)
-  for (const cleanup of screenVideoPlaybackCleanups.values()) cleanup()
-  screenVideoPlaybackCleanups.clear()
-  if (getFullscreenElement()) {
-    void exitScreenFullscreen()
-  }
 })
 
 onMounted(() => {
@@ -730,13 +236,6 @@ const messagePlaceholder = computed(() => {
   }
   return `Message #${activeTextChannel.value.name}`
 })
-
-type AvatarBadgeType = 'speaking' | 'presence' | null
-
-const getAvatarBadgeType = (userId: string, showPresence: boolean): AvatarBadgeType => {
-  if (isVoiceUserSpeaking(userId)) return 'speaking'
-  return showPresence ? 'presence' : null
-}
 
 const sendMessage = () => {
   if (isReadOnlyRssChannel.value) {
@@ -1728,226 +1227,13 @@ watch(
       :channel-id="activeVoiceChannel.id"
       :channel-name="activeVoiceChannel.name"
     />
+    <VoiceChannelPanel
+      v-else-if="activeVoiceChannel"
+      :key="activeVoiceChannel.id"
+      :channel-id="activeVoiceChannel.id"
+      :channel-name="activeVoiceChannel.name"
+    />
 
-    <template v-else-if="activeVoiceChannel">
-      <header class="h-14 border-b border-white/5 flex items-center px-6 shadow-xs shrink-0 bg-zinc-950">
-        <h2 class="font-bold text-white flex items-center">
-          <span v-twemoji="'🔊'" class="text-zinc-500 text-xl mr-2 inline-flex items-center"></span>
-          {{ activeVoiceChannel.name }}
-          <CallDurationLabel
-            v-if="webrtcStore.getCallStartedAt(activeVoiceChannel.id)"
-            :channel-id="activeVoiceChannel.id"
-            class="ml-3"
-          />
-        </h2>
-      </header>
-
-        <main class="flex min-h-0 flex-1 flex-col overflow-hidden bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-zinc-900/40 via-zinc-950 to-zinc-950">
-        <section class="flex min-h-0 flex-1 flex-col px-6 pt-6 pb-24 md:px-8 md:pt-8">
-          <div
-            v-if="visibleVoiceTiles.length > 0"
-            :ref="setVoiceGridAreaRef"
-            class="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden"
-          >
-            <div class="flex flex-wrap content-center justify-center" :style="voiceTileGridStyle">
-                <div
-                  v-for="tile in visibleVoiceTiles"
-                  :key="tile.key"
-                  class="group relative flex shrink-0 flex-col overflow-hidden rounded-2xl border bg-zinc-900/80 shadow-lg transition-shadow duration-300"
-                  :class="getAvatarBadgeType(tile.user.id, false) === 'speaking' ? 'border-green-500 ring-2 ring-inset ring-green-500/60 shadow-[0_0_20px_rgba(34,197,94,0.25)]' : 'border-white/5'"
-                  :style="voiceTileStyle"
-                >
-            <div
-              v-if="tile.kind === 'screen'"
-              :ref="(el) => setScreenContainerRef(tile.user.id, el)"
-              class="screen-stream-wrapper relative h-full min-h-0 flex-1 bg-black"
-              @click="onScreenVideoClick(tile.user.id)"
-              @contextmenu.prevent.stop="openScreenContextMenu($event, tile.user.id)"
-            >
-              <video
-                :ref="(el) => setScreenVideoTemplateRef(tile.user.id, el)"
-                :muted="webrtcStore.isScreenStreamMuted(tile.user.id)"
-                :volume.prop="webrtcStore.getScreenStreamVolume(tile.user.id)"
-                autoplay
-                playsinline
-                class="screen-stream-video h-full w-full cursor-pointer bg-black object-contain"
-              />
-
-              <div
-                class="screen-stream-overlay absolute bottom-3 left-3 right-3 z-20 flex items-center gap-3 rounded-xl border border-white/10 bg-zinc-950/95 px-3 py-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 shadow-xl"
-                @click.stop
-                @contextmenu.stop
-              >
-                <button
-                  type="button"
-                  class="screen-stream-control w-8 h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm flex items-center justify-center text-zinc-300 hover:text-white transition-colors"
-                  :aria-label="webrtcStore.isScreenStreamMuted(tile.user.id) ? 'Unmute stream volume' : 'Mute stream volume'"
-                  @click="onToggleScreenVolumeMute(tile.user.id, $event)"
-                >
-                  {{ getScreenVolumeIcon(tile.user.id) }}
-                </button>
-
-                <input
-                  type="range"
-                  min="0"
-                  max="100"
-                  step="1"
-                  :value="getScreenVolumePercent(tile.user.id)"
-                  class="screen-stream-control flex-1 h-1 accent-indigo-400 cursor-pointer"
-                  aria-label="Stream volume"
-                  @input="onScreenVolumeInput(tile.user.id, $event)"
-                  @click.stop
-                />
-
-                <span class="w-9 text-right text-[11px] text-gray-300 tabular-nums">
-                  {{ getScreenVolumePercent(tile.user.id) }}%
-                </span>
-              </div>
-            </div>
-            <div
-              v-else-if="tile.kind === 'camera'"
-              class="flex h-full min-h-0 flex-1 items-center justify-center bg-black"
-              @contextmenu.prevent.stop="openCameraContextMenu($event, tile.user.id)"
-            >
-              <MediaStreamVideo
-                :stream="getUserCameraStream(tile.user.id)"
-                class="h-full w-full bg-black object-contain"
-              />
-            </div>
-            <div v-else class="flex h-full min-h-0 flex-1 items-center justify-center px-6 py-8">
-              <AppAvatar
-                :src="tile.user.avatar_url"
-                :fallback="tile.user.username"
-                wrapper-class="relative flex h-28 w-28 items-center justify-center overflow-visible rounded-full bg-zinc-800 text-4xl font-bold text-zinc-400 transition-all duration-300 md:h-32 md:w-32"
-                image-class="h-full w-full object-cover rounded-full"
-                :class="getAvatarBadgeType(tile.user.id, false) === 'speaking' ? 'ring-4 ring-green-500 shadow-[0_0_20px_rgba(34,197,94,0.3)] bg-indigo-500/20 text-indigo-400' : 'shadow-xs'"
-              />
-            </div>
-          </div>
-            </div>
-          </div>
-
-        <div v-else class="flex min-h-0 flex-1 items-center justify-center rounded-2xl border border-dashed border-white/10 bg-zinc-900/35 px-6 text-center text-zinc-500 font-medium">
-          {{ hideVoiceMembersWithoutScreenshare ? 'No visible members match the current filter.' : 'No participants in this voice channel.' }}
-        </div>
-        </section>
-      </main>
-
-      <div class="absolute bottom-4 left-1/2 z-30 w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 rounded-2xl border border-white/10 bg-zinc-950/95 px-4 py-3 shadow-2xl">
-        <div class="flex items-center justify-between gap-4">
-          <div class="min-w-0">
-            <p class="text-[11px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Voice panel</p>
-            <p class="mt-1 truncate text-sm font-medium text-white">Hide members without active screen or camera share</p>
-          </div>
-
-          <button
-            type="button"
-            class="inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition-colors"
-            :class="hideVoiceMembersWithoutScreenshare ? 'border-indigo-400/40 bg-indigo-500/15 text-indigo-200 hover:bg-indigo-500/20' : 'border-white/10 bg-white/5 text-zinc-300 hover:bg-white/10 hover:text-white'"
-            :aria-pressed="hideVoiceMembersWithoutScreenshare"
-            @click="toggleHideVoiceMembersWithoutScreenshare"
-          >
-            <span class="relative h-5 w-9 rounded-full transition-colors" :class="hideVoiceMembersWithoutScreenshare ? 'bg-indigo-400/70' : 'bg-zinc-700'">
-              <span class="absolute top-0.5 h-4 w-4 rounded-full bg-white transition-transform" :class="hideVoiceMembersWithoutScreenshare ? 'translate-x-4.5' : 'translate-x-0.5'"></span>
-            </span>
-            {{ hideVoiceMembersWithoutScreenshare ? 'On' : 'Off' }}
-          </button>
-        </div>
-      </div>
-
-      <div
-        v-if="screenContextMenu.visible"
-        ref="screenContextMenuRef"
-        class="fixed z-50 min-w-[200px] rounded-xl border border-white/10 bg-zinc-950 p-1.5 shadow-2xl backdrop-blur-md"
-        :style="{ left: `${screenContextMenu.x}px`, top: `${screenContextMenu.y}px` }"
-        role="menu"
-      >
-        <template v-if="screenContextMenu.isOwner && screenContextMenu.userId">
-          <div class="px-3 pb-1.5 pt-2 text-[10px] font-bold uppercase tracking-widest text-zinc-500">FPS</div>
-          <button
-            v-for="option in screenFpsOptions"
-            :key="option.value"
-            type="button"
-            class="flex w-full items-center justify-between px-3 py-2 rounded-md text-sm text-left text-zinc-300 hover:bg-zinc-900 hover:text-white transition-colors"
-            :class="webrtcStore.getScreenStreamFps(screenContextMenu.userId) === option.value ? 'bg-zinc-900/50 text-white font-medium' : ''"
-            role="menuitemradio"
-            :aria-checked="webrtcStore.getScreenStreamFps(screenContextMenu.userId) === option.value"
-            @click="onSelectScreenFps(option.value)"
-          >
-            <span>{{ option.label }}</span>
-            <span v-if="webrtcStore.getScreenStreamFps(screenContextMenu.userId) === option.value" class="text-indigo-400">✓</span>
-          </button>
-
-          <div class="my-1.5 border-t border-white/5 mx-2"></div>
-          <div class="px-3 pb-1.5 pt-1 text-[10px] font-bold uppercase tracking-widest text-zinc-500">Resolution</div>
-          <button
-            v-for="option in getScreenResolutionOptions(screenContextMenu.userId)"
-            :key="option.value"
-            type="button"
-            class="flex w-full items-center justify-between px-3 py-2 rounded-md text-sm text-left text-zinc-300 hover:bg-zinc-900 hover:text-white transition-colors"
-            :class="webrtcStore.getScreenStreamResolution(screenContextMenu.userId) === option.value ? 'bg-zinc-900/50 text-white font-medium' : ''"
-            role="menuitemradio"
-            :aria-checked="webrtcStore.getScreenStreamResolution(screenContextMenu.userId) === option.value"
-            @click="onSelectScreenResolution(option.value)"
-          >
-            <span>{{ option.label }}</span>
-            <span v-if="webrtcStore.getScreenStreamResolution(screenContextMenu.userId) === option.value" class="text-indigo-400">✓</span>
-          </button>
-        </template>
-
-        <button
-          v-else
-          type="button"
-          class="w-full px-3 py-2 rounded-md text-sm text-left text-zinc-300 hover:bg-zinc-900 hover:text-white font-medium transition-colors"
-          role="menuitem"
-          @click="onToggleLocalScreenMute"
-        >
-          {{ screenContextMenu.userId && webrtcStore.isScreenStreamMuted(screenContextMenu.userId) ? 'Unmute stream' : 'Mute stream' }}
-        </button>
-      </div>
-
-      <div
-        v-if="cameraContextMenu.visible"
-        ref="cameraContextMenuRef"
-        class="fixed z-50 min-w-[200px] rounded-xl border border-white/10 bg-zinc-950 p-1.5 shadow-2xl backdrop-blur-md"
-        :style="{ left: `${cameraContextMenu.x}px`, top: `${cameraContextMenu.y}px` }"
-        role="menu"
-      >
-        <template v-if="cameraContextMenu.isOwner && cameraContextMenu.userId">
-          <div class="px-3 pb-1.5 pt-2 text-[10px] font-bold uppercase tracking-widest text-zinc-500">FPS</div>
-          <button
-            v-for="option in CAMERA_STREAM_FPS_OPTIONS"
-            :key="option.value"
-            type="button"
-            class="flex w-full items-center justify-between px-3 py-2 rounded-md text-sm text-left text-zinc-300 hover:bg-zinc-900 hover:text-white transition-colors"
-            :class="webrtcStore.getCameraStreamFps(cameraContextMenu.userId) === option.value ? 'bg-zinc-900/50 text-white font-medium' : ''"
-            role="menuitemradio"
-            :aria-checked="webrtcStore.getCameraStreamFps(cameraContextMenu.userId) === option.value"
-            @click="onSelectCameraFps(option.value)"
-          >
-            <span>{{ option.label }}</span>
-            <span v-if="webrtcStore.getCameraStreamFps(cameraContextMenu.userId) === option.value" class="text-indigo-400">✓</span>
-          </button>
-
-          <div class="my-1.5 border-t border-white/5 mx-2"></div>
-          <div class="px-3 pb-1.5 pt-1 text-[10px] font-bold uppercase tracking-widest text-zinc-500">Resolution</div>
-          <button
-            v-for="option in CAMERA_STREAM_RESOLUTION_OPTIONS"
-            :key="option.value"
-            type="button"
-            class="flex w-full items-center justify-between px-3 py-2 rounded-md text-sm text-left text-zinc-300 hover:bg-zinc-900 hover:text-white transition-colors"
-            :class="webrtcStore.getCameraStreamResolution(cameraContextMenu.userId) === option.value ? 'bg-zinc-900/50 text-white font-medium' : ''"
-            role="menuitemradio"
-            :aria-checked="webrtcStore.getCameraStreamResolution(cameraContextMenu.userId) === option.value"
-            @click="onSelectCameraResolution(option.value)"
-          >
-            <span>{{ option.label }}</span>
-            <span v-if="webrtcStore.getCameraStreamResolution(cameraContextMenu.userId) === option.value" class="text-indigo-400">✓</span>
-          </button>
-        </template>
-      </div>
-    </template>
-    
     <template v-else>
       <div class="flex-1 flex items-center justify-center flex-col text-zinc-500 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-zinc-900/30 via-zinc-950 to-zinc-950">
         <div class="w-32 h-32 mb-8 flex items-center justify-center opacity-40 mix-blend-plus-lighter">
@@ -1959,90 +1245,3 @@ watch(
     </template>
   </div>
 </template>
-
-<style scoped>
-.screen-stream-wrapper:fullscreen,
-.screen-stream-wrapper:-webkit-full-screen {
-  width: 100vw;
-  height: 100vh;
-  background: #000;
-  border-radius: 0 !important;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.screen-stream-wrapper:fullscreen .screen-stream-video,
-.screen-stream-wrapper:-webkit-full-screen .screen-stream-video {
-  width: 100%;
-  height: 100%;
-  max-width: 100vw;
-  max-height: 100vh;
-  border-radius: 0 !important;
-  object-fit: contain;
-}
-
-.screen-stream-overlay {
-  pointer-events: none;
-}
-
-.screen-stream-control,
-.screen-stream-overlay span {
-  pointer-events: auto;
-}
-
-.screen-stream-wrapper:fullscreen .screen-stream-overlay,
-.screen-stream-wrapper:-webkit-full-screen .screen-stream-overlay {
-  opacity: 1;
-  bottom: 32px;
-  left: 50%;
-  right: auto;
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: 90vw;
-}
-</style>
-
-<style scoped>
-.screen-stream-wrapper:fullscreen,
-.screen-stream-wrapper:-webkit-full-screen {
-  width: 100vw;
-  height: 100vh;
-  background: #000;
-  border-radius: 0 !important;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.screen-stream-wrapper:fullscreen .screen-stream-video,
-.screen-stream-wrapper:-webkit-full-screen .screen-stream-video {
-  width: 100%;
-  height: 100%;
-  max-width: 100vw;
-  max-height: 100vh;
-  border-radius: 0 !important;
-  object-fit: contain;
-}
-
-.screen-stream-overlay {
-  pointer-events: none;
-}
-
-.screen-stream-control,
-.screen-stream-overlay span {
-  pointer-events: auto;
-}
-
-.screen-stream-wrapper:fullscreen .screen-stream-overlay,
-.screen-stream-wrapper:-webkit-full-screen .screen-stream-overlay {
-  opacity: 1;
-  bottom: 32px;
-  left: 50%;
-  right: auto;
-  transform: translateX(-50%);
-  width: max-content;
-  max-width: 90vw;
-}
-</style>
-
