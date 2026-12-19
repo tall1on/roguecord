@@ -397,6 +397,32 @@ self.onmessage = ({ data }) => enqueue(async () => {
       if (letter && delivery && !['Delivered', 'Read'].includes(delivery.state)) await dispatch(letter, data.peer);
       break;
     }
+    case 'deleteThread': {
+      const names: string[] = [];
+      const changes: Changes = new Map();
+      for (const [name, letter] of history) {
+        if (letter.members.join(':') !== data.key) continue;
+        names.push(name);
+        const outgoing = letter.sender === mailbox.id;
+        const id = outgoing ? letter.id : letter.receipt;
+        if (!id) continue;
+        const peers = outgoing ? letter.members : [letter.sender];
+        for (const peer of peers) {
+          const base = outbox(peer, id);
+          changes.set(base, undefined);
+          for (const copy of letter.copies?.[peer] ?? []) changes.set(`${base}:${copy.device}`, undefined);
+        }
+      }
+      // Keep sessions and seen markers so retries cannot recreate deleted history.
+      await ratchet.commit(changes, undefined, { deleteLetters: names });
+      for (const name of names) {
+        const receipt = history.get(name)?.receipt;
+        if (receipt) receipts.delete(receipt);
+        history.delete(name);
+      }
+      post('threadDeleted', data.key);
+      break;
+    }
     case 'read': {
       const letter = history.get(data.key);
       if (!letter || letter.read) return;

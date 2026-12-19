@@ -29,7 +29,8 @@ export async function openRatchet(id: string) {
     const value = await get(name);
     return value === undefined ? undefined : decrypt(key, name, value);
   }
-  async function commit(changes: Changes, letter?: { name: string; value: unknown }, first = false) {
+  async function commit(changes: Changes, letter?: { name: string; value: unknown },
+    options: { first?: boolean; deleteLetters?: string[] } = {}) {
     const updates = await Promise.all([...changes].map(async ([name, value]) => ({ name,
       data: value === undefined ? undefined : await encrypt(key, name, value) })));
     const row = letter && { name: letter.name, version: 2, value: await encrypt(key, letter.name, letter.value) };
@@ -38,11 +39,13 @@ export async function openRatchet(id: string) {
       tx.oncomplete = () => resolve();
       tx.onabort = () => reject(tx.error);
       const store = tx.objectStore('ratchet');
-      if (first) store.add(key, 'key');
+      if (options.first) store.add(key, 'key');
       for (const { name, data } of updates) {
         if (data === undefined) store.delete(name); else store.put(data, name);
       }
-      if (row) tx.objectStore('letters').put(row, row.name);
+      const letters = tx.objectStore('letters');
+      for (const name of options.deleteLetters ?? []) letters.delete(name);
+      if (row) letters.put(row, row.name);
     });
   }
   async function account() {
@@ -52,7 +55,7 @@ export async function openRatchet(id: string) {
   }
   const initial = stored ? await account() : new Account();
   const device: string = JSON.parse(initial.identityKeys()).curve25519;
-  if (!stored) await commit(new Map([['account', initial.pickle()]]), undefined, true);
+  if (!stored) await commit(new Map([['account', initial.pickle()]]), undefined, { first: true });
   initial.free();
 
   return {

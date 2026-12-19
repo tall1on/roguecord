@@ -2,7 +2,8 @@ import { reactive, watch, type Ref } from 'vue';
 import type { Key } from '../utils/identityVault';
 import type { Contact, Letter } from '../workers/inboxWorker';
 
-export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: () => Key | undefined, socket: Ref<WebSocket | null>) {
+export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: () => Key | undefined,
+  socket: Ref<WebSocket | null>, notify: () => void) {
   let worker: Worker | undefined;
   let registering: WebSocket | null = null;
   let subscriptions = new Map<string, 'joined' | 'leaving'>();
@@ -50,6 +51,20 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: 
           case 'revoked': remember(value); break;
           case 'contacts': state.contacts = value; break;
           case 'error': state.error = value; break;
+          case 'threadDeleted': {
+            const thread = threads.get(value);
+            if (!thread) break;
+            for (const item of thread.items) {
+              const id = `${item.sender}:${item.id}`;
+              positions.delete(id);
+              letters.delete(id);
+            }
+            state.unread -= thread.unread;
+            threads.delete(value);
+            state.drafts.delete(value);
+            if (state.activeThread === value) state.activeThread = '';
+            break;
+          }
           case 'history':
           case 'letter':
             for (const item of type === 'history' ? value : [value]) {
@@ -66,6 +81,7 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: 
                 threads.set(key, thread);
               } else thread.items[index] = item;
               letters.set(id, item);
+              if (type === 'letter' && index === undefined && item.sender !== fingerprint && !item.read) notify();
             }
             break;
         }

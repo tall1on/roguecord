@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, AtSign, Check, CheckCheck, Clock3, ImagePlus, LockKeyhole, MessageSquare, Plus, Search, Send, Smile, Users, X } from 'lucide-vue-next'
+import { ArrowLeft, AtSign, Check, CheckCheck, Clock3, ImagePlus, LockKeyhole, MessageSquare, Plus, Search, Send, Smile, Trash2, Users, X } from 'lucide-vue-next'
 import EmojiPickerPanel from '../common/EmojiPickerPanel.vue'
 import { prepareInboxImage } from '../../utils/imageWorkerClient'
 import { MAX_CAPTION, MAX_TEXT, validContent } from '../../utils/inboxContent'
@@ -72,6 +72,11 @@ function selectThread(key: string) {
 function start(ids: string[]) {
   if (!me.value || !ids.length || ids.some(id => !names.value.has(id))) return
   selectThread([me.value, ...ids].sort().join(':'))
+}
+function deleteThread() {
+  const key = inbox.activeThread
+  if (!window.confirm(`Delete the conversation with ${heading.value} from this device? This clears local messages, unsent messages and drafts. Other devices are not affected.`)) return
+  inbox.submit({ type: 'deleteThread', key })
 }
 function clearImage() {
   request++
@@ -203,6 +208,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
         <div class="flex-1" />
         <span class="hidden sm:flex items-center gap-1.5 text-xs text-zinc-400"><LockKeyhole :size="13" class="text-indigo-300" /> End-to-end encrypted</span>
         <button v-if="inbox.activeThread" class="p-2 rounded-lg hover:bg-white/5" :class="showMembers ? 'text-indigo-300' : 'text-zinc-400'" title="Participants and fingerprints" aria-label="Participants and fingerprints" :aria-expanded="showMembers" @click="showMembers = !showMembers"><Users :size="19" /></button>
+        <button v-if="messages.length" class="p-2 rounded-lg text-zinc-400 hover:bg-red-500/10 hover:text-red-400" title="Delete conversation on this device" aria-label="Delete conversation on this device" @click="deleteThread"><Trash2 :size="19" /></button>
       </header>
       <p v-if="inbox.error" role="alert" class="px-4 py-2 text-red-300 bg-red-500/10">{{ inbox.error }}</p>
 
