@@ -2328,7 +2328,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     clearVoiceRecoveryTimer();
   };
 
-  const joinVoiceChannel = (channelId: string, options: { takeover?: boolean } = {}) => {
+  const joinVoiceChannel = (channelId: string, { takeover = true } = {}) => {
     if (activeVoiceChannelId.value === channelId) {
       lastActiveVoiceChannelId.value = null;
       clearVoiceTimers();
@@ -2348,21 +2348,18 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       isMuted: isMuted.value,
       isDeafened: isDeafened.value,
       connected: chatStore.isConnected,
-      takeover: options.takeover === true,
+      takeover,
     });
     activeVoiceChannelId.value = channelId;
-    const payload: Record<string, any> = {
+    chatStore.send('join_voice_channel', {
       channel_id: channelId,
       isMuted: isMuted.value,
-      isDeafened: isDeafened.value
-    };
-    if (options.takeover === true) {
-      payload.takeover = true;
-    }
-    chatStore.send('join_voice_channel', payload);
+      isDeafened: isDeafened.value,
+      takeover,
+    });
   };
 
-  const leaveVoiceChannel = (options: { preserveCameraCapture?: boolean } = {}) => {
+  const leaveVoiceChannel = (options: { preserveCameraCapture?: boolean; takenOver?: boolean } = {}) => {
     if (options.preserveCameraCapture !== true) {
       lastActiveVoiceChannelId.value = null;
       lastVoiceRecoveryAt = null;
@@ -2393,7 +2390,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     const preserveCamera = options.preserveCameraCapture === true
       && (Boolean(cameraProducer.value) || cameraShareDetached.value || cameraSharePreviewing.value);
 
-    chatStore.send('leave_voice_channel', { channel_id: activeVoiceChannelId.value });
+    if (!options.takenOver) chatStore.send('leave_voice_channel', { channel_id: leavingChannelId });
     
     stopLocalInput();
     cleanupScreenShareProducer();
@@ -2504,7 +2501,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       if (!chatStore.isConnected) return;
       if (activeVoiceChannelId.value === channelId) return;
       if (lastActiveVoiceChannelId.value !== channelId) return;
-      joinVoiceChannel(channelId, { takeover: true });
+      // Recovery must not steal a call back from a newer tab.
+      joinVoiceChannel(channelId, { takeover: false });
     }, delayMs);
   };
 
@@ -2638,11 +2636,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         break;
 
       case 'voice_session_taken_over': {
-        if (payload?.channel_id && payload.channel_id === activeVoiceChannelId.value) {
+        if (payload?.channel_id && (payload.channel_id === activeVoiceChannelId.value
+          || (!activeVoiceChannelId.value && payload.channel_id === lastActiveVoiceChannelId.value))) {
           webrtcLog('voice', 'voice session taken over; leaving channel', {
             channelId: payload.channel_id,
           });
-          leaveVoiceChannel();
+          leaveVoiceChannel({ takenOver: true });
         }
         break;
       }
@@ -2678,10 +2677,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         if (participants) {
           const newParticipants = participants.filter(u => u.id !== payload.user_id);
           if (newParticipants.length === 0) {
+            // A takeover briefly empties the roster; only voice_call_ended ends the timer.
             channelParticipants.value.delete(payload.channel_id);
-            if (callStartedAt.value.delete(payload.channel_id)) {
-              callStartedAt.value = new Map(callStartedAt.value);
-            }
           } else {
             channelParticipants.value.set(payload.channel_id, newParticipants);
           }

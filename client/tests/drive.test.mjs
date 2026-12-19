@@ -927,6 +927,7 @@ test('Camera share supports regular voice channels with voice capture settings',
 
   const voiceConstraints = getVoiceCameraCaptureConstraints()
   const voiceOptions = getVoiceCameraProducerOptions({ fps: 30, resolution: '1080p' })
+  let transportReady = false
   const produced = []
   const transport = { produce: async (options) => { produced.push(options); return { id: 'p1', closed: false, close() { this.closed = true }, on() {} } } }
   const streams = new Map()
@@ -937,9 +938,9 @@ test('Camera share supports regular voice channels with voice capture settings',
     getCaptureConstraints: () => voiceConstraints,
     getProducerOptions: () => voiceOptions,
     getPipelineOptions: () => ({ frameRate: 30, maxOutputSide: 0, maxOutputShortSide: 1080 }),
-    getSendTransport: () => transport,
+    getSendTransport: () => transportReady ? transport : null,
     getDevice: () => ({ canProduce: () => true }),
-    waitForSendTransport: async () => transport,
+    waitForSendTransport: async () => transportReady ? transport : null,
     getUserId: () => 'caller',
     setUserStream: (userId, userStream) => streams.set(userId, userStream),
     deleteUserStream: (userId) => streams.delete(userId),
@@ -961,6 +962,7 @@ test('Camera share supports regular voice channels with voice capture settings',
   const selected = cameraShare.start()
   await new Promise(resolve => setImmediate(resolve))
   assert.equal(cameraShare.cameraChoices.value.length, 2)
+  transportReady = true
   cameraShare.chooseCamera('usb')
   await selected
   assert.deepEqual(requestedConstraints.video, { ...voiceConstraints.video, deviceId: { exact: 'usb' } })

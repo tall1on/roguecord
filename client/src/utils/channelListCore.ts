@@ -230,7 +230,8 @@ export const buildChannelListView = (input: ChannelListViewInput): ChannelListVi
     channel: ChannelListChannelInput,
     categoryId: string | null
   ): ChannelListViewChannel => {
-    const isActive = isChannelActiveForPanel(channel, input.activeMainPanel)
+    const isJoined = channel.id === input.activeVoiceChannelId
+    const isActive = isJoined || isChannelActiveForPanel(channel, input.activeMainPanel)
     const unreadEligible = isUnreadEligible(channel.type)
     const isUnread = unreadEligible && unreadChannelIdSet.has(channel.id)
     const hasMention = unreadEligible && mentionedChannelIdSet.has(channel.id)
@@ -256,7 +257,7 @@ export const buildChannelListView = (input: ChannelListViewInput): ChannelListVi
         : isHighlighted
           ? UNREAD_CHANNEL_ROW_CLASS
           : DEFAULT_CHANNEL_ROW_CLASS,
-      iconClass: resolveChannelIconClass(channel, isActive, isHighlighted),
+      iconClass: isJoined ? 'text-indigo-400' : resolveChannelIconClass(channel, isActive, isHighlighted),
       showVoiceParticipants
     }
   }

@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "roguecord-client"
-version = "0.0.4"
+version = "0.0.5"
 dependencies = [
  "serde_json",
  "tauri",

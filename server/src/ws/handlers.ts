@@ -4207,7 +4207,6 @@ const handleJoinVoiceChannel = async (
     };
 
     let room: Room | undefined;
-    let driveOwnedBeforeJoin = false;
     let driveAdmittedByThisJoin = false;
     let activePeer: Peer | undefined;
 
@@ -4258,10 +4257,29 @@ const handleJoinVoiceChannel = async (
         return;
       }
 
-      driveOwnedBeforeJoin = channel.type === 'drive' ? driveParticipants.owns(channel_id, client) : false;
+      const oldOwner = room.peers.get(userId)?.ownerClient;
+      if (oldOwner && oldOwner !== client) {
+        const notice = JSON.stringify({ type: 'voice_session_taken_over', payload: { channel_id } });
+        if (takeover !== true) {
+          if (payload.takeover === false) client.ws.send(notice);
+          else client.ws.send(JSON.stringify({ type: 'error', payload: {
+            message: `${channel.type === 'drive' ? 'Drive' : 'Voice'} channel already joined on another connection`
+          } }));
+          abortJoin();
+          return;
+        }
+
+        // The pending join keeps the router alive. Leave and replace the peer without yielding.
+        leaveVoiceRoom(oldOwner, { channel_id });
+        try {
+          if (oldOwner.ws.readyState === 1) oldOwner.ws.send(notice);
+        } catch (error) {
+          console.warn('[WebRTC][server] Failed to notify previous voice owner about takeover', { channel_id, userId, error });
+        }
+      }
       if (channel.type === 'drive') {
         try {
-          driveParticipants.admit(channel_id, client, { takeover: takeover === true });
+          driveParticipants.admit(channel_id, client);
           driveAdmittedByThisJoin = true;
         } catch (error) {
           if (client.ws.readyState === 1) {
@@ -4276,77 +4294,6 @@ const handleJoinVoiceChannel = async (
         return;
       }
 
-      const existingPeer = room.peers.get(userId);
-      if (existingPeer) {
-        if (existingPeer.ownerClient && existingPeer.ownerClient !== client) {
-          if (takeover === true) {
-            const oldOwner = existingPeer.ownerClient;
-            const oldProducers = Array.from(existingPeer.producers.entries()).map(([producerId, producer]) => {
-              const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
-              return {
-                producer_id: producer.id || producerId,
-                kind: producer.kind,
-                source: normalizeMediaSource(producerSource, producer.kind)
-              };
-            });
-            for (const transport of Array.from(existingPeer.transports.values())) {
-              try {
-                if (typeof transport.close === 'function') transport.close();
-              } catch (error) {
-                console.warn('[WebRTC][server] Failed to close taken-over transport', { channel_id, userId, error });
-              }
-            }
-            existingPeer.transports.clear();
-            existingPeer.transportDirections.clear();
-            existingPeer.producers.clear();
-            existingPeer.consumers.clear();
-            existingPeer.ownerClient = client;
-            if (oldOwner) {
-              try {
-                if (oldOwner.ws && oldOwner.ws.readyState === 1 && typeof oldOwner.ws.send === 'function') {
-                  oldOwner.ws.send(JSON.stringify({
-                    type: 'voice_session_taken_over',
-                    payload: { channel_id }
-                  }));
-                }
-              } catch (error) {
-                console.warn('[WebRTC][server] Failed to notify previous voice owner about takeover', { channel_id, userId, error });
-              }
-            }
-            for (const oldProducer of oldProducers) {
-              connectionManager.broadcastToAuthenticated({
-                type: 'producer_closed',
-                payload: {
-                  channel_id,
-                  producer_id: oldProducer.producer_id,
-                  user_id: userId,
-                  kind: oldProducer.kind,
-                  source: oldProducer.source
-                }
-              });
-            }
-          } else {
-            if (channel.type === 'drive' && driveAdmittedByThisJoin) {
-              if (!driveOwnedBeforeJoin && driveParticipants.owns(channel_id, client)) {
-                driveParticipants.leave(channel_id, client);
-              }
-              driveAdmittedByThisJoin = false;
-            }
-            client.ws.send(JSON.stringify({
-              type: 'error',
-              payload: {
-                message: channel.type === 'drive'
-                  ? 'Drive channel already joined on another connection'
-                  : 'Voice channel already joined on another connection'
-              }
-            }));
-            abortJoin();
-            return;
-          }
-        } else if (!existingPeer.ownerClient) {
-          existingPeer.ownerClient = client;
-        }
-      }
       const peer = getPeer(room, userId);
       activePeer = peer;
       peer.ownerClient = client;
@@ -5264,7 +5211,10 @@ const handleUpdateProducerSimulcast = (
   }
 };
 
-const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { channel_id: string }, options: { keepTrackRuns?: boolean } = {}) => {
+const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { channel_id: string }, options?: { keepTrackRuns?: boolean }) =>
+  leaveVoiceRoom(client, payload, options);
+
+const leaveVoiceRoom = (client: ClientConnection, payload: { channel_id: string }, options: { keepTrackRuns?: boolean } = {}) => {
   if (!client.userId) return;
   const { channel_id } = payload;
   

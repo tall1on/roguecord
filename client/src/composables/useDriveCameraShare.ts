@@ -1,4 +1,5 @@
 import { ref, shallowRef, triggerRef } from 'vue'
+import { isTauri } from '../utils/isTauri'
 import {
   applyVoiceCameraTrackPreference,
   getDriveCameraCaptureConstraints,
@@ -182,11 +183,11 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   }
 
   const isCaptureCurrent = (
-    requestGeneration: number, channelId: string, sendTransport: any | null
+    requestGeneration: number, channelId: string, sendTransport?: any
   ): boolean => generation === requestGeneration
     && options.getChannelId() === channelId
     && isSupportedChannel()
-    && options.getSendTransport() === sendTransport
+    && (sendTransport === undefined || options.getSendTransport() === sendTransport)
 
   /**
    * Closes the SFU producer but keeps the local capture (camera stream + orientation pipeline)
@@ -547,22 +548,12 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     starting.value = true
     const requestGeneration = ++generation
     let requestedStream: MediaStream | null = null
-    let sendTransport: any | null = null
+    let sendTransport: any
 
     try {
-      sendTransport = await options.waitForSendTransport()
-      if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) return
-      if (!sendTransport) {
-        error.value = 'Camera sharing is not ready yet. Please try again in a moment.'
-        return
-      }
-      if (!options.getDevice()?.canProduce('video')) {
-        error.value = 'This connection cannot publish camera video.'
-        return
-      }
-
+      // Device selection is local; the voice transport may arrive while the picker is open.
       if (!options.isDriveChannel() && !cameraId && navigator.mediaDevices.enumerateDevices) {
-        const current = () => isCaptureCurrent(requestGeneration, channelId, sendTransport)
+        const current = () => isCaptureCurrent(requestGeneration, channelId)
         const cameras = async () => (await navigator.mediaDevices.enumerateDevices()).filter(d => d.kind === 'videoinput')
         let devices = await cameras()
         if (!current()) return
@@ -573,7 +564,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
           finally { probe.getTracks().forEach(track => track.stop()) }
           if (!current()) return
         }
-        if (devices.length > 1) {
+        if (devices.length > 1 || (devices.length === 1 && isTauri())) {
           if (devices.some(d => !d.deviceId)) {
             error.value = 'Cannot identify cameras. Check camera permissions and try again.'
             return
@@ -585,6 +576,16 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
           if (!current() || !id) return
           cameraId = id
         } else cameraId = devices[0]?.deviceId ?? ''
+      }
+      sendTransport = await options.waitForSendTransport()
+      if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) return
+      if (!sendTransport) {
+        error.value = 'Voice is not connected. Rejoin the channel before sharing your camera.'
+        return
+      }
+      if (!options.getDevice()?.canProduce('video')) {
+        error.value = 'This connection cannot publish camera video.'
+        return
       }
       requestedStream = await navigator.mediaDevices.getUserMedia(getCaptureConstraints())
       const videoTrack = requestedStream.getVideoTracks()[0]
