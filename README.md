@@ -166,7 +166,9 @@ roguecord/
 │  ├─ data/                    # SQLite DB + local files/icons/avatars (created at runtime)
 │  ├─ .env.example
 │  └─ package.json
-├─ .github/workflows/           # CI: server-build.yml, tauri-client-build.yml
+├─ scripts/                     # Tooling (bump-version.mjs for release version bumps)
+├─ .github/workflows/           # CI: server-build.yml, tauri-client-build.yml, release.yml
+├─ package.json                 # Root tooling (version:bump script)
 ├─ ARCHITECTURE.md
 ├─ CONTRIBUTING.md
 ├─ AGENTS.md
@@ -220,6 +222,31 @@ Client scripts are defined in `client/package.json`:
 | `preview` | Preview the built client |
 | `tauri:dev` | Run the Tauri desktop app in development |
 | `tauri:build` | Build desktop bundles (deb/rpm/AppImage, NSIS, app/dmg) |
+
+> The desktop release version is bumped from the repo root with `npm run version:bump -- <version>`; see [Releases and auto-updates](#releases-and-auto-updates).
+
+## Releases and auto-updates
+
+Release builds of the desktop client update themselves from GitHub Releases. The auto-updater applies to the Windows NSIS release builds published by `.github/workflows/release.yml`; non-Windows CI artifacts from `tauri-client-build.yml` are not part of the auto-update feed. On start and then every six hours they check `https://github.com/tall1on/roguecord/releases/latest/download/latest.json`, download the signed NSIS installer when a newer version is published, install it in quiet mode, and relaunch. Check results and failures are appended to `%LOCALAPPDATA%\com.roguecord.client\logs\updater.log` (under the app log directory), so problems are visible even though release builds have no console.
+
+Debug builds skip update checks unless `ROGUECORD_UPDATE_CHECK` is set (for example `ROGUECORD_UPDATE_CHECK=1`). `ROGUECORD_UPDATE_INTERVAL_SECS` overrides the check interval in seconds. The updater endpoint and public key live in `client/tauri/tauri.conf.json` (and `client/tauri/tauri.conf.cachyos.json`); the public key matches Clubify's updater keypair.
+
+The release workflow (`.github/workflows/release.yml`) runs on a self-hosted Windows x64 runner (`self-hosted`, `Windows`, `X64` labels) whenever `package.json`, `client/package.json`, `client/tauri/tauri.conf.json`, `client/tauri/tauri.conf.cachyos.json`, `client/tauri/Cargo.toml`, or `client/tauri/Cargo.lock` changes on `main`. It detects whether the version in `client/package.json` changed compared with the commit before the push (manual `workflow_dispatch` runs always build), validates that the versions in `client/tauri/tauri.conf.json`, `package.json`, `client/package.json`, `client/tauri/tauri.conf.cachyos.json`, `client/tauri/Cargo.toml`, and the `roguecord-client` package in `client/tauri/Cargo.lock` are strict SemVer and match each other, builds the NSIS installer and signed updater artifacts with `tauri-apps/tauri-action`, and uploads them to a **draft** GitHub release. The release is published only after the `*-setup.exe` installer, its `.sig` file, and `latest.json` have all uploaded. A failed build therefore never becomes "latest", so installed copies keep seeing the last complete release instead of a 404.
+
+To sign releases, add `TAURI_SIGNING_PRIVATE_KEY` as a repository secret in the Roguecord repo settings containing the private key that matches the public key in `tauri.conf.json` (that is, copy the value of Clubify's existing secret), plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password. GitHub Releases must be publicly readable because the updater does not ship a GitHub token. `npm run tauri:build` in `client/` still produces unsigned local bundles; signed updater artifacts are created only by the release workflow.
+
+Bump every desktop manifest at once from the repo root, then push:
+
+```powershell
+npm run version:bump -- 0.2.0
+git add package.json client/package.json client/package-lock.json client/tauri/tauri.conf.json client/tauri/tauri.conf.cachyos.json client/tauri/Cargo.toml client/tauri/Cargo.lock
+git commit -m "release 0.2.0"
+git push origin main
+```
+
+`npm run version:bump -- <version>` (`scripts/bump-version.mjs`) updates the root `package.json`, `client/package.json`, `client/package-lock.json`, `client/tauri/tauri.conf.json`, `client/tauri/tauri.conf.cachyos.json`, `client/tauri/Cargo.toml`, and `client/tauri/Cargo.lock` (Cargo package `roguecord-client`). The server in `server/` keeps its own independent version.
+
+The workflow sets up Node.js 24 via `actions/setup-node`; the self-hosted runner needs the `self-hosted`, `Windows`, and `X64` labels, Rust, and the Visual Studio C++ build tools with the Windows SDK. This pipeline builds the Windows NSIS installer and updater artifacts; `tauri-client-build.yml` continues to build CI artifacts for Windows, Linux, CachyOS, and macOS, and `server-build.yml` builds the server archive.
 
 ## Environment Variables (Server)
 

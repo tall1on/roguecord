@@ -1,0 +1,8 @@
+{
+  "name": "roguecord",
+  "private": true,
+  "version": "0.0.1",
+  "scripts": {
+    "version:bump": "node scripts/bump-version.mjs"
+  }
+}

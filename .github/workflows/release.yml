@@ -1,0 +1,224 @@
+name: Release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - client/package.json
+      - client/tauri/tauri.conf.json
+      - client/tauri/tauri.conf.cachyos.json
+      - client/tauri/Cargo.toml
+      - client/tauri/Cargo.lock
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: [self-hosted, Windows, X64]
+    timeout-minutes: 90
+    env:
+      CARGO_TERM_COLOR: always
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Detect version bump
+        id: version
+        shell: powershell
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $versionPattern = '^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$'
+
+          function Read-Version($file, $value) {
+            if ($value -notmatch $versionPattern) {
+              throw "Invalid application version '$value' in $file."
+            }
+            return $value
+          }
+
+          $version = Read-Version "client/tauri/tauri.conf.json" (Get-Content "client/tauri/tauri.conf.json" -Raw | ConvertFrom-Json).version
+          $rootPackageVersion = Read-Version "package.json" (Get-Content "package.json" -Raw | ConvertFrom-Json).version
+          $packageVersion = Read-Version "client/package.json" (Get-Content "client/package.json" -Raw | ConvertFrom-Json).version
+          $cachyosVersion = Read-Version "client/tauri/tauri.conf.cachyos.json" (Get-Content "client/tauri/tauri.conf.cachyos.json" -Raw | ConvertFrom-Json).version
+
+          $cargoRaw = Get-Content "client/tauri/Cargo.toml" -Raw
+          $cargoMatch = [regex]::Match($cargoRaw, '(?ms)^\[package\]\s*\r?\n(?:(?!^\[).)*?^version\s*=\s*"([^"]+)"')
+          if (-not $cargoMatch.Success) {
+            throw "Invalid application version in client/tauri/Cargo.toml: could not find a [package] version line."
+          }
+          $cargoVersion = Read-Version "client/tauri/Cargo.toml" $cargoMatch.Groups[1].Value
+
+          $cargoLockRaw = Get-Content "client/tauri/Cargo.lock" -Raw
+          $cargoLockMatch = [regex]::Match($cargoLockRaw, '(?m)^\[\[package\]\]\r?\nname = "roguecord-client"\r?\nversion = "([^"]+)"')
+          if (-not $cargoLockMatch.Success) {
+            throw "Invalid application version in client/tauri/Cargo.lock: could not find the roguecord-client [[package]] version line."
+          }
+          $cargoLockVersion = Read-Version "client/tauri/Cargo.lock" $cargoLockMatch.Groups[1].Value
+
+          $mismatches = @()
+          if ($rootPackageVersion -cne $version) { $mismatches += "package.json is $rootPackageVersion" }
+          if ($packageVersion -cne $version) { $mismatches += "client/package.json is $packageVersion" }
+          if ($cachyosVersion -cne $version) { $mismatches += "client/tauri/tauri.conf.cachyos.json is $cachyosVersion" }
+          if ($cargoVersion -cne $version) { $mismatches += "client/tauri/Cargo.toml is $cargoVersion" }
+          if ($cargoLockVersion -cne $version) { $mismatches += "client/tauri/Cargo.lock is $cargoLockVersion" }
+          if ($mismatches.Count -gt 0) {
+            throw "Version mismatch: $($mismatches -join ', ') but client/tauri/tauri.conf.json is $version. Run 'npm run version:bump -- <version>'."
+          }
+
+          $bumped = $true
+          if ("${{ github.event_name }}" -eq "push") {
+            $before = "${{ github.event.before }}"
+            if ($before -and $before -notmatch '^0+$') {
+              $previousRaw = $null
+              $previousExitCode = 1
+              $previousErrorAction = $ErrorActionPreference
+              try {
+                $ErrorActionPreference = "Continue"
+                $previousRaw = git show "${before}:client/package.json" 2>$null
+                $previousExitCode = $LASTEXITCODE
+              } catch {
+                $previousRaw = $null
+                $previousExitCode = 1
+              } finally {
+                $ErrorActionPreference = $previousErrorAction
+              }
+              if ($previousExitCode -eq 0 -and $previousRaw) {
+                $previous = ($previousRaw -join "`n") | ConvertFrom-Json
+                $bumped = ($previous.version -cne $packageVersion)
+              }
+            }
+          }
+
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "version=$version`n")
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "tag=v$version`n")
+          [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "bumped=$($bumped.ToString().ToLower())`n")
+          Write-Output "Roguecord version $version (release: $bumped)"
+
+      - name: Skip unchanged version
+        if: steps.version.outputs.bumped != 'true'
+        shell: powershell
+        run: Write-Output "Version ${{ steps.version.outputs.version }} was already released; nothing to build."
+
+      - name: Set up Node.js
+        if: steps.version.outputs.bumped == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: client/package-lock.json
+
+      - name: Set up Rust
+        if: steps.version.outputs.bumped == 'true'
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Rust build
+        if: steps.version.outputs.bumped == 'true'
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: client/tauri -> target
+
+      - name: Verify updater signing key
+        if: steps.version.outputs.bumped == 'true'
+        shell: powershell
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:TAURI_SIGNING_PRIVATE_KEY)) {
+            throw "Missing TAURI_SIGNING_PRIVATE_KEY repository secret. Add the private updater key generated by 'npx tauri signer generate' before publishing a release."
+          }
+
+      - name: Install dependencies
+        if: steps.version.outputs.bumped == 'true'
+        working-directory: client
+        run: npm ci
+
+      - name: Build the installer and upload release assets
+        id: tauri
+        if: steps.version.outputs.bumped == 'true'
+        uses: tauri-apps/tauri-action@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        with:
+          projectPath: client
+          tagName: ${{ steps.version.outputs.tag }}
+          releaseName: Roguecord ${{ steps.version.outputs.version }}
+          releaseBody: |
+            Windows installer for Roguecord ${{ steps.version.outputs.version }}.
+
+            Installed copies update automatically from the latest GitHub release.
+          releaseDraft: true
+          prerelease: false
+          retryAttempts: 3
+          uploadUpdaterJson: true
+          updaterJsonPreferNsis: true
+          args: --bundles nsis --config tauri/tauri.release.conf.json
+
+      - name: Publish the release
+        if: steps.version.outputs.bumped == 'true'
+        shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          $tag = "${{ steps.version.outputs.tag }}"
+          $releaseId = "${{ steps.tauri.outputs.releaseId }}"
+          $base = "https://api.github.com/repos/${{ github.repository }}/releases"
+          $headers = @{
+            Authorization = "Bearer $env:GITHUB_TOKEN"
+            Accept = "application/vnd.github+json"
+            "X-GitHub-Api-Version" = "2022-11-28"
+          }
+
+          # Draft releases have no git tag yet, so GET /releases/tags/$tag returns 404.
+          # Use the release id reported by tauri-action and fall back to the release list.
+          $release = $null
+          if ($releaseId) {
+            for ($attempt = 1; $attempt -le 3; $attempt++) {
+              try {
+                $release = Invoke-RestMethod -Uri "$base/$releaseId" -Headers $headers
+                break
+              } catch {
+                if ($attempt -eq 3) { throw }
+                Write-Output "Release lookup failed (attempt $attempt): $($_.Exception.Message). Retrying in 10s."
+                Start-Sleep -Seconds 10
+              }
+            }
+          } else {
+            $release = @(Invoke-RestMethod -Uri "$base?per_page=100" -Headers $headers |
+              Where-Object { $_.tag_name -ceq $tag }) | Select-Object -First 1
+          }
+
+          if (-not $release) {
+            throw "Could not find a release for $tag. tauri-action reported no release id and no release matches the tag."
+          }
+
+          $assets = @($release.assets)
+          $installer = $assets | Where-Object { $_.name -like "*-setup.exe" }
+          $signature = $assets | Where-Object { $_.name -like "*.sig" }
+          $updater = $assets | Where-Object { $_.name -eq "latest.json" }
+          if (-not $installer -or -not $signature -or -not $updater) {
+            throw "Release $tag is missing the installer, its signature, or latest.json. Refusing to publish it."
+          }
+
+          if (-not $release.draft) {
+            Write-Output "Release $tag is already public."
+            exit 0
+          }
+
+          $body = @{ draft = $false } | ConvertTo-Json
+          Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/${{ github.repository }}/releases/$($release.id)" -Headers $headers -Body $body -ContentType "application/json" | Out-Null
+          Write-Output "Published release $tag with all assets. Installed copies can now update."
