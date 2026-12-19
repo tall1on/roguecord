@@ -10,6 +10,7 @@ on:
       - client/tauri/tauri.conf.cachyos.json
       - client/tauri/Cargo.toml
       - client/tauri/Cargo.lock
+      - .github/workflows/release.yml
   workflow_dispatch:
 
 permissions:
@@ -29,12 +30,12 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
       - name: Detect version bump
         id: version
         shell: powershell
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           $ErrorActionPreference = "Stop"
 
@@ -80,22 +81,25 @@ jobs:
           if ("${{ github.event_name }}" -eq "push") {
             $before = "${{ github.event.before }}"
             if ($before -and $before -notmatch '^0+$') {
-              $previousRaw = $null
-              $previousExitCode = 1
-              $previousErrorAction = $ErrorActionPreference
               try {
-                $ErrorActionPreference = "Continue"
-                $previousRaw = git show "${before}:client/package.json" 2>$null
-                $previousExitCode = $LASTEXITCODE
-              } catch {
-                $previousRaw = $null
-                $previousExitCode = 1
-              } finally {
-                $ErrorActionPreference = $previousErrorAction
-              }
-              if ($previousExitCode -eq 0 -and $previousRaw) {
-                $previous = ($previousRaw -join "`n") | ConvertFrom-Json
+                $previousHeaders = @{
+                  Accept = "application/vnd.github.raw"
+                  "X-GitHub-Api-Version" = "2022-11-28"
+                  "User-Agent" = "roguecord-release-workflow"
+                }
+                if ($env:GITHUB_TOKEN) {
+                  $previousHeaders.Authorization = "Bearer $env:GITHUB_TOKEN"
+                }
+                $previousResponse = Invoke-WebRequest -UseBasicParsing -Uri "https://api.github.com/repos/${{ github.repository }}/contents/client/package.json?ref=$before" -Headers $previousHeaders
+                $previousText = if ($previousResponse.Content -is [byte[]]) {
+                  [Text.Encoding]::UTF8.GetString($previousResponse.Content)
+                } else {
+                  [string]$previousResponse.Content
+                }
+                $previous = $previousText | ConvertFrom-Json
                 $bumped = ($previous.version -cne $packageVersion)
+              } catch {
+                Write-Output "Previous client/package.json not available at $before; treating as version bump."
               }
             }
           }
@@ -104,6 +108,7 @@ jobs:
           [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "tag=v$version`n")
           [IO.File]::AppendAllText($env:GITHUB_OUTPUT, "bumped=$($bumped.ToString().ToLower())`n")
           Write-Output "Roguecord version $version (release: $bumped)"
+          $global:LASTEXITCODE = 0
 
       - name: Skip unchanged version
         if: steps.version.outputs.bumped != 'true'

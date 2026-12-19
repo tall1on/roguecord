@@ -13,6 +13,7 @@ dist-ssr
 *.local
 tauri/target
 tauri/gen
+tauri/keys
 
 # Editor directories and files
 .vscode/*
