@@ -60,6 +60,13 @@ type AudioElementWithSinkId = HTMLAudioElement & {
 
 type MediaSourceType = 'mic' | 'screen' | 'screen-audio' | 'camera';
 
+const MIC_BITRATE_BPS = 384_000;
+const microphoneProducerOptions = (track: MediaStreamTrack) => ({
+  track,
+  encodings: [{ maxBitrate: MIC_BITRATE_BPS }],
+  codecOptions: { opusMaxAverageBitrate: MIC_BITRATE_BPS }
+});
+
 const resolveMediaSource = (source: unknown, kind?: unknown): MediaSourceType => {
   if (source === 'screen' && kind === 'audio') return 'screen-audio';
   if (source === 'mic' || source === 'screen' || source === 'screen-audio' || source === 'camera') {
@@ -1388,6 +1395,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       echoCancellation: echoCancellationRequested,
       noiseSuppression: false,
       autoGainControl: false,
+      sampleRate: { ideal: 48000 },
       channelCount: { ideal: 1 }
     };
 
@@ -1485,7 +1493,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         console.error('Failed to replace producer track:', error);
         try {
           producer.value.close();
-          producer.value = await sendTransport.value?.produce({ track: newTrack });
+          producer.value = await sendTransport.value?.produce(microphoneProducerOptions(newTrack));
         } catch (produceError) {
           console.error('Failed to recover producer after replaceTrack error:', produceError);
         }
@@ -1541,12 +1549,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           } catch (_e) {
             // no-op
           }
-          producer.value = await transport.produce({ track });
+          producer.value = await transport.produce(microphoneProducerOptions(track));
         }
         producer.value.resume();
         return;
       }
-      producer.value = await transport.produce({ track });
+      producer.value = await transport.produce(microphoneProducerOptions(track));
       producer.value.resume();
     } catch (error) {
       console.error('Failed to open microphone:', error);
@@ -3014,7 +3022,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
                 addSpeakingDetector('local', chatStore.currentUser.id, localStream.value, true);
               }
 
-              producer.value = await sendTransport.value.produce({ track: audioTrack });
+              producer.value = await sendTransport.value.produce(microphoneProducerOptions(audioTrack));
               webrtcLog('produce', 'local audio producer created', {
                 channelId: payload.channel_id,
                 producerId: producer.value?.id ?? null,

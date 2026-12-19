@@ -1,12 +1,13 @@
-import { GtcrnWorkletNode, loadGtcrn } from '@sapphi-red/web-noise-suppressor';
-import gtcrnWorkletUrl from '@sapphi-red/web-noise-suppressor/gtcrnWorklet.js?url';
-import gtcrnWasmUrl from '@sapphi-red/web-noise-suppressor/gtcrn.wasm?url';
+import { RnnoiseWorkletNode, loadRnnoise } from '@sapphi-red/web-noise-suppressor';
+import rnnoiseWorkletUrl from '@sapphi-red/web-noise-suppressor/rnnoiseWorklet.js?url';
+import rnnoiseWasmUrl from '@sapphi-red/web-noise-suppressor/rnnoise.wasm?url';
+import rnnoiseSimdUrl from '@sapphi-red/web-noise-suppressor/rnnoise_simd.wasm?url';
 import vadSoftGateProcessorSource from './vadSoftGateProcessor.js?raw';
 import { webrtcLog, webrtcWarn } from '../utils/webrtcDiagnostics';
 
 const TARGET_SAMPLE_RATE_HZ = 48000;
-const HIGH_PASS_FREQUENCY_HZ = 85;
-const HIGH_PASS_Q = 0.707;
+const HIGH_PASS_FREQUENCY_HZ = 60;
+const HIGH_PASS_Q_DB = 20 * Math.log10(Math.SQRT1_2); // Butterworth response
 const GATE_PROCESSOR_NAME = 'roguecord-vad-soft-gate';
 const GATE_FLOOR_GAIN = 0.08;
 const GATE_CLOSE_THRESHOLD_RATIO = 0.65;
@@ -15,12 +16,12 @@ const LEVEL_METER_FLOOR_DB = -60;
 const LEVEL_METER_CEIL_DB = 0;
 const GATE_THRESHOLD_MIN_DB = -60;
 const GATE_THRESHOLD_MAX_DB = -18;
-const AGC_TARGET_RMS = 0.1;
+const AGC_TARGET_RMS = 0.08;
 const AGC_MIN_ACTIVATION_RMS = 0.006;
 const AGC_MIN_GAIN = 0.5;
-const AGC_MAX_GAIN = 2.5;
-const AGC_SMOOTHING_FACTOR = 0.15;
-const AGC_TIME_CONSTANT_SECONDS = 0.25;
+const AGC_MAX_GAIN = 2;
+const AGC_SMOOTHING_FACTOR = 0.08;
+const AGC_TIME_CONSTANT_SECONDS = 0.4;
 const LIMITER_THRESHOLD_DB = -3;
 const LIMITER_KNEE_DB = 0;
 const LIMITER_RATIO = 20;
@@ -38,20 +39,20 @@ export type AudioProcessingPipelineOptions = {
 };
 
 type LoadedWorkletResources = {
-  gtcrnWasmBinary: ArrayBuffer | null;
+  denoiserBinary: ArrayBuffer | null;
   vadGateModuleLoaded: boolean;
 };
 
-let gtcrnWasmBinaryPromise: Promise<ArrayBuffer> | null = null;
+let denoiserBinaryPromise: Promise<ArrayBuffer> | null = null;
 
-const loadGtcrnWasmBinary = () => {
-  if (!gtcrnWasmBinaryPromise) {
-    gtcrnWasmBinaryPromise = loadGtcrn({ url: gtcrnWasmUrl }).catch((error) => {
-      gtcrnWasmBinaryPromise = null;
+const loadDenoiserBinary = () => {
+  if (!denoiserBinaryPromise) {
+    denoiserBinaryPromise = loadRnnoise({ url: rnnoiseWasmUrl, simdUrl: rnnoiseSimdUrl }).catch((error) => {
+      denoiserBinaryPromise = null;
       throw error;
     });
   }
-  return gtcrnWasmBinaryPromise;
+  return denoiserBinaryPromise;
 };
 
 const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(max, value));
@@ -72,9 +73,8 @@ const createAudioContext = () => {
   }
 };
 
-const supportsGtcrn = (context: AudioContext) => {
-  const sampleRate = context.sampleRate;
-  return (sampleRate === 16000 || sampleRate === 48000)
+const supportsRnnoise = (context: AudioContext) => {
+  return context.sampleRate === TARGET_SAMPLE_RATE_HZ
     && typeof AudioWorkletNode !== 'undefined'
     && typeof context.audioWorklet?.addModule === 'function';
 };
@@ -98,7 +98,7 @@ export class AudioProcessingPipeline {
   private readonly sourceStream: MediaStream;
   private readonly sourceNode: MediaStreamAudioSourceNode;
   private readonly highPassNode: BiquadFilterNode;
-  private readonly denoiserNode: GtcrnWorkletNode | null;
+  private readonly denoiserNode: RnnoiseWorkletNode | null;
   private readonly gateNode: AudioWorkletNode | null;
   private readonly analyserNode: AnalyserNode;
   private readonly agcGainNode: GainNode;
@@ -119,17 +119,17 @@ export class AudioProcessingPipeline {
   static async create(options: AudioProcessingPipelineOptions): Promise<AudioProcessingPipeline> {
     const context = createAudioContext();
     try {
-      let gtcrnWasmBinary: ArrayBuffer | null = null;
-      if (supportsGtcrn(context)) {
+      let denoiserBinary: ArrayBuffer | null = null;
+      if (supportsRnnoise(context)) {
         try {
-          gtcrnWasmBinary = await loadGtcrnWasmBinary();
-          await context.audioWorklet.addModule(gtcrnWorkletUrl);
+          denoiserBinary = await loadDenoiserBinary();
+          await context.audioWorklet.addModule(rnnoiseWorkletUrl);
         } catch (error) {
-          gtcrnWasmBinary = null;
-          webrtcWarn('audio', 'GTCRN neural noise suppression unavailable; continuing without it', { error });
+          denoiserBinary = null;
+          webrtcWarn('audio', 'RNNoise unavailable; continuing without it', { error });
         }
       } else {
-        webrtcWarn('audio', 'GTCRN neural noise suppression unsupported for this audio context', {
+        webrtcWarn('audio', 'RNNoise unsupported for this audio context', {
           sampleRate: context.sampleRate
         });
       }
@@ -145,7 +145,7 @@ export class AudioProcessingPipeline {
       }
 
       const pipeline = new AudioProcessingPipeline(context, options, {
-        gtcrnWasmBinary,
+        denoiserBinary,
         vadGateModuleLoaded
       });
       await pipeline.resumeContext();
@@ -179,15 +179,15 @@ export class AudioProcessingPipeline {
     this.highPassNode = context.createBiquadFilter();
     this.highPassNode.type = 'highpass';
     this.highPassNode.frequency.value = HIGH_PASS_FREQUENCY_HZ;
-    this.highPassNode.Q.value = HIGH_PASS_Q;
+    this.highPassNode.Q.value = HIGH_PASS_Q_DB;
     this.highPassNode.channelCount = 1;
     this.highPassNode.channelCountMode = 'explicit';
     this.highPassNode.channelInterpretation = 'speakers';
 
-    if (resources.gtcrnWasmBinary) {
-      const denoiserNode = new GtcrnWorkletNode(context, {
+    if (resources.denoiserBinary) {
+      const denoiserNode = new RnnoiseWorkletNode(context, {
         maxChannels: 1,
-        wasmBinary: resources.gtcrnWasmBinary
+        wasmBinary: resources.denoiserBinary
       });
       denoiserNode.channelCount = 1;
       denoiserNode.channelCountMode = 'explicit';

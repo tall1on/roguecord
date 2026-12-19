@@ -743,7 +743,7 @@ onBeforeUnmount(() => {
               </label>
               
               <label class="flex items-center justify-between cursor-pointer group">
-                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Neural Noise Suppression (GTCRN)</span>
+                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Neural Noise Suppression (RNNoise)</span>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" :checked="webrtcStore.noiseSuppressionEnabled" @change="handleNoiseSuppressionToggle" class="sr-only peer" />
                   <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>

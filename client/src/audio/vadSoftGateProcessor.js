@@ -1,6 +1,6 @@
-const HOLD_MS = 160;
-const ATTACK_MS = 12;
-const RELEASE_MS = 90;
+const HOLD_MS = 240;
+const ATTACK_MS = 3;
+const RELEASE_MS = 160;
 const LEVEL_WINDOW_MS = 50;
 
 class VadSoftGateProcessor extends AudioWorkletProcessor {
