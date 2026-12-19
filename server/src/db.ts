@@ -2,6 +2,7 @@
 import path from 'node:path';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
+import { keyId } from './authKeys';
 import { migrateChannelsSchema } from './channelMigration';
 import { migrateDriveGeocodeCache } from './driveGeocodeMigration';
 import { migrateDriveTracks } from './driveTracksMigration';
@@ -715,6 +716,14 @@ function migrateChannelsTableSchema(done: (error?: Error) => void) {
   });
 }
 
+async function indexUserKeys() {
+  const rows = await dbAllAsync<{ id: string; public_key: string }>('SELECT id, public_key FROM users WHERE public_key_id IS NULL');
+  for (const row of rows) {
+    await dbRunAsync('UPDATE users SET public_key_id = ? WHERE id = ? AND public_key = ?', [keyId(row.public_key), row.id, row.public_key]);
+  }
+  await dbRunAsync('CREATE UNIQUE INDEX IF NOT EXISTS idx_users_public_key_id ON users(public_key_id)');
+}
+
 function migrateUsersTableSchema(done: (error?: Error) => void) {
   db.all('PRAGMA table_info(users)', (pragmaErr, columns: any[]) => {
     if (pragmaErr) {
@@ -740,6 +749,7 @@ function migrateUsersTableSchema(done: (error?: Error) => void) {
     const hasCreatedAt = columns.some((column) => column.name === 'created_at');
 
     const pendingAlterStatements: string[] = [];
+    if (!columns.some(column => column.name === 'public_key_id')) pendingAlterStatements.push('ALTER TABLE users ADD COLUMN public_key_id TEXT');
     if (!hasAvatarUrl) pendingAlterStatements.push('ALTER TABLE users ADD COLUMN avatar_url TEXT');
     if (!hasAvatarMimeType) pendingAlterStatements.push('ALTER TABLE users ADD COLUMN avatar_mime_type TEXT');
     if (!hasAvatarStorageProvider) pendingAlterStatements.push('ALTER TABLE users ADD COLUMN avatar_storage_provider TEXT');
@@ -814,7 +824,10 @@ function migrateUsersTableSchema(done: (error?: Error) => void) {
             END,
             created_at = COALESCE(created_at, CURRENT_TIMESTAMP)
         `,
-        (updateErr) => done(updateErr || undefined)
+        (updateErr) => {
+          if (updateErr) return done(updateErr);
+          indexUserKeys().then(() => done(), done);
+        }
       );
     };
 

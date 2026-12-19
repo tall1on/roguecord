@@ -79,6 +79,7 @@ test('database readiness includes the geocode migration and rejects migration fa
     const module = { exports: {} as Record<string, any> };
     const requireMock = (id: string) => {
       if (id === 'sqlite3') return mockedSqlite;
+      if (id === './authKeys') return require('../src/authKeys');
       if (id === './driveGeocodeMigration') return { migrateDriveGeocodeCache: async (db: sqlite3.Database) => {
         await gate;
         if (fail) throw new Error('mock cache migration failure');

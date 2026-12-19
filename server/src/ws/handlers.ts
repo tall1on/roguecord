@@ -15,8 +15,11 @@ import {
   getTrackRecordingFileExtension,
   normalizeTrackRecordingMimeType
 } from '../storage/trackRecordingStorage';
+import { validHistory, validPublicKey, verifyAuthSignature, isMlDsaKey } from '../authKeys';
 import {
   createUser,
+  findPreviousIdentity,
+  rotateUserKey,
   getUserByPublicKey,
   createCategory,
   deleteCategory,
@@ -2034,10 +2037,15 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
         break;
       }
       case 'auth:request':
-        await handleAuthRequest(client, payload);
-        break;
       case 'auth:response':
-        await handleAuthResponse(client, payload);
+        if (client.authBusy) return authError(client);
+        client.authBusy = true;
+        try {
+          if (type === 'auth:request') await handleAuthRequest(client, payload);
+          else await handleAuthResponse(client, payload);
+        } finally {
+          client.authBusy = false;
+        }
         break;
       case 'get_channels':
         await handleGetChannels(client);
@@ -2263,9 +2271,22 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
   }
 };
 
-const handleAuthRequest = async (client: ClientConnection, payload: { username: string, publicKey: string, avatarUrl?: string | null, driverAvatarUrl?: string | null, statusEmoji?: string | null, statusText?: string | null }) => {
-  const { username, publicKey } = payload;
-  if (!username || !publicKey) return;
+type AuthRequest = { username: string, publicKey: string, previousKeyIds?: string[], avatarUrl?: string | null, driverAvatarUrl?: string | null, statusEmoji?: string | null, statusText?: string | null };
+type PendingAuth = {
+  challenge: string;
+  payload: AuthRequest;
+  userId?: string;
+  previous?: Awaited<ReturnType<typeof findPreviousIdentity>>;
+  normalizedAvatar: ParsedUserAvatarDataUrl | null;
+  normalizedDriverAvatar: ParsedDriverAvatarDataUrl | null;
+};
+const pendingAuth = new WeakMap<ClientConnection, PendingAuth>();
+const authError = (client: ClientConnection) => client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Authentication failed' } }));
+
+const handleAuthRequest = async (client: ClientConnection, payload: AuthRequest) => {
+  pendingAuth.delete(client);
+  const { username, publicKey, previousKeyIds = [] } = payload ?? {};
+  if (typeof username !== 'string' || !username || !validPublicKey(publicKey) || !validHistory(previousKeyIds)) return authError(client);
 
   let normalizedAvatar: ParsedUserAvatarDataUrl | null = null;
   try {
@@ -2309,12 +2330,23 @@ const handleAuthRequest = async (client: ClientConnection, payload: { username: 
     return;
   }
 
+  const current = await getUserByPublicKey(publicKey);
+  const previous = current ? undefined : await findPreviousIdentity(previousKeyIds.map(id => id.toLowerCase()));
+  if (previous && !isMlDsaKey(publicKey)) return authError(client);
+  const challenge = crypto.randomBytes(32).toString('hex');
+  const pending = { challenge, payload, userId: current?.id ?? previous?.id, previous, normalizedAvatar, normalizedDriverAvatar };
+  if (await rejectBannedAuth(client, pending)) return;
+  pendingAuth.set(client, pending);
+  client.ws.send(JSON.stringify({ type: 'auth:challenge', payload: { challenge, previousKeyId: previous?.public_key_id } }));
+};
+
+async function rejectBannedAuth(client: ClientConnection, pending: PendingAuth) {
   const normalizedIp = normalizeIp(client.ipAddress);
   const activeBan = await getMatchingActiveBan({
-    targetPublicKey: publicKey,
+    targetUserId: pending.userId,
+    targetPublicKey: pending.payload.publicKey,
     targetIp: normalizedIp
-  });
-
+  }) ?? (pending.previous && await getMatchingActiveBan({ targetPublicKey: pending.previous.public_key }));
   if (activeBan) {
     client.ws.send(JSON.stringify({
       type: 'auth:banned',
@@ -2325,11 +2357,14 @@ const handleAuthRequest = async (client: ClientConnection, payload: { username: 
         targetIp: normalizedIp || null
       }
     }));
-    return;
+    return true;
   }
+  return false;
+}
 
-  let user = await getUserByPublicKey(publicKey);
-  let isNewUser = false;
+async function applyAuthProfile(pending: PendingAuth, user: Awaited<ReturnType<typeof getUserById>>) {
+  const { payload, normalizedAvatar, normalizedDriverAvatar } = pending;
+  const { username, publicKey } = payload;
   const nextStatusEmoji = payload.statusEmoji === undefined ? undefined : sanitizeStatusEmojiForProfile(payload.statusEmoji);
   const nextStatusText = payload.statusText === undefined ? undefined : sanitizeStatusTextForProfile(payload.statusText);
   if (!user) {
@@ -2378,7 +2413,6 @@ const handleAuthRequest = async (client: ClientConnection, payload: { username: 
       newUserId,
       driverAvatarFields
     );
-    isNewUser = true;
   } else {
     const nextUsername = sanitizeUsernameForProfile(username);
     const shouldUpdateUsername = Boolean(nextUsername && nextUsername !== user.username);
@@ -2404,6 +2438,7 @@ const handleAuthRequest = async (client: ClientConnection, payload: { username: 
         : {};
       await updateUserProfile({
         id: user.id,
+        expectedPublicKey: publicKey,
         ...(shouldUpdateUsername ? { username: nextUsername! } : {}),
         ...(shouldUpdateAvatar ? avatarFields : {}),
         ...(shouldUpdateDriverAvatar ? driverAvatarFields : {}),
@@ -2414,65 +2449,39 @@ const handleAuthRequest = async (client: ClientConnection, payload: { username: 
     }
   }
 
-  const challenge = crypto.randomBytes(32).toString('hex');
-  client.challenge = challenge;
-  client.pendingPublicKey = publicKey;
-  client.isNewUser = isNewUser;
+  return user;
+}
 
-  client.ws.send(JSON.stringify({
-    type: 'auth:challenge',
-    payload: { challenge }
-  }));
-};
-
-const handleAuthResponse = async (client: ClientConnection, payload: { signature: string }) => {
-  const { signature } = payload;
-  if (!signature || !client.challenge || !client.pendingPublicKey) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Invalid authentication state' } }));
-    return;
-  }
+const handleAuthResponse = async (client: ClientConnection, payload: { signature: string; previousSignature?: string }) => {
+  const pending = pendingAuth.get(client);
+  pendingAuth.delete(client);
+  if (!pending || !payload) return authError(client);
+  const { challenge, previous, userId, payload: { publicKey } } = pending;
 
   try {
-    const isValid = crypto.verify(
-      'SHA256',
-      Buffer.from(client.challenge),
-      {
-        key: client.pendingPublicKey,
-        format: 'pem',
-        type: 'spki',
-        dsaEncoding: 'ieee-p1363'
-      },
-      Buffer.from(signature, 'hex')
-    );
+    const message = Buffer.from(previous
+      ? JSON.stringify(['roguecord:rotate:v1', challenge, previous.public_key_id, publicKey])
+      : challenge, 'utf8');
+    if (!await verifyAuthSignature(publicKey, message, payload.signature)
+      || (previous && !await verifyAuthSignature(previous.public_key, message, payload.previousSignature))) return authError(client);
+    if (await rejectBannedAuth(client, pending)) return;
+    const ip = normalizeIp(client.ipAddress) || null;
+    const existing = previous ? await rotateUserKey(previous.id, previous.public_key, publicKey, ip)
+      : await getUserByPublicKey(publicKey);
+    if (existing?.id !== userId) return authError(client);
+    const user = await applyAuthProfile(pending, existing);
+    if (user.public_key !== publicKey) return authError(client);
+    if (await rejectBannedAuth(client, pending)) return;
+    if (!await updateUserLastIp(user.id, ip, publicKey)) return authError(client);
+    connectionManager.setUserId(client, user.id);
+    await finishAuthentication(client, user, !existing);
+  } catch (error) {
+    console.error('Authentication failed:', error);
+    authError(client);
+  }
+};
 
-    if (isValid) {
-      const user = await getUserByPublicKey(client.pendingPublicKey);
-      if (user) {
-        const normalizedIp = normalizeIp(client.ipAddress);
-        await updateUserLastIp(user.id, normalizedIp || null);
-
-        const activeBan = await getMatchingActiveBan({
-          targetUserId: user.id,
-          targetPublicKey: user.public_key,
-          targetIp: normalizedIp
-        });
-
-        if (activeBan) {
-          client.ws.send(JSON.stringify({
-            type: 'auth:banned',
-            payload: {
-              reason: activeBan.reason || 'You are banned from this server.',
-              blacklistIdentity: activeBan.blacklist_identity === 1,
-              blacklistIp: activeBan.blacklist_ip === 1,
-              targetIp: normalizedIp || null
-            }
-          }));
-          return;
-        }
-
-        connectionManager.setUserId(client, user.id);
-        client.challenge = undefined;
-        client.pendingPublicKey = undefined;
+async function finishAuthentication(client: ClientConnection, user: Awaited<ReturnType<typeof createUser>>, isNewUser: boolean) {
 
         const pendingActions = await getPendingModerationActions(user.id);
         if (pendingActions.length > 0) {
@@ -2556,7 +2565,7 @@ const handleAuthResponse = async (client: ClientConnection, payload: { signature
         }
 
         // Send welcome message if new user
-        if (client.isNewUser) {
+        if (isNewUser) {
           const server = await getServer();
           if (server && server.welcomeChannelId) {
             const systemUser = await getOrCreateSystemUser();
@@ -2569,19 +2578,8 @@ const handleAuthResponse = async (client: ClientConnection, payload: { signature
               payload: { message: messageWithUser }
             });
           }
-          client.isNewUser = false;
         }
-      } else {
-        client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'User not found' } }));
-      }
-    } else {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Invalid signature' } }));
-    }
-  } catch (error) {
-    console.error('Error verifying signature:', error);
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Authentication failed' } }));
-  }
-};
+}
 
 const handleGetChannels = async (client: ClientConnection) => {
   if (!client.userId) return;

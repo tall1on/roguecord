@@ -1,4 +1,5 @@
 import { defineStore } from 'pinia';
+import { useIdentityVault } from '../utils/identityVault';
 import { ref, computed } from 'vue';
 import { useWebRtcStore } from './webrtc';
 import { readStoredAvatar, readStoredDriverAvatar, removeLegacyStoredAvatar, saveStoredAvatar, saveStoredDriverAvatar } from '../utils/avatarStorage';
@@ -303,12 +304,6 @@ const decodeBase64ToBytes = async (base64: string) => {
   }
 };
 
-const arrayBufferToHex = (buffer: ArrayBuffer) => {
-  return Array.from(new Uint8Array(buffer))
-    .map(b => b.toString(16).padStart(2, '0'))
-    .join('');
-};
-
 const readLegacyStoredAvatar = () => {
   if (typeof window === 'undefined') {
     return null;
@@ -320,64 +315,6 @@ const readLegacyStoredAvatar = () => {
     return null;
   }
 };
-
-const generateKeyPair = async () => {
-  return await window.crypto.subtle.generateKey(
-    {
-      name: "ECDSA",
-      namedCurve: "P-256",
-    },
-    true,
-    ["sign", "verify"]
-  );
-};
-
-const exportPublicKey = async (key: CryptoKey) => {
-  const exported = await window.crypto.subtle.exportKey("spki", key);
-  const base64 = arrayBufferToBase64(exported);
-  return `-----BEGIN PUBLIC KEY-----\n${base64.match(/.{1,64}/g)?.join('\n')}\n-----END PUBLIC KEY-----`;
-};
-
-const exportPrivateKey = async (key: CryptoKey) => {
-  const exported = await window.crypto.subtle.exportKey("jwk", key);
-  return JSON.stringify(exported);
-};
-
-const importPrivateKey = async (jwkString: string) => {
-  const jwk = JSON.parse(jwkString);
-  return await window.crypto.subtle.importKey(
-    "jwk",
-    jwk,
-    {
-      name: "ECDSA",
-      namedCurve: "P-256",
-    },
-    true,
-    ["sign"]
-  );
-};
-
-const signChallenge = async (privateKey: CryptoKey, challenge: string) => {
-  const encoder = new TextEncoder();
-  const data = encoder.encode(challenge);
-  const signature = await window.crypto.subtle.sign(
-    {
-      name: "ECDSA",
-      hash: { name: "SHA-256" },
-    },
-    privateKey,
-    data
-  );
-  return arrayBufferToHex(signature);
-};
-
-export interface ClientIdentityExport {
-  version: 1;
-  exportedAt: string;
-  algorithm: 'ECDSA-P256-SHA256';
-  publicKey: string;
-  privateKeyJwk: string;
-}
 
 const BLOCKED_FOLDER_UPLOAD_EXTENSIONS = new Set([
   'js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx',
@@ -1399,74 +1336,8 @@ export const useChatStore = defineStore('chat', () => {
     }
   };
 
-  const hasStoredIdentity = computed(() => {
-    const storedPriv = localStorage.getItem('privateKey');
-    const storedPub = localStorage.getItem('publicKey');
-    return Boolean(storedPriv && storedPub);
-  });
-
-  const getStoredIdentityExport = (): ClientIdentityExport | null => {
-    const storedPriv = localStorage.getItem('privateKey');
-    const storedPub = localStorage.getItem('publicKey');
-
-    if (!storedPriv || !storedPub) {
-      return null;
-    }
-
-    return {
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      algorithm: 'ECDSA-P256-SHA256',
-      publicKey: storedPub,
-      privateKeyJwk: storedPriv
-    };
-  };
-
-  const importStoredIdentity = async (identity: ClientIdentityExport) => {
-    if (identity.version !== 1) {
-      throw new Error('Unsupported identity export version.');
-    }
-
-    if (identity.algorithm !== 'ECDSA-P256-SHA256') {
-      throw new Error('Unsupported identity algorithm.');
-    }
-
-    if (typeof identity.publicKey !== 'string' || !identity.publicKey.includes('-----BEGIN PUBLIC KEY-----')) {
-      throw new Error('Identity file is missing a valid public key.');
-    }
-
-    if (typeof identity.privateKeyJwk !== 'string' || !identity.privateKeyJwk.trim()) {
-      throw new Error('Identity file is missing a valid private key.');
-    }
-
-    await importPrivateKey(identity.privateKeyJwk);
-
-    localStorage.setItem('privateKey', identity.privateKeyJwk);
-    localStorage.setItem('publicKey', identity.publicKey);
-  };
-
-  const getKeys = async () => {
-    const storedPriv = localStorage.getItem('privateKey');
-    const storedPub = localStorage.getItem('publicKey');
-    
-    if (storedPriv && storedPub && storedPub.includes('-----BEGIN PUBLIC KEY-----')) {
-      try {
-        const privateKey = await importPrivateKey(storedPriv);
-        return { privateKey, publicKeyBase64: storedPub };
-      } catch (e) {
-        console.error("Failed to import stored key, generating new one", e);
-      }
-    }
-    
-    const keyPair = await generateKeyPair();
-    const privateJwk = await exportPrivateKey(keyPair.privateKey);
-    const publicPem = await exportPublicKey(keyPair.publicKey);
-    
-    localStorage.setItem('privateKey', privateJwk);
-    localStorage.setItem('publicKey', publicPem);
-    
-    return { privateKey: keyPair.privateKey, publicKeyBase64: publicPem };
-  };
+  const { prepareAuthentication, ...identity } = useIdentityVault();
+  const pendingAuth = new WeakMap<WebSocket, Awaited<ReturnType<typeof prepareAuthentication>>>();
 
   const scheduleReconnect = (url: string) => {
     if (reconnectTimer) return;
@@ -1535,7 +1406,7 @@ export const useChatStore = defineStore('chat', () => {
     let isProcessingIncoming = false;
 
     const deliverParsedMessage = (data: any, normalized: boolean) => {
-      if (data.type === 'pong') {
+      if (ws.value !== socket || data.type === 'pong') {
         return;
       }
       handleMessage(data, normalized);
@@ -2007,15 +1878,21 @@ export const useChatStore = defineStore('chat', () => {
     messageListeners.value.forEach(listener => listener(message));
     
     switch (type) {
-      case 'auth:challenge':
+      case 'auth:challenge': {
+        const socket = ws.value;
+        const auth = socket && pendingAuth.get(socket);
+        if (!socket || !auth || !isAuthPending.value) break;
+        pendingAuth.delete(socket);
         try {
-          const { privateKey } = await getKeys();
-          const signature = await signChallenge(privateKey, payload.challenge);
-          send('auth:response', { signature });
-        } catch (e) {
-          console.error("Failed to sign challenge", e);
+          const response = await auth.respond(payload);
+          if (ws.value === socket) send('auth:response', response);
+        } catch {
+          if (ws.value !== socket) break;
+          isAuthPending.value = false;
+          lastError.value = 'Could not sign the identity challenge. Reconnect to try again.';
         }
         break;
+      }
 
       case 'authenticated':
         isConnecting.value = false;
@@ -2570,7 +2447,9 @@ export const useChatStore = defineStore('chat', () => {
     hasReceivedInitialMemberList.value = false;
     lastError.value = null;
     try {
-      const { publicKeyBase64 } = await getKeys();
+      const socket = ws.value;
+      if (!socket) throw new Error('Not connected');
+      const auth = await prepareAuthentication();
       if (localAvatar.value === null) {
         await initializeStoredAvatar();
       }
@@ -2579,9 +2458,12 @@ export const useChatStore = defineStore('chat', () => {
       }
       const authAvatarUrl = getAuthAvatarDataUrl();
       const authDriverAvatarUrl = getAuthDriverAvatarDataUrl();
+      if (socket !== ws.value) return;
+      pendingAuth.set(socket, auth);
       send('auth:request', {
         username,
-        publicKey: publicKeyBase64,
+        publicKey: auth.publicKey,
+        previousKeyIds: auth.previousKeyIds,
         avatarUrl: authAvatarUrl,
         driverAvatarUrl: authDriverAvatarUrl,
         statusEmoji: localStatusEmoji.value,
@@ -2592,6 +2474,7 @@ export const useChatStore = defineStore('chat', () => {
       }
     } catch (e) {
       isAuthPending.value = false;
+      lastError.value = identity.identityLoadError.value || 'Could not start authentication. Check your identity vault and connection.';
       console.error("Authentication request failed", e);
     }
   };
@@ -3171,7 +3054,7 @@ export const useChatStore = defineStore('chat', () => {
     lastError,
     savedConnections,
     activeConnectionId,
-    hasStoredIdentity,
+    ...identity,
     localUsername,
     localStatusEmoji,
     localStatusText,
@@ -3198,8 +3081,6 @@ export const useChatStore = defineStore('chat', () => {
     getLocalAvatar,
     saveLocalDriverAvatar,
     getLocalDriverAvatar,
-    getStoredIdentityExport,
-    importStoredIdentity,
     addSavedConnection,
     addServerConnection,
     removeSavedConnection,

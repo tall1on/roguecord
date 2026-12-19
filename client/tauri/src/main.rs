@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod identity_vault;
+
 use std::{
     env,
     fs::OpenOptions,
@@ -37,6 +39,10 @@ fn main() {
     let start_minimized = env::args().any(|arg| arg == START_MINIMIZED_ARG);
 
     let app = tauri::Builder::default()
+        .invoke_handler(tauri::generate_handler![
+            identity_vault::read_identity_vault,
+            identity_vault::write_identity_vault,
+        ])
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if args.iter().any(|arg| arg == START_MINIMIZED_ARG) {
                 return;
