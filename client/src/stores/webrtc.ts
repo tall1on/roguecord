@@ -8,14 +8,31 @@ import {
   DEFAULT_CAMERA_STREAM_PREFERENCE,
   getAdaptiveVideoMaxBitrate,
   getDriveCameraCaptureConstraints,
-  getDriveCameraProducerOptions,
+  getDriveCameraSimulcastProducerOptions,
   getVoiceCameraCaptureConstraints,
-  getVoiceCameraProducerOptions,
   getVoiceCameraResolutionShortSide,
+  getVoiceCameraSimulcastProducerOptions,
   type CameraStreamFps,
   type CameraStreamPreference,
   type CameraStreamResolution
 } from '../utils/driveCamera';
+import {
+  applyVideoProducerEncodingPlan,
+  buildSimulcastPlan,
+  normalizeSimulcastVideoInfo,
+  produceVideoWithSimulcast,
+  type SimulcastPlan
+} from '../utils/videoSimulcast';
+import { AdaptiveVideoQualityController } from '../utils/adaptiveVideoQuality';
+import { getRegisteredVideoElements } from '../utils/videoPlaybackQuality';
+import {
+  DEFAULT_SCREEN_STREAM_PREFERENCE,
+  SCREEN_RESOLUTION_TARGET_HEIGHT,
+  normalizeScreenStreamPreferenceForSource,
+  type ScreenStreamFps,
+  type ScreenStreamResolution,
+  type ScreenStreamPreference
+} from '../utils/screenShare';
 import { useWakeLock } from '../composables/useWakeLock';
 import type { AudioProcessingPipeline } from '../audio/AudioProcessingPipeline';
 import {
@@ -73,14 +90,6 @@ const applyLowLatencyVideoReceiveHints = (consumer: any) => {
     // Receiver hint unsupported or not ready yet; keep browser defaults.
   }
 };
-type ScreenStreamFps = 15 | 30 | 60;
-type ScreenStreamResolution = 'source' | '1440p' | '1080p' | '720p' | '480p' | '4k' | '8k';
-
-type ScreenStreamPreference = {
-  fps: ScreenStreamFps;
-  resolution: ScreenStreamResolution;
-};
-
 type ScreenStreamVolumePreference = {
   volume: number;
   muted: boolean;
@@ -91,11 +100,6 @@ type VoiceParticipantVolumePreference = {
   volume: number;
   muted: boolean;
   lastNonZeroVolume: number;
-};
-
-const DEFAULT_SCREEN_STREAM_PREFERENCE: ScreenStreamPreference = {
-  fps: 30,
-  resolution: 'source'
 };
 
 const DEFAULT_SCREEN_STREAM_VOLUME_PREFERENCE: ScreenStreamVolumePreference = {
@@ -172,6 +176,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const screenShareNotificationProducerIds = new Set<string>();
   const cameraProducersPendingSubscription = new Set<string>();
   const pendingConsumerProducerIds = new Set<string>();
+  const adaptiveVideoControllers = new Map<string, AdaptiveVideoQualityController>();
+  const adaptivePlaybackSamples = new Map<HTMLVideoElement, { trackId: string; total: number; dropped: number }>();
+  let lastAdaptiveEvaluationAt = 0;
+  const screenNativeResolution = new Map<string, { width: number; height: number }>();
   const userScreenStreams = shallowRef<Map<string, MediaStream>>(new Map());
   const userCameraStreams = shallowRef<Map<string, MediaStream>>(new Map());
   const screenStreamMuteState = ref<Map<string, boolean>>(new Map());
@@ -186,6 +194,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const voiceAudioConsumersByUser = new Map<string, Set<string>>();
 
   const closeConsumer = (consumerId: string, _reason: string) => {
+    adaptiveVideoControllers.delete(consumerId);
     const producerId = consumerToProducer.get(consumerId);
     const source = producerId ? producerToSource.get(producerId) : null;
     const userId = producerId ? producerToUser.get(producerId) : null;
@@ -463,20 +472,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const getResolutionTarget = (resolution: ScreenStreamResolution, sourceAspectRatio: number) => {
-    const targetHeightByResolution: Record<Exclude<ScreenStreamResolution, 'source'>, number> = {
-      '1440p': 1440,
-      '1080p': 1080,
-      '720p': 720,
-      '480p': 480,
-      '4k': 2160,
-      '8k': 4320
-    };
-
     if (resolution === 'source') {
       return null;
     }
 
-    const targetHeight = targetHeightByResolution[resolution];
+    const targetHeight = SCREEN_RESOLUTION_TARGET_HEIGHT[resolution];
     const targetWidth = Math.max(1, Math.round(targetHeight * sourceAspectRatio));
 
     return {
@@ -546,26 +546,53 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
   };
 
-  const getScreenProducerEncoding = (track: MediaStreamTrack, preference: ScreenStreamPreference) => {
+  const getScreenSimulcastPlan = (track: MediaStreamTrack, preference: ScreenStreamPreference): SimulcastPlan => {
     const settings = track.getSettings();
-    return {
-      maxBitrate: getAdaptiveVideoMaxBitrate(
-        settings.width || 1920,
-        settings.height || 1080,
-        preference.fps
-      ),
-      maxFramerate: preference.fps
-    };
+    const width = settings.width || 1920;
+    const height = settings.height || 1080;
+    return buildSimulcastPlan({
+      source: 'screen',
+      width,
+      height,
+      frameRate: preference.fps,
+      maxBitrate: getAdaptiveVideoMaxBitrate(width, height, preference.fps)
+    });
+  };
+
+  const broadcastProducerSimulcastUpdate = (producerId: string, plan: SimulcastPlan) => {
+    const channelId = activeVoiceChannelId.value;
+    if (!channelId || !producerId) return;
+    chatStore.send('update_producer_simulcast', {
+      channel_id: channelId,
+      producer_id: producerId,
+      simulcast: plan.simulcast
+    });
   };
 
   const updateScreenProducerEncoding = async (track: MediaStreamTrack, preference: ScreenStreamPreference) => {
     const activeProducer = screenProducer.value;
-    if (!activeProducer || typeof activeProducer.setRtpEncodingParameters !== 'function') return;
-    try {
-      await activeProducer.setRtpEncodingParameters(getScreenProducerEncoding(track, preference));
-    } catch (_error) {
-      // Producer may be closing; keep the current encoding.
+    if (!activeProducer) return;
+    const plan = getScreenSimulcastPlan(track, preference);
+    const updated = await applyVideoProducerEncodingPlan(activeProducer, plan);
+    if (updated) {
+      broadcastProducerSimulcastUpdate(activeProducer.id, plan);
+    } else {
+      webrtcWarn('simulcast', 'Failed to update screen simulcast encodings', {
+        producerId: activeProducer.id ?? null,
+        resolution: preference.resolution,
+        fps: preference.fps
+      });
     }
+  };
+
+  const getScreenNativeResolution = (userId: string): { width: number; height: number } | null => {
+    const native = screenNativeResolution.get(userId);
+    if (native) return native;
+    const settings = userScreenStreams.value.get(userId)?.getVideoTracks()[0]?.getSettings?.();
+    if (settings?.width && settings?.height) {
+      return { width: settings.width, height: settings.height };
+    }
+    return null;
   };
 
   const setScreenStreamPreference = async (
@@ -573,10 +600,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     updates: Partial<ScreenStreamPreference>
   ) => {
     const currentPreference = getScreenStreamPreference(userId);
-    const nextPreference: ScreenStreamPreference = {
+    const requestedPreference: ScreenStreamPreference = {
       fps: updates.fps ?? currentPreference.fps,
       resolution: updates.resolution ?? currentPreference.resolution
     };
+    const nativeResolution = screenNativeResolution.get(userId);
+    const nextPreference = nativeResolution
+      ? normalizeScreenStreamPreferenceForSource(requestedPreference, nativeResolution.height)
+      : requestedPreference;
 
     screenStreamPreferenceState.value.set(userId, nextPreference);
     screenStreamPreferenceState.value = new Map(screenStreamPreferenceState.value);
@@ -610,6 +641,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const deleteUserScreenStream = (userId: string) => {
+    screenNativeResolution.delete(userId);
     if (!userScreenStreams.value.has(userId)) return;
     userScreenStreams.value.delete(userId);
     userScreenStreams.value = new Map(userScreenStreams.value);
@@ -675,8 +707,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
 
     const localUserId = chatStore.currentUser?.id;
-    if (localUserId && userScreenStreams.value.has(localUserId)) {
-      deleteUserScreenStream(localUserId);
+    if (localUserId) {
+      screenNativeResolution.delete(localUserId);
+      if (userScreenStreams.value.has(localUserId)) {
+        deleteUserScreenStream(localUserId);
+      }
     }
   };
 
@@ -797,12 +832,18 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       );
     },
     getProducerOptions: (outputTrack, captureTrack) => {
-      if (isDriveChannel.value) return getDriveCameraProducerOptions();
+      if (isDriveChannel.value) {
+        const outputSettings = outputTrack?.getSettings?.() ?? null;
+        const captureSettings = captureTrack?.getSettings?.() ?? null;
+        return getDriveCameraSimulcastProducerOptions(
+          outputSettings?.width && outputSettings?.height ? outputSettings : captureSettings
+        );
+      }
       const preference = getCameraStreamPreference(chatStore.currentUser?.id || '');
       const sourceSettings = captureTrack?.getSettings?.()
         ?? outputTrack?.getSettings?.()
         ?? null;
-      return getVoiceCameraProducerOptions(preference, sourceSettings);
+      return getVoiceCameraSimulcastProducerOptions(preference, sourceSettings);
     },
     getPipelineOptions: () => {
       if (isDriveChannel.value) return { frameRate: 20 };
@@ -830,18 +871,17 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const updateCameraProducerEncoding = async (preference: CameraStreamPreference) => {
     const activeProducer = cameraProducer.value;
     if (!activeProducer || isDriveChannel.value) return;
-    if (typeof activeProducer.setRtpEncodingParameters !== 'function') return;
     const captureSettings = cameraShareRawStream.value?.getVideoTracks()[0]?.getSettings?.() ?? null;
-    const options = getVoiceCameraProducerOptions(preference, captureSettings);
-    const encoding = options.encodings[0];
-    if (!encoding) return;
-    try {
-      await activeProducer.setRtpEncodingParameters({
-        maxBitrate: encoding.maxBitrate,
-        maxFramerate: encoding.maxFramerate
+    const plan = getVoiceCameraSimulcastProducerOptions(preference, captureSettings);
+    const updated = await applyVideoProducerEncodingPlan(activeProducer, plan);
+    if (updated) {
+      broadcastProducerSimulcastUpdate(activeProducer.id, plan);
+    } else {
+      webrtcWarn('simulcast', 'Failed to update camera simulcast encodings', {
+        producerId: activeProducer.id ?? null,
+        resolution: preference.resolution,
+        fps: preference.fps
       });
-    } catch (error) {
-      console.warn('[WebRTC][camera] Failed to update producer encoding parameters:', error);
     }
   };
 
@@ -960,8 +1000,21 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       }
 
       const localUserId = chatStore.currentUser?.id;
-      const screenPreference = getScreenStreamPreference(localUserId || '');
+      let screenPreference = getScreenStreamPreference(localUserId || '');
+      const nativeSettings = videoTrack.getSettings();
+      const pixelRatio = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
+      const nativeWidth = nativeSettings.width
+        || (typeof window !== 'undefined' ? Math.floor(window.screen.width * pixelRatio) : 1920);
+      const nativeHeight = nativeSettings.height
+        || (typeof window !== 'undefined' ? Math.floor(window.screen.height * pixelRatio) : 1080);
       if (localUserId) {
+        screenNativeResolution.set(localUserId, { width: nativeWidth, height: nativeHeight });
+        const normalizedPreference = normalizeScreenStreamPreferenceForSource(screenPreference, nativeHeight);
+        if (normalizedPreference.resolution !== screenPreference.resolution) {
+          screenPreference = normalizedPreference;
+          screenStreamPreferenceState.value.set(localUserId, normalizedPreference);
+          screenStreamPreferenceState.value = new Map(screenStreamPreferenceState.value);
+        }
         await applyScreenTrackPreference(videoTrack, screenPreference);
       }
       applyScreenContentHint(videoTrack, screenPreference);
@@ -1001,9 +1054,13 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         };
       }
 
-      const newScreenProducer = await readySendTransport.produce({
+      const screenPlan = getScreenSimulcastPlan(videoTrack, screenPreference);
+      const newScreenProducer = await produceVideoWithSimulcast(readySendTransport, {
         track: videoTrack,
-        encodings: [getScreenProducerEncoding(videoTrack, screenPreference)],
+        producerOptions: {
+          encodings: screenPlan.encodings,
+          simulcast: screenPlan.simulcast
+        },
         appData: { source: 'screen' as MediaSourceType }
       });
       if (abortStaleShare(newScreenProducer)) return;
@@ -1566,6 +1623,168 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const isUserSpeaking = (userId: string) => speakingUserIds.value.has(userId);
 
+  const evaluateAdaptiveVideoQuality = (recvPayload: any, now: number) => {
+    const activeElements = new Set<HTMLVideoElement>();
+    for (const video of getRegisteredVideoElements()) {
+      activeElements.add(video);
+    }
+    for (const video of Array.from(adaptivePlaybackSamples.keys())) {
+      if (!activeElements.has(video)) {
+        adaptivePlaybackSamples.delete(video);
+      }
+    }
+    if (!recvPayload || adaptiveVideoControllers.size === 0) return;
+
+    const streams: any[] = Array.isArray(recvPayload.streams) ? recvPayload.streams : [];
+    const inboundVideoStreams = streams.filter(
+      (stream) => stream?.direction === 'inbound' && stream?.kind === 'video'
+    );
+    const trackToConsumer = new Map<string, string>();
+    const midToConsumer = new Map<string, string>();
+    for (const consumerId of adaptiveVideoControllers.keys()) {
+      const consumer = consumers.value.get(consumerId);
+      if (!consumer) continue;
+      if (consumer.track?.id) trackToConsumer.set(consumer.track.id, consumerId);
+      if (consumer.localId) midToConsumer.set(consumer.localId, consumerId);
+    }
+
+    const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
+    const playbackWindowValid = lastAdaptiveEvaluationAt > 0 && now - lastAdaptiveEvaluationAt <= 4500;
+    const playbackByConsumer = new Map<string, { total: number; dropped: number }>();
+    for (const video of activeElements) {
+      if (typeof video.getVideoPlaybackQuality !== 'function') continue;
+      const srcObject = video.srcObject as MediaStream | null;
+      const track = srcObject && typeof (srcObject as MediaStream).getVideoTracks === 'function'
+        ? (srcObject as MediaStream).getVideoTracks()[0]
+        : null;
+      if (!track) {
+        adaptivePlaybackSamples.delete(video);
+        continue;
+      }
+      const consumerId = trackToConsumer.get(track.id);
+      if (!consumerId) {
+        adaptivePlaybackSamples.delete(video);
+        continue;
+      }
+      if (video.readyState < 2) {
+        adaptivePlaybackSamples.delete(video);
+        continue;
+      }
+      const quality = video.getVideoPlaybackQuality();
+      const total = Number(quality.totalVideoFrames) || 0;
+      const dropped = Number(quality.droppedVideoFrames) || 0;
+      const previous = adaptivePlaybackSamples.get(video);
+      adaptivePlaybackSamples.set(video, { trackId: track.id, total, dropped });
+      if (hidden || !playbackWindowValid) continue;
+      if (!previous || previous.trackId !== track.id || total < previous.total || dropped < previous.dropped) {
+        continue;
+      }
+      const rect = video.getBoundingClientRect();
+      const isVisible = rect.width > 0 && rect.height > 0 && (
+        typeof window === 'undefined'
+        || (rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth)
+      );
+      // Offscreen tiles may be decoder-throttled by the browser; only treat drops on visible
+      // video elements as local display/CPU pressure.
+      if (!isVisible) continue;
+      const aggregate = playbackByConsumer.get(consumerId) ?? { total: 0, dropped: 0 };
+      aggregate.total += total - previous.total;
+      aggregate.dropped += dropped - previous.dropped;
+      playbackByConsumer.set(consumerId, aggregate);
+    }
+    lastAdaptiveEvaluationAt = now;
+
+    const statByConsumer = new Map<string, any>();
+    let totalAdaptiveVideoBitrateBps = 0;
+    for (const consumerId of Array.from(adaptiveVideoControllers.keys())) {
+      const consumer = consumers.value.get(consumerId);
+      if (!consumer) {
+        adaptiveVideoControllers.delete(consumerId);
+        continue;
+      }
+      const stat = (consumer.track?.id
+        ? inboundVideoStreams.find((stream) => stream.track_id === consumer.track.id)
+        : null)
+        ?? (consumer.localId
+          ? inboundVideoStreams.find((stream) => stream.mid === consumer.localId)
+          : null)
+        ?? null;
+      if (!stat) continue;
+      statByConsumer.set(consumerId, stat);
+      const bitrateKbps = Number(stat.bitrate_kbps);
+      if (Number.isFinite(bitrateKbps) && bitrateKbps > 0) {
+        totalAdaptiveVideoBitrateBps += Math.round(bitrateKbps * 1000);
+      }
+    }
+
+    const availableIncomingRaw = Number(recvPayload.selected_candidate_pair?.available_incoming_bitrate_bps);
+    const availableIncomingBps = Number.isFinite(availableIncomingRaw) && availableIncomingRaw > 0
+      ? availableIncomingRaw
+      : null;
+
+    for (const [consumerId, controller] of adaptiveVideoControllers) {
+      const stat = statByConsumer.get(consumerId);
+      if (!stat) continue;
+      const bitrateKbps = Number(stat.bitrate_kbps);
+      const bitrateBps = Number.isFinite(bitrateKbps) && bitrateKbps >= 0
+        ? Math.round(bitrateKbps * 1000)
+        : null;
+      const transportBudget = availableIncomingBps != null
+        ? Math.max(0, Math.round(availableIncomingBps * 0.9) - Math.max(0, totalAdaptiveVideoBitrateBps - (bitrateBps ?? 0)))
+        : null;
+      const playback = playbackByConsumer.get(consumerId) ?? null;
+      const decision = controller.evaluate({
+        now,
+        capacityBps: transportBudget,
+        receiverEstimatedMaxBitrateBps: typeof stat.receiver_estimated_max_bitrate_bps === 'number'
+          ? stat.receiver_estimated_max_bitrate_bps
+          : null,
+        bitrateBps,
+        jitterMs: typeof stat.jitter_ms === 'number' ? stat.jitter_ms : null,
+        packetsReceived: typeof stat.packets_received === 'number' ? stat.packets_received : null,
+        packetsLost: typeof stat.packets_lost_total === 'number' ? stat.packets_lost_total : null,
+        framesDecoded: typeof stat.frames_decoded === 'number' ? stat.frames_decoded : null,
+        framesDropped: typeof stat.frames_dropped === 'number' ? stat.frames_dropped : null,
+        totalFreezesDurationMs: typeof stat.total_freezes_duration_ms === 'number'
+          ? stat.total_freezes_duration_ms
+          : null,
+        frameWidth: typeof stat.frame_width === 'number' ? stat.frame_width : null,
+        frameHeight: typeof stat.frame_height === 'number' ? stat.frame_height : null,
+        framesPerSecond: typeof stat.frames_per_second === 'number' ? stat.frames_per_second : null,
+        playbackFramesDelta: playback ? playback.total : null,
+        playbackDroppedDelta: playback ? playback.dropped : null,
+        hidden
+      });
+      if (!decision) continue;
+      const channelId = activeVoiceChannelId.value;
+      if (!channelId) continue;
+      chatStore.send('set_preferred_layers', {
+        channel_id: channelId,
+        consumer_id: consumerId,
+        spatial_layer: decision.spatialLayer,
+        temporal_layer: decision.temporalLayer
+      });
+      webrtcLog('simulcast', 'adaptive video layer changed', {
+        channelId,
+        consumerId,
+        reason: decision.reason,
+        spatialLayer: decision.spatialLayer,
+        previousSpatial: decision.previousSpatial,
+        temporalLayer: decision.temporalLayer,
+        previousTemporal: decision.previousTemporal,
+        availableIncomingBps,
+        receiverEstimatedMaxBitrateBps: stat.receiver_estimated_max_bitrate_bps ?? null,
+        bitrateBps,
+        framesDropped: stat.frames_dropped ?? null,
+        playbackFramesDelta: playback?.total ?? null,
+        playbackDroppedDelta: playback?.dropped ?? null,
+        totalFreezesDurationMs: stat.total_freezes_duration_ms ?? null,
+        frameWidth: stat.frame_width ?? null,
+        frameHeight: stat.frame_height ?? null
+      });
+    }
+  };
+
   const startStatsCollection = () => {
     if (statsInterval) clearInterval(statsInterval);
     
@@ -1584,6 +1803,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       let currentPing = 0;
       let currentBytesSent = 0;
       let currentBytesReceived = 0;
+      let recvStatsPayload: any = null;
       const transportsPayload: any[] = [];
 
       try {
@@ -1602,6 +1822,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         if (recvTransport.value) {
           const recvResult = await collectTransportAnalytics(recvTransport.value, 'recv', analyticsPreviousSamples);
           if (recvResult) {
+            recvStatsPayload = recvResult.payload;
             transportsPayload.push(recvResult.payload);
             webrtcLog('stats', 'recv transport stats', recvResult.logSummary);
             if (recvResult.payload.selected_candidate_pair?.current_round_trip_time_ms != null && currentPing === 0) {
@@ -1684,6 +1905,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             }))
           });
         }
+
+        evaluateAdaptiveVideoQuality(recvStatsPayload, now);
       } catch (error) {
         webrtcError('stats', 'Failed to collect WebRTC stats', { error });
       } finally {
@@ -1707,6 +1930,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     pingHistory.value = [];
     connectionQuality.value = 'good';
     analyticsPreviousSamples.clear();
+    adaptivePlaybackSamples.clear();
+    lastAdaptiveEvaluationAt = 0;
     roomAnalytics.value = null;
     roomAnalyticsLoading.value = false;
   };
@@ -1921,6 +2146,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     producerToUser.clear();
     producerToSource.clear();
     consumerToProducer.clear();
+    adaptiveVideoControllers.clear();
+    adaptivePlaybackSamples.clear();
+    lastAdaptiveEvaluationAt = 0;
+    screenNativeResolution.clear();
     cameraReceivingEnabled.value = false;
     cameraProducersPendingSubscription.clear();
     pendingConsumerProducerIds.clear();
@@ -2218,6 +2447,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
                   scaleResolutionDownBy: encoding?.scaleResolutionDownBy ?? null,
                   maxBitrate: encoding?.maxBitrate ?? 0,
                   maxFramerate: encoding?.maxFramerate ?? 0,
+                  scalabilityMode: encoding?.scalabilityMode ?? null,
                   active: encoding?.active ?? null,
                 })),
                 headerExtensionsCount: rtpParameters?.headerExtensions?.length ?? 0,
@@ -2286,6 +2516,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               kind,
               rtpParameters,
               source,
+              simulcast: appData?.simulcast,
               request_id: requestId
             });
           });
@@ -2470,6 +2701,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           kind: payload?.kind ?? null,
           source: payload?.source ?? null,
           type: payload?.type ?? null,
+          simulcastLayers: payload?.simulcast?.spatialLayers ?? null,
           producerPaused: payload?.producerPaused ?? null,
           rtpParameters: {
             codecs: (payload?.rtpParameters?.codecs || []).map((codec: any) => codec?.mimeType),
@@ -2496,6 +2728,31 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
           const remoteUserId = producerToUser.get(payload.producer_id);
           const remoteSource = producerToSource.get(payload.producer_id) || resolveMediaSource(payload.source, payload.kind);
+          const simulcastInfo = normalizeSimulcastVideoInfo(payload?.simulcast);
+          if (consumer.kind === 'video' && simulcastInfo && simulcastInfo.spatialLayers > 1) {
+            const controller = new AdaptiveVideoQualityController(consumer.id, simulcastInfo);
+            if (payload?.currentLayers) {
+              controller.setActualLayers(payload.currentLayers);
+            }
+            adaptiveVideoControllers.set(consumer.id, controller);
+            webrtcLog('simulcast', 'adaptive video controller initialized', {
+              channelId: payload.channel_id,
+              consumerId: consumer.id,
+              producerId: payload.producer_id,
+              remoteUserId: remoteUserId ?? null,
+              remoteSource,
+              spatialLayers: simulcastInfo.spatialLayers,
+              temporalLayers: simulcastInfo.temporalLayers,
+              layers: simulcastInfo.layers.map((layer) => ({
+                rid: layer.rid,
+                width: layer.width,
+                height: layer.height,
+                frameRate: layer.frameRate,
+                targetBitrate: layer.targetBitrate,
+                maxBitrate: layer.maxBitrate
+              }))
+            });
+          }
 
           webrtcLog('consume', 'consumer created', {
             channelId: payload.channel_id,
@@ -2696,6 +2953,40 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         }
         break;
 
+      case 'consumer_layers_changed': {
+        if (payload?.channel_id !== activeVoiceChannelId.value) return;
+        const controller = adaptiveVideoControllers.get(payload?.consumer_id);
+        if (!controller) return;
+        controller.setActualLayers(payload?.layers ?? null);
+        webrtcLog('simulcast', 'consumer layers changed', {
+          channelId: payload.channel_id,
+          consumerId: payload.consumer_id,
+          layers: payload.layers ?? null,
+          preferredLayers: controller.preferredLayers
+        });
+        break;
+      }
+
+      case 'producer_simulcast_updated': {
+        if (payload?.channel_id !== activeVoiceChannelId.value) return;
+        const simulcastInfo = normalizeSimulcastVideoInfo(payload?.simulcast);
+        if (!simulcastInfo) return;
+        for (const [consumerId, producerId] of consumerToProducer.entries()) {
+          if (producerId !== payload.producer_id) continue;
+          const controller = adaptiveVideoControllers.get(consumerId);
+          if (controller) {
+            controller.updateInfo(simulcastInfo);
+          }
+        }
+        webrtcLog('simulcast', 'producer simulcast metadata updated', {
+          channelId: payload.channel_id,
+          producerId: payload.producer_id,
+          spatialLayers: simulcastInfo.spatialLayers,
+          temporalLayers: simulcastInfo.temporalLayers
+        });
+        break;
+      }
+
       case 'producer_closed': {
         if (payload.channel_id !== activeVoiceChannelId.value) return;
 
@@ -2846,6 +3137,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     getScreenStreamPreference,
     getScreenStreamFps,
     getScreenStreamResolution,
+    getScreenNativeResolution,
     getCameraStreamPreference,
     getCameraStreamFps,
     getCameraStreamResolution,

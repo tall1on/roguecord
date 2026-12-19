@@ -91,6 +91,11 @@ import {
   removeVoiceClientStats,
   storeVoiceClientStats
 } from '../voiceAnalytics';
+import {
+  clampPreferredVideoLayers,
+  getProducerSimulcastInfo,
+  sanitizeSimulcastVideoInfo
+} from '../videoLayers';
 
 type MediaSource = 'mic' | 'screen' | 'screen-audio' | 'camera';
 
@@ -1862,7 +1867,7 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
       return;
     }
 
-    if (['create_webrtc_transport', 'connect_webrtc_transport', 'produce', 'close_producer', 'consume', 'pause_consumer', 'resume_consumer', 'get_producers', 'voice_state_update'].includes(type)) {
+    if (['create_webrtc_transport', 'connect_webrtc_transport', 'produce', 'close_producer', 'consume', 'pause_consumer', 'resume_consumer', 'set_preferred_layers', 'update_producer_simulcast', 'get_producers', 'voice_state_update'].includes(type)) {
       const room = rooms.get(payload?.channel_id);
       const channel = !room?.type && typeof payload?.channel_id === 'string' ? await getChannelById(payload.channel_id) : undefined;
       if (channel?.type === 'drive' || room?.type === 'drive') {
@@ -2043,6 +2048,12 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
         break;
       case 'resume_consumer':
         await handleResumeConsumer(client, payload);
+        break;
+      case 'set_preferred_layers':
+        await handleSetPreferredLayers(client, payload);
+        break;
+      case 'update_producer_simulcast':
+        handleUpdateProducerSimulcast(client, payload);
         break;
       case 'leave_voice_channel':
         await handleLeaveVoiceChannel(client, payload);
@@ -4256,10 +4267,11 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
   }));
 };
 
-const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: MediaSource, request_id?: string }) => {
+const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: MediaSource, simulcast?: unknown, request_id?: string }) => {
   if (!client.userId) return;
   const { channel_id, transport_id, kind, rtpParameters, source = 'mic', request_id } = payload;
   const normalizedSource: MediaSource = normalizeMediaSource(source, kind);
+  const simulcast = sanitizeSimulcastVideoInfo(payload.simulcast);
   
   const room = rooms.get(channel_id);
   if (!room) {
@@ -4295,7 +4307,8 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
       rtpParameters,
       appData: {
         source: normalizedSource,
-        userId: client.userId
+        userId: client.userId,
+        ...(simulcast ? { simulcast } : {})
       }
     });
   } catch (error) {
@@ -4506,6 +4519,7 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
 
   const producerSource = (producer?.appData as { source?: unknown } | undefined)?.source;
   const source: MediaSource = normalizeMediaSource(producerSource, consumer.kind);
+  const simulcast = getProducerSimulcastInfo(producer);
 
   peer.consumers.set(consumer.id, consumer);
 
@@ -4522,6 +4536,15 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     consumer.on('score', (score) => {
     });
     consumer.on('layerschange', (layers) => {
+      if (client.ws.readyState !== 1) return;
+      client.ws.send(JSON.stringify({
+        type: 'consumer_layers_changed',
+        payload: {
+          channel_id,
+          consumer_id: consumer.id,
+          layers: layers ?? null
+        }
+      }));
     });
     consumer.on('producerpause', () => {
     });
@@ -4552,7 +4575,10 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
       source,
       rtpParameters: consumer.rtpParameters,
       type: consumer.type,
-      producerPaused: consumer.producerPaused
+      producerPaused: consumer.producerPaused,
+      simulcast,
+      preferredLayers: consumer.preferredLayers ?? null,
+      currentLayers: consumer.currentLayers ?? null
     }
   }));
 };
@@ -4623,6 +4649,95 @@ const handlePauseConsumer = async (client: ClientConnection, payload: { channel_
       consumer_id,
       producer_id: consumer.producerId,
       error,
+    });
+  }
+};
+
+const findRoomProducer = (room: any, producerId: string) => {
+  for (const roomPeer of room.peers.values()) {
+    const producer = roomPeer.producers.get(producerId);
+    if (producer) return producer;
+  }
+  return undefined;
+};
+
+const handleSetPreferredLayers = async (
+  client: ClientConnection,
+  payload: { channel_id?: unknown, consumer_id?: unknown, spatial_layer?: unknown, temporal_layer?: unknown }
+) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  const consumer_id = typeof payload?.consumer_id === 'string' ? payload.consumer_id : '';
+  const spatialLayer = typeof payload?.spatial_layer === 'number' ? payload.spatial_layer : Number(payload?.spatial_layer);
+  if (!channel_id || !consumer_id || !Number.isFinite(spatialLayer)) return;
+
+  const room = rooms.get(channel_id);
+  if (!room) return;
+  const peer = room.peers.get(client.userId);
+  const consumer = peer?.consumers.get(consumer_id);
+  if (!consumer || consumer.kind !== 'video' || consumer.type !== 'simulcast') return;
+
+  const producer = findRoomProducer(room, consumer.producerId);
+  const simulcast = getProducerSimulcastInfo(producer);
+  const rawTemporalLayer = payload?.temporal_layer;
+  const temporalLayer = typeof rawTemporalLayer === 'number' && Number.isFinite(rawTemporalLayer)
+    ? rawTemporalLayer
+    : undefined;
+  const preferredLayers = clampPreferredVideoLayers(simulcast, spatialLayer, temporalLayer);
+
+  try {
+    await consumer.setPreferredLayers(preferredLayers);
+  } catch (error) {
+    console.warn('[WebRTC][server][consumer] setPreferredLayers failed', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: consumer.producerId,
+      preferredLayers,
+      error,
+    });
+  }
+};
+
+const handleUpdateProducerSimulcast = (
+  client: ClientConnection,
+  payload: { channel_id?: unknown, producer_id?: unknown, simulcast?: unknown }
+) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  const producer_id = typeof payload?.producer_id === 'string' ? payload.producer_id : '';
+  if (!channel_id || !producer_id) return;
+
+  const room = rooms.get(channel_id);
+  if (!room) return;
+  const peer = room.peers.get(client.userId);
+  const producer = peer?.producers.get(producer_id);
+  if (!producer || producer.kind !== 'video') return;
+
+  const simulcast = sanitizeSimulcastVideoInfo(payload.simulcast);
+  if (!simulcast) return;
+  const existingSimulcast = sanitizeSimulcastVideoInfo(
+    (producer.appData as Record<string, unknown> | undefined)?.simulcast
+  );
+  if (existingSimulcast) {
+    // Temporal layer count is fixed by the producer's scalabilityMode until renegotiation.
+    simulcast.temporalLayers = existingSimulcast.temporalLayers;
+  }
+
+  producer.appData = {
+    ...(producer.appData as Record<string, unknown> | undefined),
+    simulcast
+  };
+
+  for (const otherPeerId of room.peers.keys()) {
+    if (otherPeerId === client.userId) continue;
+    connectionManager.sendToUser(otherPeerId, {
+      type: 'producer_simulcast_updated',
+      payload: {
+        channel_id,
+        producer_id,
+        simulcast
+      }
     });
   }
 };

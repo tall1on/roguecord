@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, watch } from 'vue'
 import { Camera, Maximize2 } from 'lucide-vue-next'
+import { registerVideoPlaybackElement } from '../../utils/videoPlaybackQuality'
 
 type CameraParticipant = { id: string; username?: string }
 
 const props = defineProps<{ streams: Map<string, MediaStream>; participants: CameraParticipant[] }>()
 const videoElements = new Map<string, HTMLVideoElement>()
+const playbackCleanups = new Map<string, () => void>()
 const tileElements = new Map<string, HTMLButtonElement>()
 const cameraTiles = computed(() => [...props.streams].map(([userId, stream]) => ({
   userId,
@@ -22,12 +24,19 @@ const syncVideo = (userId: string, video: HTMLVideoElement) => {
 
 const setVideoRef = (userId: string, video: HTMLVideoElement | null) => {
   const previous = videoElements.get(userId)
-  if (previous && previous !== video) previous.srcObject = null
+  if (previous !== video) {
+    if (previous) previous.srcObject = null
+    playbackCleanups.get(userId)?.()
+    playbackCleanups.delete(userId)
+  }
   if (!video) {
     videoElements.delete(userId)
     return
   }
   videoElements.set(userId, video)
+  if (!playbackCleanups.has(userId)) {
+    playbackCleanups.set(userId, registerVideoPlaybackElement(video))
+  }
   syncVideo(userId, video)
 }
 
@@ -73,6 +82,8 @@ watch(() => props.streams, () => {
 }, { flush: 'post' })
 
 onBeforeUnmount(() => {
+  for (const cleanup of playbackCleanups.values()) cleanup()
+  playbackCleanups.clear()
   for (const video of videoElements.values()) video.srcObject = null
   videoElements.clear()
   tileElements.clear()

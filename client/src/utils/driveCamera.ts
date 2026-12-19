@@ -1,3 +1,5 @@
+import { buildSimulcastPlan, type SimulcastPlan } from './videoSimulcast'
+
 // The browser already delivers camera frames oriented to the display, so no orientation-specific
 // size is forced. The width/height caps only bound how large a frame the camera may hand over:
 // without them a phone can deliver an oversized (e.g. 1080p+) frame that the canvas has to
@@ -18,6 +20,17 @@ export const getDriveCameraCaptureConstraints = (): MediaStreamConstraints => ({
 
 export const getDriveCameraProducerOptions = () => ({
   encodings: [{ maxBitrate: 650_000, maxFramerate: 20 }],
+  codecOptions: { videoGoogleStartBitrate: 350 }
+})
+
+export const getDriveCameraSimulcastProducerOptions = (
+  settings?: Pick<MediaTrackSettings, 'width' | 'height'> | null
+): SimulcastPlan => buildSimulcastPlan({
+  source: 'camera',
+  width: settings?.width || 1280,
+  height: settings?.height || 720,
+  frameRate: 20,
+  maxBitrate: 650_000,
   codecOptions: { videoGoogleStartBitrate: 350 }
 })
 
@@ -150,6 +163,20 @@ export const getVoiceCameraProducerOptions = (
       maxFramerate: preference.fps
     }]
   }
+}
+
+export const getVoiceCameraSimulcastProducerOptions = (
+  preference: CameraStreamPreference = DEFAULT_CAMERA_STREAM_PREFERENCE,
+  sourceSettings?: Pick<MediaTrackSettings, 'width' | 'height'> | null
+): SimulcastPlan => {
+  const target = resolveCameraTargetDimensions(preference.resolution, sourceSettings)
+  return buildSimulcastPlan({
+    source: 'camera',
+    width: target.width,
+    height: target.height,
+    frameRate: preference.fps,
+    maxBitrate: getAdaptiveVideoMaxBitrate(target.width, target.height, preference.fps)
+  })
 }
 
 const tryApplyCameraConstraints = async (track: MediaStreamTrack, constraints: MediaTrackConstraints): Promise<boolean> => {

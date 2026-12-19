@@ -2,10 +2,14 @@ import { ref, shallowRef } from 'vue'
 import {
   applyVoiceCameraTrackPreference,
   getDriveCameraCaptureConstraints,
-  getDriveCameraProducerOptions,
+  getDriveCameraSimulcastProducerOptions,
   getVoiceCameraResolutionShortSide,
   type CameraStreamPreference
 } from '../utils/driveCamera'
+import {
+  produceVideoWithSimulcast,
+  type VideoProducerOptions
+} from '../utils/videoSimulcast'
 import {
   createOrientationAwareStream,
   hasConfiguredCameraRotation,
@@ -34,7 +38,7 @@ type CameraShareOptions = {
   getProducerOptions?: (
     outputTrack?: MediaStreamTrack | null,
     captureTrack?: MediaStreamTrack | null
-  ) => Record<string, unknown>
+  ) => VideoProducerOptions
   getPipelineOptions?: () => CameraPipelineQuality
   /** Optional extra device tuning applied to the raw camera track right after capture. */
   prepareCaptureTrack?: (track: MediaStreamTrack) => Promise<void>
@@ -70,10 +74,16 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
 
   const isSupportedChannel = () => options.isChannelSupported ? options.isChannelSupported() : options.isDriveChannel()
   const getCaptureConstraints = () => options.getCaptureConstraints ? options.getCaptureConstraints() : getDriveCameraCaptureConstraints()
-  const getProducerOptions = (outputTrack?: MediaStreamTrack | null, captureTrack?: MediaStreamTrack | null) =>
-    options.getProducerOptions
-      ? options.getProducerOptions(outputTrack, captureTrack)
-      : getDriveCameraProducerOptions()
+  const getProducerOptions = (outputTrack?: MediaStreamTrack | null, captureTrack?: MediaStreamTrack | null): VideoProducerOptions => {
+    if (options.getProducerOptions) {
+      return options.getProducerOptions(outputTrack, captureTrack)
+    }
+    const outputSettings = outputTrack?.getSettings?.() ?? null
+    const captureSettings = captureTrack?.getSettings?.() ?? null
+    return getDriveCameraSimulcastProducerOptions(
+      outputSettings?.width && outputSettings?.height ? outputSettings : captureSettings
+    )
+  }
   const getPipelineOptions = () => options.getPipelineOptions ? options.getPipelineOptions() : { frameRate: 20 }
 
   const clearResumeRetry = () => {
@@ -186,9 +196,9 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     outputStream: MediaStream,
     outputTrack: MediaStreamTrack
   ): Promise<boolean> => {
-    const cameraProducer = await sendTransport.produce({
+    const cameraProducer = await produceVideoWithSimulcast(sendTransport, {
       track: outputTrack,
-      ...getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
+      producerOptions: getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
       appData: { source: 'camera' }
     })
     if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
@@ -339,9 +349,9 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       return false
     }
     try {
-      const cameraProducer = await sendTransport.produce({
+      const cameraProducer = await produceVideoWithSimulcast(sendTransport, {
         track: outputTrack,
-        ...getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
+        producerOptions: getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
         appData: { source: 'camera' }
       })
       producer.value = cameraProducer

@@ -260,7 +260,10 @@ export async function collectTransportAnalytics(
       bitrate_kbps: bitrateKbps,
       bytes,
       packets,
+      packets_received: isOutbound ? null : (typeof stat.packetsReceived === 'number' ? stat.packetsReceived : null),
       packets_lost: isOutbound ? 0 : packetsLost,
+      packets_lost_total: isOutbound ? null : (typeof stat.packetsLost === 'number' ? stat.packetsLost : null),
+      receiver_estimated_max_bitrate_bps: typeof stat.receiverEstimatedMaxBitrate === 'number' ? stat.receiverEstimatedMaxBitrate : null,
       packet_loss_percent: !isOutbound && packetsReceived + packetsLost > 0
         ? Math.round((packetsLost / (packetsReceived + packetsLost)) * 10000) / 100
         : null,
@@ -271,6 +274,8 @@ export async function collectTransportAnalytics(
       frame_height: stat.frameHeight ?? null,
       frames_per_second: typeof stat.framesPerSecond === 'number' ? stat.framesPerSecond : null,
       frames_dropped: stat.framesDropped ?? null,
+      freeze_count: typeof stat.freezeCount === 'number' ? stat.freezeCount : null,
+      total_freezes_duration_ms: typeof stat.totalFreezesDuration === 'number' ? Math.round(stat.totalFreezesDuration * 1000) : null,
       frames_encoded: stat.framesEncoded ?? null,
       frames_decoded: stat.framesDecoded ?? null,
       key_frames_encoded: stat.keyFramesEncoded ?? null,

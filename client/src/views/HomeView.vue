@@ -11,6 +11,13 @@ import {
   type CameraStreamFps,
   type CameraStreamResolution
 } from '../utils/driveCamera'
+import {
+  getScreenResolutionOptionsForSource,
+  SCREEN_STREAM_FPS_OPTIONS,
+  type ScreenStreamFps,
+  type ScreenStreamResolution
+} from '../utils/screenShare'
+import { registerVideoPlaybackElement } from '../utils/videoPlaybackQuality'
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
 import { openExternalUrl } from '../utils/openExternalUrl'
 
@@ -124,7 +131,38 @@ const visibleVoiceParticipants = computed(() => {
   return activeVoiceParticipantsWithMediaState.value.filter((user) => user.isMediaSharing)
 })
 
-const voiceParticipantCount = computed(() => visibleVoiceParticipants.value.length)
+type VoiceMediaTile = {
+  key: string
+  user: (typeof activeVoiceParticipantsWithMediaState.value)[number]
+  kind: 'screen' | 'camera' | 'avatar'
+}
+
+// A participant sharing both screen and camera gets two independent grid boxes instead of a
+// camera popover covering the screen share.
+const visibleVoiceTiles = computed<VoiceMediaTile[]>(() => {
+  const tiles: VoiceMediaTile[] = []
+
+  for (const user of visibleVoiceParticipants.value) {
+    if (user.isScreenSharing) {
+      tiles.push({ key: `${user.id}:screen`, user, kind: 'screen' })
+      if (user.isCameraSharing) {
+        tiles.push({ key: `${user.id}:camera`, user, kind: 'camera' })
+      }
+      continue
+    }
+
+    if (user.isCameraSharing) {
+      tiles.push({ key: `${user.id}:camera`, user, kind: 'camera' })
+      continue
+    }
+
+    tiles.push({ key: `${user.id}:avatar`, user, kind: 'avatar' })
+  }
+
+  return tiles
+})
+
+const voiceParticipantCount = computed(() => visibleVoiceTiles.value.length)
 
 const voiceGridClass = computed(() => {
   const count = voiceParticipantCount.value
@@ -176,6 +214,7 @@ watch(hideVoiceMembersWithoutScreenshare, (value) => {
 
 const isVoiceUserSpeaking = (userId: string) => webrtcStore.isUserSpeaking(userId)
 const screenVideoElements = new Map<string, HTMLVideoElement>()
+const screenVideoPlaybackCleanups = new Map<string, () => void>()
 const screenContainerElements = new Map<string, HTMLElement>()
 
 type ScreenContextMenuState = {
@@ -192,9 +231,6 @@ type MessageContextMenuState = {
   y: number
   message: Message | null
 }
-
-type ScreenStreamFps = 15 | 30 | 60
-type ScreenStreamResolution = 'source' | '1440p' | '1080p' | '720p' | '480p' | '4k' | '8k'
 
 const screenContextMenu = ref<ScreenContextMenuState>({
   visible: false,
@@ -220,55 +256,13 @@ const messageContextMenu = ref<MessageContextMenuState>({
 })
 const messageContextMenuRef = ref<HTMLElement | null>(null)
 
-const screenFpsOptions: Array<{ value: ScreenStreamFps; label: string }> = [
-  { value: 15, label: '15 FPS' },
-  { value: 30, label: '30 FPS' },
-  { value: 60, label: '60 FPS' }
-]
-
-const baseScreenResolutionOptions: Array<{ value: ScreenStreamResolution; label: string }> = [
-  { value: 'source', label: 'Source' },
-  { value: '1440p', label: '1440p' },
-  { value: '1080p', label: '1080p' },
-  { value: '720p', label: '720p' },
-  { value: '480p', label: '480p' }
-]
+const screenFpsOptions = SCREEN_STREAM_FPS_OPTIONS
 
 const getScreenResolutionOptions = (userId: string): Array<{ value: ScreenStreamResolution; label: string }> => {
-  const stream = getUserScreenStream(userId)
-  const track = stream?.getVideoTracks()[0] || null
-  const settings = track?.getSettings()
-
-  const sourceWidth = settings?.width || 0
-  const sourceHeight = settings?.height || 0
-  const screenWidth = Math.floor(window.screen.width * (window.devicePixelRatio || 1))
-  const screenHeight = Math.floor(window.screen.height * (window.devicePixelRatio || 1))
-
-  const isCapabilityUnknown = sourceWidth === 0 || sourceHeight === 0
-  const allow4k =
-    isCapabilityUnknown ||
-    sourceWidth >= 3840 ||
-    sourceHeight >= 2160 ||
-    screenWidth >= 3840 ||
-    screenHeight >= 2160
-  const allow8k =
-    isCapabilityUnknown ||
-    sourceWidth >= 7680 ||
-    sourceHeight >= 4320 ||
-    screenWidth >= 7680 ||
-    screenHeight >= 4320
-
-  const options = [...baseScreenResolutionOptions]
-
-  if (allow4k) {
-    options.push({ value: '4k', label: '4K' })
-  }
-
-  if (allow8k) {
-    options.push({ value: '8k', label: '8K' })
-  }
-
-  return options
+  const nativeResolution = webrtcStore.getScreenNativeResolution(userId)
+  const pixelRatio = window.devicePixelRatio || 1
+  const nativeHeight = nativeResolution?.height || Math.floor(window.screen.height * pixelRatio)
+  return getScreenResolutionOptionsForSource(nativeHeight)
 }
 
 const isCurrentUserStreamOwner = (userId: string) => chatStore.currentUser?.id === userId
@@ -513,6 +507,8 @@ const getUserCameraStream = (userId: string) => webrtcStore.userCameraStreams.ge
 
 const setScreenVideoRef = (userId: string, video: HTMLVideoElement | null) => {
   if (!video) {
+    screenVideoPlaybackCleanups.get(userId)?.()
+    screenVideoPlaybackCleanups.delete(userId)
     screenVideoElements.delete(userId)
     return
   }
@@ -521,7 +517,9 @@ const setScreenVideoRef = (userId: string, video: HTMLVideoElement | null) => {
   // video element so a 4K stream is not disturbed by unrelated reactive updates.
   if (screenVideoElements.get(userId) === video) return
 
+  screenVideoPlaybackCleanups.get(userId)?.()
   screenVideoElements.set(userId, video)
+  screenVideoPlaybackCleanups.set(userId, registerVideoPlaybackElement(video))
   video.controls = false
   syncScreenVideoAudioState(userId)
   const nextStream = getUserScreenStream(userId)
@@ -653,6 +651,8 @@ onBeforeUnmount(() => {
   window.removeEventListener('mousedown', onGlobalPointerDown)
   window.removeEventListener('contextmenu', onGlobalContextMenu)
   window.removeEventListener('keydown', onGlobalKeyDown)
+  for (const cleanup of screenVideoPlaybackCleanups.values()) cleanup()
+  screenVideoPlaybackCleanups.clear()
   if (getFullscreenElement()) {
     void exitScreenFullscreen()
   }
@@ -1942,24 +1942,24 @@ watch(
 
         <main class="flex min-h-0 flex-1 flex-col overflow-hidden bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-zinc-900/40 via-zinc-950 to-zinc-950">
         <section class="flex min-h-0 flex-1 flex-col px-6 pt-6 pb-24 md:px-8 md:pt-8">
-          <div v-if="visibleVoiceParticipants.length > 0" :class="voiceGridClass" class="grid auto-rows-fr gap-4 overflow-y-auto custom-scrollbar pr-1 md:gap-5">
+          <div v-if="visibleVoiceTiles.length > 0" :class="voiceGridClass" class="grid auto-rows-fr gap-4 overflow-y-auto custom-scrollbar pr-1 md:gap-5">
           <div
-            v-for="user in visibleVoiceParticipants"
-            :key="user.id"
+            v-for="tile in visibleVoiceTiles"
+            :key="tile.key"
             class="group relative flex flex-col overflow-hidden rounded-2xl border bg-zinc-900/80 shadow-lg transition-shadow duration-300"
-            :class="[voiceTileClass, getAvatarBadgeType(user.id, false) === 'speaking' ? 'border-green-500 ring-2 ring-inset ring-green-500/60 shadow-[0_0_20px_rgba(34,197,94,0.25)]' : 'border-white/5']"
+            :class="[voiceTileClass, getAvatarBadgeType(tile.user.id, false) === 'speaking' ? 'border-green-500 ring-2 ring-inset ring-green-500/60 shadow-[0_0_20px_rgba(34,197,94,0.25)]' : 'border-white/5']"
           >
             <div
-              v-show="getUserScreenStream(user.id)"
-              :ref="(el) => setScreenContainerRef(user.id, el)"
+              v-if="tile.kind === 'screen'"
+              :ref="(el) => setScreenContainerRef(tile.user.id, el)"
               class="screen-stream-wrapper relative h-full min-h-0 flex-1 bg-black"
-              @click="onScreenVideoClick(user.id)"
-              @contextmenu.prevent.stop="openScreenContextMenu($event, user.id)"
+              @click="onScreenVideoClick(tile.user.id)"
+              @contextmenu.prevent.stop="openScreenContextMenu($event, tile.user.id)"
             >
               <video
-                :ref="(el) => setScreenVideoTemplateRef(user.id, el)"
-                :muted="webrtcStore.isScreenStreamMuted(user.id)"
-                :volume.prop="webrtcStore.getScreenStreamVolume(user.id)"
+                :ref="(el) => setScreenVideoTemplateRef(tile.user.id, el)"
+                :muted="webrtcStore.isScreenStreamMuted(tile.user.id)"
+                :volume.prop="webrtcStore.getScreenStreamVolume(tile.user.id)"
                 autoplay
                 playsinline
                 class="screen-stream-video h-full w-full cursor-pointer bg-black object-contain"
@@ -1973,10 +1973,10 @@ watch(
                 <button
                   type="button"
                   class="screen-stream-control w-8 h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm flex items-center justify-center text-zinc-300 hover:text-white transition-colors"
-                  :aria-label="webrtcStore.isScreenStreamMuted(user.id) ? 'Unmute stream volume' : 'Mute stream volume'"
-                  @click="onToggleScreenVolumeMute(user.id, $event)"
+                  :aria-label="webrtcStore.isScreenStreamMuted(tile.user.id) ? 'Unmute stream volume' : 'Mute stream volume'"
+                  @click="onToggleScreenVolumeMute(tile.user.id, $event)"
                 >
-                  {{ getScreenVolumeIcon(user.id) }}
+                  {{ getScreenVolumeIcon(tile.user.id) }}
                 </button>
 
                 <input
@@ -1984,37 +1984,35 @@ watch(
                   min="0"
                   max="100"
                   step="1"
-                  :value="getScreenVolumePercent(user.id)"
+                  :value="getScreenVolumePercent(tile.user.id)"
                   class="screen-stream-control flex-1 h-1 accent-indigo-400 cursor-pointer"
                   aria-label="Stream volume"
-                  @input="onScreenVolumeInput(user.id, $event)"
+                  @input="onScreenVolumeInput(tile.user.id, $event)"
                   @click.stop
                 />
 
                 <span class="w-9 text-right text-[11px] text-gray-300 tabular-nums">
-                  {{ getScreenVolumePercent(user.id) }}%
+                  {{ getScreenVolumePercent(tile.user.id) }}%
                 </span>
               </div>
             </div>
             <div
-              v-if="getUserCameraStream(user.id)"
-              :class="getUserScreenStream(user.id)
-                ? 'absolute right-3 top-3 z-30 aspect-video w-28 overflow-hidden rounded-xl border border-white/15 bg-black shadow-xl sm:w-36 md:w-44'
-                : 'flex h-full min-h-0 flex-1 items-center justify-center bg-black'"
-              @contextmenu.prevent.stop="openCameraContextMenu($event, user.id)"
+              v-else-if="tile.kind === 'camera'"
+              class="flex h-full min-h-0 flex-1 items-center justify-center bg-black"
+              @contextmenu.prevent.stop="openCameraContextMenu($event, tile.user.id)"
             >
               <MediaStreamVideo
-                :stream="getUserCameraStream(user.id)"
+                :stream="getUserCameraStream(tile.user.id)"
                 class="h-full w-full bg-black object-contain"
               />
             </div>
-            <div v-show="!getUserScreenStream(user.id) && !getUserCameraStream(user.id)" class="flex h-full min-h-0 flex-1 items-center justify-center px-6 py-8">
+            <div v-else class="flex h-full min-h-0 flex-1 items-center justify-center px-6 py-8">
               <AppAvatar
-                :src="user.avatar_url"
-                :fallback="user.username"
+                :src="tile.user.avatar_url"
+                :fallback="tile.user.username"
                 wrapper-class="relative flex h-28 w-28 items-center justify-center overflow-visible rounded-full bg-zinc-800 text-4xl font-bold text-zinc-400 transition-all duration-300 md:h-32 md:w-32"
                 image-class="h-full w-full object-cover rounded-full"
-                :class="getAvatarBadgeType(user.id, false) === 'speaking' ? 'ring-4 ring-green-500 shadow-[0_0_20px_rgba(34,197,94,0.3)] bg-indigo-500/20 text-indigo-400' : 'shadow-xs'"
+                :class="getAvatarBadgeType(tile.user.id, false) === 'speaking' ? 'ring-4 ring-green-500 shadow-[0_0_20px_rgba(34,197,94,0.3)] bg-indigo-500/20 text-indigo-400' : 'shadow-xs'"
               />
             </div>
           </div>
