@@ -22,6 +22,7 @@ import {
 import { computeMessagesViewInWorker, isChatViewWorkerAvailable } from '../utils/chatViewWorkerClient'
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
 import { openExternalUrl } from '../utils/openExternalUrl'
+import { isTauri } from '../utils/isTauri'
 
 const MessageAttachmentVideoPlayer = defineAsyncComponent(() => import('../components/chat/MessageAttachmentVideoPlayer.vue'))
 const MessageReactionChip = defineAsyncComponent(() => import('../components/chat/MessageReactionChip.vue'))
@@ -401,6 +402,18 @@ const submitMessage = async () => {
   } finally {
     isSendingMessage.value = false
     chatStore.clearPendingMessageUploadProgress()
+  }
+}
+
+const useTwitchWindow = isTauri() && window.location.origin === 'http://tauri.localhost'
+
+const playTwitch = async (src: string) => {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    await invoke('open_twitch_player', { src })
+  } catch (error) {
+    console.error('Could not open Twitch player', error)
+    await openExternalUrl(src)
   }
 }
 
@@ -824,8 +837,17 @@ watch(
                   :key="`${entry.messageId}-embed-${embedIndex}`"
                   :class="embed.containerClass"
                 >
+                  <button
+                    v-if="useTwitchWindow && embed.type === 'twitch' && embed.iframeSrc"
+                    type="button"
+                    class="block w-full p-3 text-left hover:bg-[#30343b]"
+                    @click="playTwitch(embed.iframeSrc)"
+                  >
+                    <span class="block truncate text-sm font-medium text-white">{{ embed.title }}</span>
+                    <span class="text-xs text-violet-300">Play in Twitch window</span>
+                  </button>
                   <iframe
-                    v-if="embed.iframeSrc"
+                    v-else-if="embed.iframeSrc"
                     :src="embed.iframeSrc || ''"
                     :class="embed.iframeClass"
                     loading="lazy"

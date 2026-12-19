@@ -962,7 +962,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
                   image-class="w-full h-full object-cover rounded-full"
                   :class="isVoiceUserSpeaking(participant.id) ? 'ring-2 ring-green-500 ring-offset-1 ring-offset-zinc-950' : ''"
                 >
-                  <div class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border border-zinc-950" :class="getPresenceStatusColorClass(getUserPresenceStatus(getVoiceParticipantUser(participant)))"></div>
+                  <div v-if="channel.type !== 'voice'" class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border border-zinc-950" :class="getPresenceStatusColorClass(getUserPresenceStatus(getVoiceParticipantUser(participant)))"></div>
                 </AppAvatar>
                 <span class="truncate flex-1 font-medium">{{ getVoiceParticipantUser(participant).username }}</span>
                 <span v-if="channel.type === 'drive' && driveStore.getSpeedLabel(participant.id, channel.id)" class="shrink-0 text-[10px] tabular-nums text-indigo-300" title="Current GPS speed (approximate)">{{ driveStore.getSpeedLabel(participant.id, channel.id) }}</span>
@@ -1036,7 +1036,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
                   image-class="w-full h-full object-cover rounded-full"
                   :class="isVoiceUserSpeaking(participant.id) ? 'ring-2 ring-green-500 ring-offset-1 ring-offset-zinc-950' : ''"
                 >
-                  <div class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border border-zinc-950" :class="getPresenceStatusColorClass(getUserPresenceStatus(getVoiceParticipantUser(participant)))"></div>
+                  <div v-if="channel.type !== 'voice'" class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border border-zinc-950" :class="getPresenceStatusColorClass(getUserPresenceStatus(getVoiceParticipantUser(participant)))"></div>
                 </AppAvatar>
                 <span class="truncate flex-1 font-medium">{{ getVoiceParticipantUser(participant).username }}</span>
                 <span v-if="channel.type === 'drive' && driveStore.getSpeedLabel(participant.id, channel.id)" class="shrink-0 text-[10px] tabular-nums text-indigo-300" title="Current GPS speed (approximate)">{{ driveStore.getSpeedLabel(participant.id, channel.id) }}</span>

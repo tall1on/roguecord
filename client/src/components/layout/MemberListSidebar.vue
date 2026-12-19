@@ -34,6 +34,25 @@ const canModerateMembers = computed(() => chatStore.currentUserHasPermission('mo
 
 const assignableRoles = computed(() => chatStore.getAssignableRoles())
 
+const memberPageSize = 50
+const memberLimit = ref(memberPageSize)
+const memberScroller = ref<HTMLElement | null>(null)
+const pageEnd = ref<HTMLElement | null>(null)
+
+watch([() => chatStore.activeConnectionId, () => chatStore.server?.id], () => {
+  memberLimit.value = memberPageSize
+  if (memberScroller.value) memberScroller.value.scrollTop = 0
+})
+
+watch(pageEnd, (target, _, onCleanup) => {
+  if (!target) return
+  const observer = new IntersectionObserver(([entry]) => {
+    if (entry?.isIntersecting && target === pageEnd.value) memberLimit.value += memberPageSize
+  }, { root: memberScroller.value, rootMargin: '0px 0px 300px' })
+  observer.observe(target)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
+
 const memberViewInput = computed<ChatViewMembersInput>(() => ({
   users: chatStore.users.map((user) => toChatViewUser(user)),
   roleContext: createChatViewRoleContext(chatStore.serverRoles),
@@ -117,6 +136,7 @@ type ResolvedMemberGroup = {
   roleId: string
   heading: string
   color: string
+  total: number
   members: ResolvedMember[]
 }
 
@@ -133,11 +153,14 @@ const resolveMembers = (memberIds: readonly string[], list: ChatViewMemberListVi
   return result
 }
 
-const onlineGroups = computed<ResolvedMemberGroup[]>(() => {
+const visibleMembers = computed(() => {
   const list = memberListView.value
   const groups: ResolvedMemberGroup[] = []
+  let remaining = memberLimit.value
   for (const group of list.groups) {
-    const members = resolveMembers(group.memberIds, list)
+    if (!remaining) break
+    const members = resolveMembers(group.memberIds.slice(0, remaining), list)
+    remaining -= members.length
     if (members.length === 0) {
       continue
     }
@@ -146,15 +169,14 @@ const onlineGroups = computed<ResolvedMemberGroup[]>(() => {
       roleId: group.roleId,
       heading: firstView?.roleHeading || group.heading,
       color: firstView?.roleColor || '#71717a',
+      total: group.memberIds.length,
       members
     })
   }
-  return groups
-})
-
-const offlineMembers = computed<ResolvedMember[]>(() => {
-  const list = memberListView.value
-  return resolveMembers(list.offlineMemberIds, list)
+  return {
+    groups,
+    offline: resolveMembers(list.offlineMemberIds.slice(0, remaining), list)
+  }
 })
 
 const canModerate = (user: User) => chatStore.canManageTargetUser(user, 'moderate_members') && canModerateMembers.value
@@ -308,10 +330,10 @@ onUnmounted(() => {
 
 <template>
   <aside v-if="chatStore.isConnected && chatStore.activeChannelId" class="w-70 bg-zinc-950 flex flex-col shrink-0 border-l border-white/5">
-    <div class="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
-      <div v-for="group in onlineGroups" :key="group.roleId">
+    <div ref="memberScroller" class="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
+      <div v-for="group in visibleMembers.groups" :key="group.roleId">
         <h3 class="text-xs font-bold uppercase tracking-widest mb-3 px-2" :style="{ color: group.color }">
-          {{ group.heading }} — {{ group.members.length }}
+          {{ group.heading }} — {{ group.total }}
         </h3>
         <div class="space-y-0.5">
           <div
@@ -336,13 +358,13 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <div v-if="offlineMembers.length > 0">
+      <div v-if="visibleMembers.offline.length > 0">
         <h3 class="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-3 px-2">
-          Offline — {{ offlineMembers.length }}
+          Offline — {{ memberListView.offlineMemberIds.length }}
         </h3>
         <div class="space-y-0.5">
           <div
-            v-for="member in offlineMembers"
+            v-for="member in visibleMembers.offline"
             :key="member.user.id"
             class="flex items-center px-2 py-1.5 hover:bg-zinc-900/80 rounded-lg cursor-pointer group opacity-60 hover:opacity-100 transition-all duration-200"
             @contextmenu="openContextMenu($event, member.user)"
@@ -362,6 +384,7 @@ onUnmounted(() => {
           </div>
         </div>
       </div>
+      <div v-if="memberLimit < chatStore.users.length" :key="memberLimit" ref="pageEnd" class="h-px" aria-hidden="true"></div>
     </div>
 
     <div
