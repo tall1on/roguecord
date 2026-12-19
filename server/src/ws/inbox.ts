@@ -3,7 +3,6 @@ import { db } from '../db';
 import { keyId, verifyAuthSignature } from '../authKeys';
 import type { ClientConnection } from './connectionManager';
 
-const day = 86400000;
 const guild = new Map<ClientConnection, { uid: string; key: string }>();
 const sessions = new Map<ClientConnection, string>();
 const devices = new WeakMap<ClientConnection, string>();
@@ -54,10 +53,6 @@ export function disconnectInbox(client: ClientConnection) {
   challenges.delete(client);
 }
 
-setInterval(() => {
-  void run('DELETE FROM dm_queue WHERE expires<=?', Date.now()).catch(console.error);
-}, 60000).unref();
-
 // Dedicated inbox sockets never acquire a guild userId or change voice/presence.
 export async function handleInbox(client: ClientConnection, type: string, p: any) {
   const auth = guild.get(client);
@@ -92,15 +87,14 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
     if (!member || !await verifyAuthSignature(member.publicKey, Buffer.from(challenge), p.signature)) {
       return client.ws.close(4003, 'Not enrolled');
     }
-    const [stock] = await rows<Stock>('SELECT * FROM dm_prekeys WHERE owner=?', p.id);
+    const [stock] = await rows<Stock>('SELECT * FROM dm_prekeys WHERE owner=? AND device=?', p.id, device);
     if (client.ws.readyState !== 1) return;
-    if (stock && stock.device !== device) return client.ws.close(4004, 'Different inbox device');
     if (device) devices.set(client, device);
     sessions.set(client, p.id);
     send(client, 'directory', await rows(directory));
     if (device && (!stock || stock.used >= 12)) send(client, 'refill', {});
-    const pending = await rows(`SELECT sender, id, body FROM dm_queue WHERE recipient=? AND expires>?
-      AND sender IN (SELECT fingerprint FROM ${members}) ORDER BY rowid`, p.id, Date.now());
+    const pending = await rows(`SELECT sender, id, body FROM dm_queue WHERE recipient=? AND device=?
+      AND sender IN (SELECT fingerprint FROM ${members}) ORDER BY rowid`, p.id, device ?? '');
     if (sessions.get(client) !== p.id) return;
     for (const packet of pending) send(client, 'packet', packet);
     return;
@@ -116,15 +110,10 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
       || sessions.get(client) !== sender) return;
     const changed = await run(`INSERT INTO dm_prekeys(owner,device,batch,signature)
       SELECT fingerprint,?,?,? FROM dm_members WHERE fingerprint=?
-      ON CONFLICT(owner) DO UPDATE SET batch=excluded.batch, signature=excluded.signature, used=0
-      WHERE device=excluded.device AND used>=12 AND batch<>excluded.batch`, device, batch, p.signature, sender);
+      ON CONFLICT(owner,device) DO UPDATE SET batch=excluded.batch, signature=excluded.signature, used=0
+      WHERE used>=12 AND batch<>excluded.batch`, device, batch, p.signature, sender);
     if (changed) {
-      for (const [other, owner] of sessions) {
-        if (owner !== sender || devices.get(other) === device) continue;
-        sessions.delete(other);
-        other.ws.close(4004, 'Different inbox device');
-      }
-      broadcast('member', (await rows(`${directory} WHERE fingerprint=?`, sender))[0]);
+      broadcast('member', (await rows(`${directory} WHERE fingerprint=? AND device=?`, sender, device))[0]);
     }
     return;
   }
@@ -133,37 +122,45 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
     if (member) await revokeInbox(member.uid);
     return;
   }
-  if (!valid(p?.peer) || sender === p.peer) return;
+  if (!valid(p?.peer) || (sender === p.peer && !device)) return;
   const peer = p.peer;
+  const required = sender === peer ? 1 : 2;
+  if (sender === peer && p.device === device && (type === 'dm:claim' || type === 'dm:send')) return;
   if (type === 'dm:claim' && device && curveKey(p.device)) {
     const [stock] = await rows<Stock>(`UPDATE dm_prekeys SET used=used+1 WHERE owner=? AND device=? AND used<16
-      AND (SELECT count(*) FROM ${members} WHERE fingerprint IN (?,?))=2 RETURNING *`, peer, p.device, peer, sender);
-    if (stock?.used === 12) for (const [target, owner] of sessions) if (owner === peer) send(target, 'refill', {});
+      AND (SELECT count(*) FROM ${members} WHERE fingerprint IN (?,?))=? RETURNING *`, peer, p.device, peer, sender, required);
+    if (stock?.used === 12) for (const [target, owner] of sessions) {
+      if (owner === peer && devices.get(target) === p.device) send(target, 'refill', {});
+    }
     return send(client, 'claimed', { peer, stock });
   }
   if (type === 'dm:key') return send(client, 'key', { peer, bundle: (await rows(bundle, peer))[0] });
   if (!valid(p.id)) return;
   const id = p.id;
   if (type === 'dm:ack') {
-    await run('DELETE FROM dm_queue WHERE sender=? AND recipient=? AND id=?', peer, sender, id);
+    await run('DELETE FROM dm_queue WHERE sender=? AND recipient=? AND id=? AND device=?', peer, sender, id, device ?? '');
     return;
   }
   if (type !== 'dm:send' || typeof p.body !== 'string' || p.body.length > 49152 || !/^[A-Za-z0-9+/=]+$/.test(p.body)) return;
-  const expires = Date.now() + day;
+  const destination = device && curveKey(p.device) ? p.device : '';
+  if (device && !destination) return;
+  const enrolled = device
+    ? 'EXISTS (SELECT 1 FROM dm_prekeys WHERE owner=? AND device=?)'
+    : 'NOT EXISTS (SELECT 1 FROM dm_prekeys WHERE owner=?)';
+  const endpoints = device ? [sender, device, peer, destination] : [sender, peer];
   // Admission and capacity checks are atomic, including concurrent sends and leave.
-  const inserted = await run(`INSERT OR IGNORE INTO dm_queue SELECT ?,?,?,?,?
-    WHERE (SELECT count(*) FROM ${members} WHERE fingerprint IN (?,?))=2
-    AND (SELECT device FROM dm_prekeys WHERE owner=?) IS ?
-    AND (SELECT device FROM dm_prekeys WHERE owner=?) IS ?
+  const inserted = await run(`INSERT OR IGNORE INTO dm_queue(sender,recipient,id,body,device) SELECT ?,?,?,?,?
+    WHERE (SELECT count(*) FROM ${members} WHERE fingerprint IN (?,?))=?
+    AND ${enrolled} AND ${enrolled}
     AND (SELECT count(*) FROM dm_queue WHERE sender=?)<512
     AND (SELECT count(*) FROM dm_queue WHERE recipient=?)<512`,
-    sender, peer, id, p.body, expires, sender, peer, sender, device ?? null, peer, device ? (curveKey(p.device) ? p.device : '') : null, sender, peer);
+    sender, peer, id, p.body, destination, sender, peer, required, ...endpoints, sender, peer);
   if (!inserted) {
-    const [existing] = await rows<{expires: number}>('SELECT expires FROM dm_queue WHERE sender=? AND recipient=? AND id=?', sender, peer, id);
-    const full = (await rows(`SELECT 1 FROM ${members} WHERE fingerprint IN (?,?)`, sender, peer)).length === 2;
-    return send(client, 'status', { id, peer, expires: existing?.expires, error: existing ? undefined : full ? 'Inbox full' : 'No route to user' });
+    const [existing] = await rows('SELECT 1 FROM dm_queue WHERE sender=? AND recipient=? AND id=? AND device=?', sender, peer, id, destination);
+    const full = (await rows(`SELECT 1 FROM ${members} WHERE fingerprint IN (?,?)`, sender, peer)).length === required;
+    return send(client, 'status', { id, peer, device: destination, accepted: !!existing, error: existing ? undefined : full ? 'Inbox full' : 'No route to user' });
   }
-  send(client, 'status', { id, peer, expires });
+  send(client, 'status', { id, peer, device: destination, accepted: true });
   for (const [target, owner] of sessions) {
     if (owner === peer && devices.get(target) === (device ? p.device : undefined)) send(target, 'packet', { sender, id, body: p.body });
   }

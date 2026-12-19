@@ -73,11 +73,12 @@ model dm_members {
 }
 
 model dm_prekeys {
-  owner     String @id
+  owner     String
   device    String
   batch     String
   signature String
   used      Int    @default(0)
+  @@id([owner, device])
 }
 
 model dm_queue {
@@ -85,11 +86,9 @@ model dm_queue {
   recipient String
   id        String
   body      String
-  expires   BigInt
-
-  @@id([sender, recipient, id])
-  @@index([expires], map: "dm_expiry")
-  @@index([recipient, expires], map: "dm_inbox")
+  device    String @default("")
+  @@id([sender, recipient, id, device])
+  @@index([recipient, device], map: "dm_inbox")
 }
 
 model drive_geocode_cache {

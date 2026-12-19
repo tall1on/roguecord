@@ -58,7 +58,8 @@ const conversations = computed(() => {
 })
 const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
-const failed = (state: string) => !['Pending', 'Accepted', 'Delivered', 'Read'].includes(state)
+const waiting = (state: string) => state === 'Pending' || state === 'Waiting for a secure device'
+const failed = (state: string) => !waiting(state) && !['Accepted', 'Delivered', 'Read'].includes(state)
 
 function selectThread(key: string) {
   inbox.activeThread = key
@@ -208,7 +209,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
       <template v-if="!inbox.activeThread">
         <section class="flex flex-col min-h-0 flex-1 p-4 sm:p-6">
           <h3 class="font-bold text-lg">New conversation</h3>
-          <p class="text-zinc-400 mt-1 mb-4">Message someone from a shared server, or select up to nine people for a group.</p>
+          <p class="text-zinc-400 mt-1 mb-4">Message people from a shared server, even when they’re offline. Select up to nine people for a group.</p>
           <label class="flex gap-2 items-center bg-zinc-950 rounded-lg px-3 py-2.5 focus-within:ring-1 ring-indigo-400"><Search :size="16" class="text-zinc-500" /><input v-model="query" class="min-w-0 flex-1 outline-none" placeholder="Search names or fingerprints" aria-label="Find people" /></label>
           <div v-if="picked.length" class="flex gap-2 flex-wrap mt-3">
             <button v-for="id in picked" :key="id" class="flex items-center gap-2 rounded-md bg-indigo-500/15 text-indigo-200 text-xs px-2 py-1 max-w-full" @click="picked = picked.filter(p => p !== id)"><span class="truncate">{{ name(id) }}</span><X :size="14" /></button>
@@ -235,7 +236,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
               <div class="mx-4 sm:mx-6 py-5 mb-2 border-b border-white/5">
                 <div class="grid place-items-center size-14 rounded-full bg-indigo-500/15 text-indigo-300 mb-3"><component :is="group ? Users : AtSign" :size="28" /></div>
                 <h3 class="text-2xl font-bold break-words">{{ heading }}</h3>
-                <p class="text-zinc-400 mt-1 text-xs leading-5">End-to-end encrypted. History stays on this device. Undelivered messages expire after 24 hours.</p>
+                <p class="text-zinc-400 mt-1 text-xs leading-5">End-to-end encrypted. Each registered device gets its own copy. The server keeps encrypted copies until delivery or removal from the server.</p>
               </div>
               <article v-for="letter in messages" :key="letter.sender + letter.id" :data-letter="`${letter.sender}:${letter.id}`" class="flex gap-3 px-4 sm:px-6 py-2 hover:bg-white/[0.025]">
                 <span class="avatar" :class="{ 'bg-zinc-700 text-white': letter.sender === me }">{{ name(letter.sender, letter).charAt(0).toUpperCase() }}</span>
@@ -245,7 +246,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
                   <img v-if="letter.image" :src="letter.image" alt="Attached image" class="my-1 max-w-full max-h-80 rounded-lg" />
                   <div class="flex flex-wrap gap-x-3 gap-y-1">
                     <span v-for="(delivery, peer) in letter.delivery" :key="peer" class="flex items-center gap-1 text-[11px] break-all" :class="delivery.state === 'Read' ? 'text-indigo-300' : failed(delivery.state) ? 'text-red-300' : 'text-zinc-400'">
-                      <component v-if="!failed(delivery.state)" :is="delivery.state === 'Pending' ? Clock3 : delivery.state === 'Accepted' ? Check : CheckCheck" :size="13" />
+                      <component v-if="!failed(delivery.state)" :is="waiting(delivery.state) ? Clock3 : delivery.state === 'Accepted' ? Check : CheckCheck" :size="13" />
                       <span v-if="group">{{ name(peer, letter) }}:</span>{{ delivery.state === 'Accepted' ? 'Accepted by Roguecord' : delivery.state }}
                       <button v-if="failed(delivery.state)" class="underline" @click="inbox.submit({ type: 'retry', id: letter.id, peer })">Retry</button>
                     </span>
