@@ -110,8 +110,8 @@ ENV NODE_ENV=production \
 
 # HTTP/WS port.
 EXPOSE 1337
-# WebRTC (mediasoup) UDP/TCP port range used by createWebRtcTransport.
-EXPOSE 10000-10100
+# WebRTC (mediasoup) UDP-only port range used by createWebRtcTransport.
+EXPOSE 10000-10100/udp
 
 # tini reaps zombies and forwards signals (mediasoup spawns worker processes).
 ENTRYPOINT ["/usr/bin/tini", "--"]

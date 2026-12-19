@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch, type ComponentPublicInstance } from 'vue'
-import { ArrowLeft, Camera, CameraOff, Car, Check, Crosshair, Flag, Headphones, LocateFixed, MapPin, Mic, MicOff, Navigation, PhoneOff, Route, RotateCw, Search, Trophy, X } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { ArrowLeft, Camera, CameraOff, Car, Crosshair, Flag, Headphones, LocateFixed, MapPin, Mic, MicOff, Navigation, PhoneOff, Route, RotateCw, Search, Trophy, X } from 'lucide-vue-next'
 import type { CircleMarker, LatLngBounds, Map as LeafletMap, Marker as LeafletMarker, Polyline } from 'leaflet'
 import { useChatStore } from '../../stores/chat'
 import { useWebRtcStore } from '../../stores/webrtc'
@@ -108,15 +108,6 @@ const openTrackEditor = (track: DriveTrack | null) => { editingTrack.value = tra
 const handleTrackSaved = () => { trackEditorOpen.value = false; editingTrack.value = null }
 const toggleCameraShare = () => webrtcStore.cameraProducer ? webrtcStore.stopCameraShare() : webrtcStore.startCameraShare()
 const rotateCamera = () => { webrtcStore.rotateCamera() }
-const confirmCameraRotation = () => { void webrtcStore.confirmCameraRotation() }
-const cancelCameraRotation = () => { webrtcStore.cancelCameraRotation() }
-// The preview plays the rotated canvas output, which is exactly what gets published and recorded.
-const setCameraPreviewVideo = (element: Element | ComponentPublicInstance | null) => {
-  if (!(element instanceof HTMLVideoElement)) return
-  const stream = webrtcStore.cameraSharePreviewStream
-  if (element.srcObject !== stream) element.srcObject = stream
-  if (stream) void element.play().catch(() => {})
-}
 const trackRecording = useTrackRecording({
   getChannelId: () => props.channelId,
   isJoined: () => isJoined.value,
@@ -701,7 +692,7 @@ onMounted(async () => {
     if (disposed || !mapElement.value) return
     map = leaflet.map(mapElement.value, {
       zoomControl: true, attributionControl: false, minZoom: -10, zoomSnap: 0,
-      rotate: true, bearing: 0, rotateControl: false, touchRotate: false, shiftKeyRotate: false
+      rotate: true, bearing: 0, rotateControl: false, touchRotate: false, shiftKeyRotate: false, pitchDrag: false
     }).setView([20, 0], 2)
     leaflet.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
       minZoom: -10,
@@ -824,10 +815,10 @@ onBeforeUnmount(() => {
     >
       <div v-show="cameraPhoneLayout || cameraView === 'map' || cameraView === 'split'" class="drive-map-area relative min-h-0 min-w-0 flex-1 isolate">
         <div ref="mapElement" class="drive-map absolute inset-0 z-0" aria-label="Dark OpenStreetMap showing participant GPS locations" />
-        <div v-show="navPanelOpen" id="drive-navigation-panel" ref="navigationElement" class="drive-navigation absolute left-14 right-3 top-3 z-20 max-h-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-white/10 bg-zinc-950/95 p-3 shadow-xl backdrop-blur md:right-auto md:w-80" @pointerdown.stop @dblclick.stop @wheel.stop>
+        <div v-show="navPanelOpen" id="drive-navigation-panel" ref="navigationElement" class="drive-navigation absolute left-14 right-3 top-3 z-20 max-h-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-white/10 bg-zinc-950/95 p-3 shadow-xl backdrop-blur-sm md:right-auto md:w-80" @pointerdown.stop @dblclick.stop @wheel.stop>
           <form class="flex items-center gap-2" @submit.prevent="searchAddress">
             <label for="drive-destination-address" class="sr-only">Destination address</label>
-            <input id="drive-destination-address" v-model="addressQuery" type="search" maxlength="250" placeholder="Destination address" autocomplete="off" class="min-w-0 flex-1 rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-white outline-none placeholder:text-zinc-500 focus:border-indigo-400" :class="phoneLayout ? 'min-h-11 text-base' : 'text-xs'" />
+            <input id="drive-destination-address" v-model="addressQuery" type="search" maxlength="250" placeholder="Destination address" autocomplete="off" class="min-w-0 flex-1 rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-white outline-hidden placeholder:text-zinc-500 focus:border-indigo-400" :class="phoneLayout ? 'min-h-11 text-base' : 'text-xs'" />
             <button type="submit" class="inline-flex shrink-0 items-center justify-center rounded-lg bg-indigo-600 p-2 text-white hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50" :class="phoneLayout ? 'h-11 w-11' : ''" :disabled="isSearching || addressQuery.trim().length < 2" :aria-label="isSearching ? 'Searching for address' : 'Search address'"><Search class="h-4 w-4" :class="isSearching ? 'animate-pulse' : ''" /></button>
           </form>
           <p v-if="searchError" class="mt-2 text-xs text-amber-300" role="alert">{{ searchError }}</p>
@@ -837,14 +828,14 @@ onBeforeUnmount(() => {
           <div v-if="destination" class="mt-3 flex items-start gap-2 border-t border-white/10 pt-2">
             <Flag class="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <p class="min-w-0 flex-1 text-xs leading-relaxed text-zinc-200">{{ destination.label }}</p>
-            <button type="button" class="shrink-0 rounded p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white disabled:opacity-50" :disabled="!isJoined || isSettingDestination" aria-label="Clear destination" title="Clear the destination for everyone in the room" @click="changeDestination(null)"><X class="h-3.5 w-3.5" /></button>
+            <button type="button" class="shrink-0 rounded-sm p-1 text-zinc-400 hover:bg-zinc-800 hover:text-white disabled:opacity-50" :disabled="!isJoined || isSettingDestination" aria-label="Clear destination" title="Clear the destination for everyone in the room" @click="changeDestination(null)"><X class="h-3.5 w-3.5" /></button>
           </div>
           <p v-if="isSettingDestination" class="mt-2 text-[11px] text-indigo-300" role="status">Updating room destination...</p>
           <p v-else-if="destination" class="mt-2 text-[10px] text-zinc-500">Shared with everyone in this room.</p>
           <p v-if="destination && isJoined" class="mt-2 text-[11px] text-zinc-400" role="status">{{ routes.size }}/{{ visibleLocations.length }} street routes<span v-if="isRouting">, updating...</span></p>
           <div v-if="routingErrors.length" class="mt-2 max-h-24 space-y-1 overflow-y-auto" role="alert"><p v-for="entry in routingErrors" :key="entry.userId" class="text-xs text-amber-300">{{ entry.username }}: {{ entry.error }}</p></div>
         </div>
-        <div v-show="tracksPanelOpen && !isPhoneLayout" :id="isPhoneLayout ? undefined : 'drive-tracks-panel'" class="drive-tracks absolute left-14 right-3 top-3 z-20 max-h-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-white/10 bg-zinc-950/95 p-3 shadow-xl backdrop-blur md:left-auto md:right-3 md:w-96" @pointerdown.stop @dblclick.stop @wheel.stop>
+        <div v-show="tracksPanelOpen && !isPhoneLayout" :id="isPhoneLayout ? undefined : 'drive-tracks-panel'" class="drive-tracks absolute left-14 right-3 top-3 z-20 max-h-[calc(100%-1.5rem)] overflow-y-auto rounded-xl border border-white/10 bg-zinc-950/95 p-3 shadow-xl backdrop-blur-sm md:left-auto md:right-3 md:w-96" @pointerdown.stop @dblclick.stop @wheel.stop>
           <div class="mb-2 flex items-center gap-2">
             <Route class="h-4 w-4 shrink-0 text-indigo-400" />
             <h3 class="min-w-0 flex-1 text-xs font-bold uppercase tracking-wider text-zinc-300">Server tracks</h3>
@@ -852,14 +843,14 @@ onBeforeUnmount(() => {
           </div>
           <DriveTracksContent :channel-id="channelId" :joined="isJoined" :active-track="activeTrack" :active-run="activeRun" @edit="openTrackEditor" />
         </div>
-        <div v-if="trackMode && activeTrack" class="drive-track-hud pointer-events-none absolute inset-x-3 bottom-3 z-10 mx-auto max-w-md rounded-xl border border-indigo-500/30 bg-zinc-950/90 px-3 py-2 text-center shadow-xl backdrop-blur">
+        <div v-if="trackMode && activeTrack" class="drive-track-hud pointer-events-none absolute inset-x-3 bottom-3 z-10 mx-auto max-w-md rounded-xl border border-indigo-500/30 bg-zinc-950/90 px-3 py-2 text-center shadow-xl backdrop-blur-sm">
           <p class="truncate text-xs font-bold text-white">{{ activeTrack.name }}</p>
           <p class="mt-0.5 text-[11px] text-zinc-300">
             <template v-if="trackNextGate">Next: {{ trackNextGate.name }}<span v-if="trackNextGateDistance !== null"> · {{ formatDistance(trackNextGateDistance) }}</span> · </template>
             <span v-if="trackStarted">{{ formatDuration(trackElapsedMs) }}</span><span v-else>heading to start</span><span v-if="activeRun?.avg_speed_mps"> · avg {{ (activeRun.avg_speed_mps * 3.6).toFixed(1) }} km/h</span>
           </p>
         </div>
-        <div v-if="((!visibleLocations.length && !destination && !activeTrack) || mapError)" class="pointer-events-none absolute inset-x-4 bottom-4 z-10 mx-auto max-w-md rounded-xl border border-white/10 bg-zinc-950/90 p-4 text-center shadow-xl backdrop-blur">
+        <div v-if="((!visibleLocations.length && !destination && !activeTrack) || mapError)" class="pointer-events-none absolute inset-x-4 bottom-4 z-10 mx-auto max-w-md rounded-xl border border-white/10 bg-zinc-950/90 p-4 text-center shadow-xl backdrop-blur-sm">
           <MapPin class="mx-auto mb-2 h-6 w-6 text-indigo-400" />
           <p class="text-sm font-medium text-white">{{ mapError || (isJoined ? 'Waiting for shared GPS locations' : 'Join to see and share live locations') }}</p>
           <p class="mt-1 text-xs text-zinc-400">Voice works even if you do not share your location. The map always fits all known positions.</p>
@@ -961,54 +952,6 @@ onBeforeUnmount(() => {
       </div>
     </div>
     <TrackEditor v-if="trackEditorOpen" :track="editingTrack" @close="trackEditorOpen = false" @saved="handleTrackSaved" />
-    <div
-      v-if="webrtcStore.cameraSharePreviewing"
-      class="absolute inset-0 z-50 flex flex-col bg-black/95"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Confirm camera orientation"
-    >
-      <header class="flex shrink-0 items-center gap-3 border-b border-white/10 px-4 py-3">
-        <Camera class="h-5 w-5 shrink-0 text-indigo-400" />
-        <div class="min-w-0 flex-1">
-          <h3 class="truncate font-bold text-white">Camera orientation</h3>
-          <p class="text-xs text-zinc-400">Rotate until the picture looks upright, then confirm.</p>
-        </div>
-      </header>
-      <div class="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-black p-3">
-        <video
-          :ref="setCameraPreviewVideo"
-          autoplay
-          muted
-          playsinline
-          class="max-h-full max-w-full bg-black object-contain"
-        />
-      </div>
-      <footer class="flex shrink-0 flex-wrap items-center gap-2 border-t border-white/10 px-4 py-3">
-        <button
-          type="button"
-          class="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg border border-white/10 bg-zinc-900 px-4 text-sm font-semibold text-zinc-100 transition-colors hover:bg-zinc-800"
-          :aria-label="`Rotate camera 90 degrees, currently ${webrtcStore.cameraShareRotation} degrees`"
-          @click="rotateCamera"
-        >
-          <RotateCw class="h-4 w-4" /> Rotate 90&deg; ({{ webrtcStore.cameraShareRotation }}&deg;)
-        </button>
-        <button
-          type="button"
-          class="inline-flex min-h-11 flex-1 items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 text-sm font-semibold text-white transition-colors hover:bg-indigo-500"
-          @click="confirmCameraRotation"
-        >
-          <Check class="h-4 w-4" /> Use this
-        </button>
-        <button
-          type="button"
-          class="inline-flex min-h-11 items-center justify-center rounded-lg border border-white/10 px-4 text-sm font-semibold text-zinc-300 transition-colors hover:bg-zinc-800"
-          @click="cancelCameraRotation"
-        >
-          Cancel
-        </button>
-      </footer>
-    </div>
   </section>
 </template>
 

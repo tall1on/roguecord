@@ -28,7 +28,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div v-if="visible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+  <div v-if="visible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs">
     <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[440px] max-w-[95vw] max-h-[95vh] overflow-y-auto">
       <h2 class="text-xl font-bold text-white mb-6">{{ title }}</h2>
 
@@ -91,7 +91,7 @@ const emit = defineEmits<{
           <input
             v-model="channelName"
             type="text"
-            class="w-full bg-transparent text-white py-2.5 pr-3 focus:outline-none text-sm placeholder:text-zinc-600 font-medium"
+            class="w-full bg-transparent text-white py-2.5 pr-3 focus:outline-hidden text-sm placeholder:text-zinc-600 font-medium"
             :placeholder="namePlaceholder"
             @keyup.enter="emit('create')"
           />
@@ -102,7 +102,7 @@ const emit = defineEmits<{
             <input
               v-model="channelFeedUrl"
               type="url"
-              class="w-full bg-transparent text-white p-2.5 focus:outline-none text-sm placeholder:text-zinc-600 font-medium"
+              class="w-full bg-transparent text-white p-2.5 focus:outline-hidden text-sm placeholder:text-zinc-600 font-medium"
               placeholder="https://example.com/feed.xml"
               @keyup.enter="emit('create')"
             />
@@ -115,7 +115,7 @@ const emit = defineEmits<{
 
       <div class="flex justify-end gap-3 pt-4 border-t border-white/5">
         <button class="text-zinc-400 hover:text-white text-sm font-medium px-4 py-2 transition-colors duration-200" @click="visible = false">Cancel</button>
-        <button class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2 rounded-lg text-sm font-medium transition-colors duration-200 shadow-sm" @click="emit('create')">{{ createLabel }}</button>
+        <button class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2 rounded-lg text-sm font-medium transition-colors duration-200 shadow-xs" @click="emit('create')">{{ createLabel }}</button>
       </div>
     </div>
   </div>

@@ -17,13 +17,11 @@ class ConnectionManager {
   addClient(ws: WebSocket, ipAddress?: string): ClientConnection {
     const client: ClientConnection = { ws, isAlive: true, ipAddress };
     this.clients.add(client);
-    console.log(`[WS DEBUG] Client added. Total clients: ${this.clients.size}`);
     return client;
   }
 
   removeClient(client: ClientConnection) {
     this.clients.delete(client);
-    console.log(`[WS DEBUG] Client removed. Total clients: ${this.clients.size}`);
   }
 
   getClients(): Set<ClientConnection> {
@@ -33,7 +31,6 @@ class ConnectionManager {
   setUserId(client: ClientConnection, userId: string) {
     client.identityVersion = (client.identityVersion || 0) + 1;
     client.userId = userId;
-    console.log(`[WS DEBUG] Client authenticated as user: ${userId}`);
   }
 
   getOnlineUserIds(): string[] {

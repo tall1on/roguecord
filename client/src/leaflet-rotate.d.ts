@@ -7,6 +7,7 @@ declare module 'leaflet' {
     rotateControl?: boolean | Record<string, unknown>
     touchRotate?: boolean
     shiftKeyRotate?: boolean
+    pitchDrag?: boolean
   }
 
   interface Map {

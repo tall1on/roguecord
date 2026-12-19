@@ -207,14 +207,14 @@ onBeforeUnmount(() => {
         <div class="relative min-h-0 flex-1 md:min-h-72">
           <div ref="mapElement" class="track-editor-map absolute inset-0" :aria-label="viewOnly ? 'Track map' : 'Track planning map'" />
           <p v-if="mapError" class="absolute inset-0 flex items-center justify-center bg-zinc-950/90 p-4 text-center text-sm text-amber-300">{{ mapError }}</p>
-          <div class="pointer-events-none absolute left-2 top-2 z-10 rounded-lg bg-zinc-950/80 px-2.5 py-1 text-xs font-semibold text-zinc-200 backdrop-blur">Distance: {{ distanceLabel }}</div>
+          <div class="pointer-events-none absolute left-2 top-2 z-10 rounded-lg bg-zinc-950/80 px-2.5 py-1 text-xs font-semibold text-zinc-200 backdrop-blur-sm">Distance: {{ distanceLabel }}</div>
         </div>
         <aside class="drive-track-scroll flex w-full shrink-0 flex-col gap-3 overflow-y-auto border-t border-white/5 p-3 md:w-80 md:border-l md:border-t-0">
           <div>
             <label for="track-editor-name" class="mb-1 block text-xs font-bold uppercase tracking-wider text-zinc-400">Track name</label>
             <p v-if="viewOnly" class="truncate text-sm font-semibold text-white">{{ name || 'Untitled track' }}</p>
             <template v-else>
-              <input id="track-editor-name" v-model="name" type="text" :maxlength="80" :disabled="!!props.track" placeholder="Mountain loop" class="w-full rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white outline-none placeholder:text-zinc-500 focus:border-indigo-400 disabled:opacity-60" />
+              <input id="track-editor-name" v-model="name" type="text" :maxlength="80" :disabled="!!props.track" placeholder="Mountain loop" class="w-full rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-sm text-white outline-hidden placeholder:text-zinc-500 focus:border-indigo-400 disabled:opacity-60" />
               <p v-if="props.track" class="mt-1 text-[11px] text-zinc-500">Saving creates a new version of “{{ displayTrackBaseName(props.track.name) }}” (V{{ props.track.version + 1 }}).</p>
             </template>
             <p v-if="viewOnly && props.track" class="mt-1 text-[11px] text-zinc-500">Version {{ props.track.version }} · {{ props.track.up }} up · {{ props.track.down }} down</p>
@@ -226,21 +226,21 @@ onBeforeUnmount(() => {
             <div class="flex items-center gap-2 rounded-lg border border-white/10 px-2 py-1.5 text-xs text-zinc-300">
               <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-green-500 text-[10px] font-bold text-white">S</span>
               <span class="min-w-0 flex-1 truncate">{{ start ? `${start.latitude.toFixed(5)}, ${start.longitude.toFixed(5)}` : 'Not set' }}</span>
-              <button v-if="!viewOnly && start" type="button" class="rounded p-1 text-zinc-500 hover:text-red-400" aria-label="Remove start" @click="start = null"><Trash2 class="h-3.5 w-3.5" /></button>
+              <button v-if="!viewOnly && start" type="button" class="rounded-sm p-1 text-zinc-500 hover:text-red-400" aria-label="Remove start" @click="start = null"><Trash2 class="h-3.5 w-3.5" /></button>
             </div>
             <div v-for="(checkpoint, index) in checkpoints" :key="checkpoint.id" class="flex items-center gap-2 rounded-lg border border-white/10 px-2 py-1.5 text-xs text-zinc-300">
               <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-indigo-400 text-[10px] font-bold text-white">{{ index + 1 }}</span>
               <span class="min-w-0 flex-1 truncate">{{ viewOnly && checkpoint.name ? checkpoint.name : `${checkpoint.latitude.toFixed(5)}, ${checkpoint.longitude.toFixed(5)}` }}</span>
               <template v-if="!viewOnly">
-                <button type="button" class="rounded p-1 text-zinc-500 hover:text-white disabled:opacity-30" :disabled="index === 0" aria-label="Move checkpoint up" @click="moveCheckpoint(index, -1)"><ChevronUp class="h-3.5 w-3.5" /></button>
-                <button type="button" class="rounded p-1 text-zinc-500 hover:text-white disabled:opacity-30" :disabled="index === checkpoints.length - 1" aria-label="Move checkpoint down" @click="moveCheckpoint(index, 1)"><ChevronDown class="h-3.5 w-3.5" /></button>
-                <button type="button" class="rounded p-1 text-zinc-500 hover:text-red-400" aria-label="Remove checkpoint" @click="removeCheckpoint(checkpoint.id)"><Trash2 class="h-3.5 w-3.5" /></button>
+                <button type="button" class="rounded-sm p-1 text-zinc-500 hover:text-white disabled:opacity-30" :disabled="index === 0" aria-label="Move checkpoint up" @click="moveCheckpoint(index, -1)"><ChevronUp class="h-3.5 w-3.5" /></button>
+                <button type="button" class="rounded-sm p-1 text-zinc-500 hover:text-white disabled:opacity-30" :disabled="index === checkpoints.length - 1" aria-label="Move checkpoint down" @click="moveCheckpoint(index, 1)"><ChevronDown class="h-3.5 w-3.5" /></button>
+                <button type="button" class="rounded-sm p-1 text-zinc-500 hover:text-red-400" aria-label="Remove checkpoint" @click="removeCheckpoint(checkpoint.id)"><Trash2 class="h-3.5 w-3.5" /></button>
               </template>
             </div>
             <div class="flex items-center gap-2 rounded-lg border border-white/10 px-2 py-1.5 text-xs text-zinc-300">
               <span class="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-amber-500 text-[10px] font-bold text-white">F</span>
               <span class="min-w-0 flex-1 truncate">{{ end ? `${end.latitude.toFixed(5)}, ${end.longitude.toFixed(5)}` : 'Not set' }}</span>
-              <button v-if="!viewOnly && end" type="button" class="rounded p-1 text-zinc-500 hover:text-red-400" aria-label="Remove finish" @click="end = null"><Trash2 class="h-3.5 w-3.5" /></button>
+              <button v-if="!viewOnly && end" type="button" class="rounded-sm p-1 text-zinc-500 hover:text-red-400" aria-label="Remove finish" @click="end = null"><Trash2 class="h-3.5 w-3.5" /></button>
             </div>
           </div>
           <button v-if="!viewOnly" type="button" class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 px-3 py-1.5 text-xs font-semibold text-zinc-300 hover:bg-zinc-800" @click="clearAll"><Trash2 class="h-3.5 w-3.5" /> Clear all points</button>

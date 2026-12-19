@@ -5,6 +5,20 @@ import { EmojiPicker } from 'vue3-twemoji-picker-final'
 import AppAvatar from '../components/common/AppAvatar.vue'
 import { useChatStore, type Message, type MessageEmbed, type FolderChannelFile, type MessageAttachment, type MessageReaction, type MessageReplyReference } from '../stores/chat'
 import { useWebRtcStore } from '../stores/webrtc'
+import {
+  CAMERA_STREAM_FPS_OPTIONS,
+  CAMERA_STREAM_RESOLUTION_OPTIONS,
+  type CameraStreamFps,
+  type CameraStreamResolution
+} from '../utils/driveCamera'
+import {
+  getScreenResolutionOptionsForSource,
+  SCREEN_STREAM_FPS_OPTIONS,
+  type ScreenStreamFps,
+  type ScreenStreamResolution
+} from '../utils/screenShare'
+import { registerVideoPlaybackElement } from '../utils/videoPlaybackQuality'
+import { computeVoiceGridLayout } from '../utils/voiceGridLayout'
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
 import { openExternalUrl } from '../utils/openExternalUrl'
 
@@ -12,6 +26,7 @@ const MessageAttachmentVideoPlayer = defineAsyncComponent(() => import('../compo
 const MessageReactionChip = defineAsyncComponent(() => import('../components/chat/MessageReactionChip.vue'))
 const CallDurationLabel = defineAsyncComponent(() => import('../components/voice/CallDurationLabel.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
+const MediaStreamVideo = defineAsyncComponent(() => import('../components/voice/MediaStreamVideo.vue'))
 
 type TwemojiPickerSelection = {
   i?: string
@@ -97,10 +112,16 @@ const getInitialHideVoiceMembersWithoutScreenshare = () => {
 const hideVoiceMembersWithoutScreenshare = ref(getInitialHideVoiceMembersWithoutScreenshare())
 
 const activeVoiceParticipantsWithMediaState = computed(() => {
-  return activeVoiceParticipants.value.map((user) => ({
-    ...user,
-    isScreenSharing: Boolean(getUserScreenStream(user.id))
-  }))
+  return activeVoiceParticipants.value.map((user) => {
+    const isScreenSharing = Boolean(getUserScreenStream(user.id))
+    const isCameraSharing = Boolean(getUserCameraStream(user.id))
+    return {
+      ...user,
+      isScreenSharing,
+      isCameraSharing,
+      isMediaSharing: isScreenSharing || isCameraSharing
+    }
+  })
 })
 
 const visibleVoiceParticipants = computed(() => {
@@ -108,46 +129,108 @@ const visibleVoiceParticipants = computed(() => {
     return activeVoiceParticipantsWithMediaState.value
   }
 
-  return activeVoiceParticipantsWithMediaState.value.filter((user) => user.isScreenSharing)
+  return activeVoiceParticipantsWithMediaState.value.filter((user) => user.isMediaSharing)
 })
 
-const voiceParticipantCount = computed(() => visibleVoiceParticipants.value.length)
+type VoiceMediaTile = {
+  key: string
+  user: (typeof activeVoiceParticipantsWithMediaState.value)[number]
+  kind: 'screen' | 'camera' | 'avatar'
+}
 
-const voiceGridClass = computed(() => {
-  const count = voiceParticipantCount.value
+// A participant sharing both screen and camera gets two independent grid boxes instead of a
+// camera popover covering the screen share.
+const visibleVoiceTiles = computed<VoiceMediaTile[]>(() => {
+  const tiles: VoiceMediaTile[] = []
 
-  if (count <= 1) {
-    return 'grid-cols-1'
+  for (const user of visibleVoiceParticipants.value) {
+    if (user.isScreenSharing) {
+      tiles.push({ key: `${user.id}:screen`, user, kind: 'screen' })
+      if (user.isCameraSharing) {
+        tiles.push({ key: `${user.id}:camera`, user, kind: 'camera' })
+      }
+      continue
+    }
+
+    if (user.isCameraSharing) {
+      tiles.push({ key: `${user.id}:camera`, user, kind: 'camera' })
+      continue
+    }
+
+    tiles.push({ key: `${user.id}:avatar`, user, kind: 'avatar' })
   }
 
-  if (count === 2) {
-    return 'grid-cols-1 xl:grid-cols-2'
-  }
-
-  if (count <= 4) {
-    return 'grid-cols-1 md:grid-cols-2'
-  }
-
-  return 'grid-cols-1 md:grid-cols-2 2xl:grid-cols-3'
+  return tiles
 })
 
-const voiceTileClass = computed(() => {
-  const count = voiceParticipantCount.value
+const voiceGridAreaSize = ref({ width: 0, height: 0 })
+let voiceGridObservedElement: HTMLElement | null = null
+let voiceGridResizeObserver: ResizeObserver | null = null
+let voiceGridFallbackResizeHandler: (() => void) | null = null
 
-  if (count <= 1) {
-    return 'min-h-[26rem]'
+const updateVoiceGridAreaSize = (width: number, height: number) => {
+  const nextWidth = Math.max(0, Math.round(width * 100) / 100)
+  const nextHeight = Math.max(0, Math.round(height * 100) / 100)
+  const current = voiceGridAreaSize.value
+  if (Math.abs(current.width - nextWidth) < 0.5 && Math.abs(current.height - nextHeight) < 0.5) {
+    return
+  }
+  voiceGridAreaSize.value = { width: nextWidth, height: nextHeight }
+}
+
+const cleanupVoiceGridObserver = () => {
+  voiceGridResizeObserver?.disconnect()
+  voiceGridResizeObserver = null
+  if (voiceGridFallbackResizeHandler && typeof window !== 'undefined') {
+    window.removeEventListener('resize', voiceGridFallbackResizeHandler)
+  }
+  voiceGridFallbackResizeHandler = null
+}
+
+const setVoiceGridAreaRef = (el: Element | ComponentPublicInstance | null) => {
+  const element = typeof HTMLElement !== 'undefined' && el instanceof HTMLElement ? el : null
+  if (voiceGridObservedElement === element) return
+  cleanupVoiceGridObserver()
+  voiceGridObservedElement = element
+  if (!element) {
+    voiceGridAreaSize.value = { width: 0, height: 0 }
+    return
   }
 
-  if (count === 2) {
-    return 'min-h-[22rem]'
+  updateVoiceGridAreaSize(element.clientWidth, element.clientHeight)
+  if (typeof ResizeObserver !== 'undefined') {
+    voiceGridResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      updateVoiceGridAreaSize(entry.contentRect.width, entry.contentRect.height)
+    })
+    voiceGridResizeObserver.observe(element)
+  } else if (typeof window !== 'undefined') {
+    voiceGridFallbackResizeHandler = () => {
+      updateVoiceGridAreaSize(element.clientWidth, element.clientHeight)
+    }
+    window.addEventListener('resize', voiceGridFallbackResizeHandler)
   }
+}
 
-  if (count <= 4) {
-    return 'min-h-[18rem]'
-  }
+const voiceGridLayout = computed(() => computeVoiceGridLayout(
+  visibleVoiceTiles.value.length,
+  voiceGridAreaSize.value.width,
+  voiceGridAreaSize.value.height
+))
 
-  return 'min-h-[15rem]'
-})
+const voiceTileGridStyle = computed(() => ({
+  width: voiceGridLayout.value.gridWidth > 0
+    ? `${voiceGridLayout.value.gridWidth + 0.5}px`
+    : '0px',
+  gap: `${voiceGridLayout.value.gap}px`
+}))
+
+const voiceTileStyle = computed(() => ({
+  width: `${voiceGridLayout.value.tileWidth}px`,
+  height: `${voiceGridLayout.value.tileHeight}px`,
+  aspectRatio: '16 / 9'
+}))
 
 const toggleHideVoiceMembersWithoutScreenshare = () => {
   hideVoiceMembersWithoutScreenshare.value = !hideVoiceMembersWithoutScreenshare.value
@@ -163,6 +246,7 @@ watch(hideVoiceMembersWithoutScreenshare, (value) => {
 
 const isVoiceUserSpeaking = (userId: string) => webrtcStore.isUserSpeaking(userId)
 const screenVideoElements = new Map<string, HTMLVideoElement>()
+const screenVideoPlaybackCleanups = new Map<string, () => void>()
 const screenContainerElements = new Map<string, HTMLElement>()
 
 type ScreenContextMenuState = {
@@ -180,9 +264,6 @@ type MessageContextMenuState = {
   message: Message | null
 }
 
-type ScreenStreamFps = 15 | 30 | 60
-type ScreenStreamResolution = 'source' | '1440p' | '1080p' | '720p' | '480p' | '4k' | '8k'
-
 const screenContextMenu = ref<ScreenContextMenuState>({
   visible: false,
   x: 0,
@@ -191,6 +272,14 @@ const screenContextMenu = ref<ScreenContextMenuState>({
   isOwner: false
 })
 const screenContextMenuRef = ref<HTMLElement | null>(null)
+const cameraContextMenu = ref<ScreenContextMenuState>({
+  visible: false,
+  x: 0,
+  y: 0,
+  userId: null,
+  isOwner: false
+})
+const cameraContextMenuRef = ref<HTMLElement | null>(null)
 const messageContextMenu = ref<MessageContextMenuState>({
   visible: false,
   x: 0,
@@ -199,61 +288,23 @@ const messageContextMenu = ref<MessageContextMenuState>({
 })
 const messageContextMenuRef = ref<HTMLElement | null>(null)
 
-const screenFpsOptions: Array<{ value: ScreenStreamFps; label: string }> = [
-  { value: 15, label: '15 FPS' },
-  { value: 30, label: '30 FPS' },
-  { value: 60, label: '60 FPS' }
-]
-
-const baseScreenResolutionOptions: Array<{ value: ScreenStreamResolution; label: string }> = [
-  { value: 'source', label: 'Source' },
-  { value: '1440p', label: '1440p' },
-  { value: '1080p', label: '1080p' },
-  { value: '720p', label: '720p' },
-  { value: '480p', label: '480p' }
-]
+const screenFpsOptions = SCREEN_STREAM_FPS_OPTIONS
 
 const getScreenResolutionOptions = (userId: string): Array<{ value: ScreenStreamResolution; label: string }> => {
-  const stream = getUserScreenStream(userId)
-  const track = stream?.getVideoTracks()[0] || null
-  const settings = track?.getSettings()
-
-  const sourceWidth = settings?.width || 0
-  const sourceHeight = settings?.height || 0
-  const screenWidth = Math.floor(window.screen.width * (window.devicePixelRatio || 1))
-  const screenHeight = Math.floor(window.screen.height * (window.devicePixelRatio || 1))
-
-  const isCapabilityUnknown = sourceWidth === 0 || sourceHeight === 0
-  const allow4k =
-    isCapabilityUnknown ||
-    sourceWidth >= 3840 ||
-    sourceHeight >= 2160 ||
-    screenWidth >= 3840 ||
-    screenHeight >= 2160
-  const allow8k =
-    isCapabilityUnknown ||
-    sourceWidth >= 7680 ||
-    sourceHeight >= 4320 ||
-    screenWidth >= 7680 ||
-    screenHeight >= 4320
-
-  const options = [...baseScreenResolutionOptions]
-
-  if (allow4k) {
-    options.push({ value: '4k', label: '4K' })
-  }
-
-  if (allow8k) {
-    options.push({ value: '8k', label: '8K' })
-  }
-
-  return options
+  const nativeResolution = webrtcStore.getScreenNativeResolution(userId)
+  const pixelRatio = window.devicePixelRatio || 1
+  const nativeHeight = nativeResolution?.height || Math.floor(window.screen.height * pixelRatio)
+  return getScreenResolutionOptionsForSource(nativeHeight)
 }
 
 const isCurrentUserStreamOwner = (userId: string) => chatStore.currentUser?.id === userId
 
 const closeScreenContextMenu = () => {
   screenContextMenu.value.visible = false
+}
+
+const closeCameraContextMenu = () => {
+  cameraContextMenu.value.visible = false
 }
 
 const closeMessageContextMenu = () => {
@@ -281,12 +332,36 @@ const openScreenContextMenu = (event: MouseEvent, userId: string) => {
   const maxX = Math.max(8, window.innerWidth - estimatedWidth - 8)
   const maxY = Math.max(8, window.innerHeight - estimatedHeight - 8)
 
+  closeCameraContextMenu()
   screenContextMenu.value = {
     visible: true,
     x: Math.min(event.clientX, maxX),
     y: Math.min(event.clientY, maxY),
     userId,
     isOwner
+  }
+}
+
+const openCameraContextMenu = (event: MouseEvent, userId: string) => {
+  event.preventDefault()
+  event.stopPropagation()
+  // Only the camera owner can change its quality; viewers have nothing to configure on this track.
+  if (!isCurrentUserStreamOwner(userId)) {
+    closeCameraContextMenu()
+    return
+  }
+  closeScreenContextMenu()
+  const estimatedHeight = (CAMERA_STREAM_FPS_OPTIONS.length + CAMERA_STREAM_RESOLUTION_OPTIONS.length) * 38 + 96
+  const estimatedWidth = 188
+  const maxX = Math.max(8, window.innerWidth - estimatedWidth - 8)
+  const maxY = Math.max(8, window.innerHeight - estimatedHeight - 8)
+
+  cameraContextMenu.value = {
+    visible: true,
+    x: Math.min(event.clientX, maxX),
+    y: Math.min(event.clientY, maxY),
+    userId,
+    isOwner: true
   }
 }
 
@@ -375,6 +450,20 @@ const onSelectScreenResolution = (resolution: ScreenStreamResolution) => {
   closeScreenContextMenu()
 }
 
+const onSelectCameraFps = (fps: CameraStreamFps) => {
+  const userId = cameraContextMenu.value.userId
+  if (!userId) return
+  void webrtcStore.setCameraStreamFps(userId, fps)
+  closeCameraContextMenu()
+}
+
+const onSelectCameraResolution = (resolution: CameraStreamResolution) => {
+  const userId = cameraContextMenu.value.userId
+  if (!userId) return
+  void webrtcStore.setCameraStreamResolution(userId, resolution)
+  closeCameraContextMenu()
+}
+
 const onToggleLocalScreenMute = () => {
   const userId = screenContextMenu.value.userId
   if (!userId) return
@@ -416,6 +505,9 @@ const onGlobalPointerDown = (event: MouseEvent) => {
   if (screenContextMenu.value.visible && !screenContextMenuRef.value?.contains(target || null)) {
     closeScreenContextMenu()
   }
+  if (cameraContextMenu.value.visible && !cameraContextMenuRef.value?.contains(target || null)) {
+    closeCameraContextMenu()
+  }
   if (messageContextMenu.value.visible && !messageContextMenuRef.value?.contains(target || null)) {
     closeMessageContextMenu()
   }
@@ -426,6 +518,9 @@ const onGlobalContextMenu = (event: MouseEvent) => {
   if (screenContextMenu.value.visible && !screenContextMenuRef.value?.contains(target || null)) {
     closeScreenContextMenu()
   }
+  if (cameraContextMenu.value.visible && !cameraContextMenuRef.value?.contains(target || null)) {
+    closeCameraContextMenu()
+  }
   if (messageContextMenu.value.visible && !messageContextMenuRef.value?.contains(target || null)) {
     closeMessageContextMenu()
   }
@@ -434,43 +529,36 @@ const onGlobalContextMenu = (event: MouseEvent) => {
 const onGlobalKeyDown = (event: KeyboardEvent) => {
   if (event.key === 'Escape') {
     closeScreenContextMenu()
+    closeCameraContextMenu()
     closeMessageContextMenu()
   }
 }
 
 const getUserScreenStream = (userId: string) => webrtcStore.userScreenStreams.get(userId) || null
+const getUserCameraStream = (userId: string) => webrtcStore.userCameraStreams.get(userId) || null
 
 const setScreenVideoRef = (userId: string, video: HTMLVideoElement | null) => {
   if (!video) {
+    screenVideoPlaybackCleanups.get(userId)?.()
+    screenVideoPlaybackCleanups.delete(userId)
     screenVideoElements.delete(userId)
     return
   }
 
+  // Function refs are invoked on every parent render; skip redundant property writes for the same
+  // video element so a 4K stream is not disturbed by unrelated reactive updates.
+  if (screenVideoElements.get(userId) === video) return
+
+  screenVideoPlaybackCleanups.get(userId)?.()
   screenVideoElements.set(userId, video)
+  screenVideoPlaybackCleanups.set(userId, registerVideoPlaybackElement(video))
   video.controls = false
   syncScreenVideoAudioState(userId)
   const nextStream = getUserScreenStream(userId)
   if (video.srcObject !== nextStream) {
     video.srcObject = nextStream
     if (nextStream) {
-      const videoTrack = nextStream.getVideoTracks()[0] || null
-      console.info('[WebRTC][screen][view] Attaching stream to video element', {
-        userId,
-        streamId: nextStream.id,
-        trackId: videoTrack?.id || null,
-        trackEnabled: videoTrack?.enabled ?? null,
-        trackMuted: videoTrack?.muted ?? null,
-        trackReadyState: videoTrack?.readyState || null,
-        mutedAttr: video.muted,
-        autoplay: video.autoplay,
-        paused: video.paused
-      })
-      void video.play().catch((error) => {
-        console.warn('[WebRTC][screen] Remote screen video play() blocked/failed on attach', {
-          userId,
-          error
-        })
-      })
+      void video.play().catch(() => {})
     }
   }
 }
@@ -498,6 +586,7 @@ const setScreenContainerRef = (
     return
   }
 
+  if (screenContainerElements.get(userId) === el) return
   if (el instanceof HTMLElement) {
     screenContainerElements.set(userId, el)
   }
@@ -567,24 +656,7 @@ watch(
       if (el.srcObject !== nextStream) {
         el.srcObject = nextStream
         if (nextStream) {
-          const videoTrack = nextStream.getVideoTracks()[0] || null
-          console.info('[WebRTC][screen][view] Updating stream on existing video element', {
-            userId,
-            streamId: nextStream.id,
-            trackId: videoTrack?.id || null,
-            trackEnabled: videoTrack?.enabled ?? null,
-            trackMuted: videoTrack?.muted ?? null,
-            trackReadyState: videoTrack?.readyState || null,
-            mutedAttr: el.muted,
-            autoplay: el.autoplay,
-            paused: el.paused
-          })
-          void el.play().catch((error) => {
-            console.warn('[WebRTC][screen] Remote screen video play() blocked/failed on stream update', {
-              userId,
-              error
-            })
-          })
+          void el.play().catch(() => {})
         }
       }
     }
@@ -608,9 +680,12 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  cleanupVoiceGridObserver()
   window.removeEventListener('mousedown', onGlobalPointerDown)
   window.removeEventListener('contextmenu', onGlobalContextMenu)
   window.removeEventListener('keydown', onGlobalKeyDown)
+  for (const cleanup of screenVideoPlaybackCleanups.values()) cleanup()
+  screenVideoPlaybackCleanups.clear()
   if (getFullscreenElement()) {
     void exitScreenFullscreen()
   }
@@ -1365,7 +1440,7 @@ watch(
   <div class="flex-1 flex flex-col h-full bg-zinc-950">
     <template v-if="activeTextChannel">
       <!-- Chat Header -->
-      <header class="h-12 border-b border-white/5 flex items-center px-4 shadow-sm shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
+      <header class="h-12 border-b border-white/5 flex items-center px-4 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
         <h2 class="font-bold text-white flex items-center text-[15px]">
           <span class="text-zinc-500 text-lg mr-1.5 font-medium">#</span>
           {{ activeTextChannel.name }}
@@ -1376,7 +1451,7 @@ watch(
       <main ref="messagesContainer" class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-1.5 custom-scrollbar bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-zinc-900/40 via-zinc-950 to-zinc-950" @scroll.passive="onMessagesScroll">
           <div v-if="isFetchingOlderMessages" class="text-center text-xs text-zinc-400 py-1 font-medium">Loading older messages...</div>
           <div v-if="chatStore.activeChannelMessages.length === 0" class="flex flex-col justify-end h-full pb-6">
-            <div class="w-14 h-14 rounded-2xl bg-zinc-900 border border-white/5 flex items-center justify-center mb-4 shadow-sm">
+            <div class="w-14 h-14 rounded-2xl bg-zinc-900 border border-white/5 flex items-center justify-center mb-4 shadow-xs">
               <span class="text-2xl text-zinc-400 font-medium">#</span>
             </div>
             <h1 class="text-2xl font-bold text-white mb-1.5 tracking-tight">Welcome to #{{ activeTextChannel.name }}!</h1>
@@ -1678,7 +1753,7 @@ watch(
             {{ formatFileSize(pendingAttachmentUploadSummary.loadedBytes) }} / {{ formatFileSize(pendingAttachmentUploadSummary.totalBytes) }}
           </p>
         </div>
-        <div class="bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 flex items-center gap-2.5 shadow-sm focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="isReadOnlyRssChannel ? 'opacity-80' : ''">
+        <div class="bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 flex items-center gap-2.5 shadow-xs focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="isReadOnlyRssChannel ? 'opacity-80' : ''">
           <button type="button" class="w-6 h-6 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="isReadOnlyRssChannel || isSendingMessage" @click="onOpenMessageAttachmentPicker">
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
           </button>
@@ -1691,7 +1766,7 @@ watch(
               type="text" 
               :placeholder="messagePlaceholder"
               :disabled="isReadOnlyRssChannel || isSendingMessage"
-              class="message-input-native bg-transparent border-none outline-none flex-1 text-[14px]"
+              class="message-input-native bg-transparent border-none outline-hidden flex-1 text-[14px]"
             />
           </div>
           <div ref="messageEmojiPickerRef" class="relative shrink-0">
@@ -1734,7 +1809,7 @@ watch(
     </template>
 
     <template v-else-if="activeFolderChannel">
-      <header class="h-14 border-b border-white/5 flex items-center justify-between px-6 shadow-sm shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
+      <header class="h-14 border-b border-white/5 flex items-center justify-between px-6 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
         <h2 class="font-bold text-white flex items-center text-[15px]">
           <span v-twemoji="'📁'" class="text-zinc-500 text-lg mr-1.5 font-medium inline-flex items-center"></span>
           {{ activeFolderChannel.name }}
@@ -1744,7 +1819,7 @@ watch(
             <button
               type="button"
               class="px-2.5 py-1 text-xs rounded-md text-zinc-400 transition-colors font-medium"
-              :class="folderViewMode === 'list' ? 'bg-zinc-800 text-white shadow-sm' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
+              :class="folderViewMode === 'list' ? 'bg-zinc-800 text-white shadow-xs' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
               @click="folderViewMode = 'list'"
             >
               List
@@ -1752,7 +1827,7 @@ watch(
             <button
               type="button"
               class="px-2.5 py-1 text-xs rounded-md text-zinc-400 transition-colors font-medium"
-              :class="folderViewMode === 'tiles' ? 'bg-zinc-800 text-white shadow-sm' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
+              :class="folderViewMode === 'tiles' ? 'bg-zinc-800 text-white shadow-xs' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
               @click="folderViewMode = 'tiles'"
             >
               Tiles
@@ -1768,7 +1843,7 @@ watch(
             />
             <button
               type="button"
-              class="px-3 py-1.5 text-sm rounded bg-indigo-500 hover:bg-indigo-600 text-white disabled:opacity-60"
+              class="px-3 py-1.5 text-sm rounded-sm bg-indigo-500 hover:bg-indigo-600 text-white disabled:opacity-60"
               :disabled="isUploadingFolderFile"
               @click="openFolderUploadPicker"
             >
@@ -1794,7 +1869,7 @@ watch(
             class="flex items-center justify-between gap-4 rounded-xl border border-white/5 bg-zinc-900/60 px-4 py-3 hover:bg-zinc-900/80 transition-colors"
           >
             <div class="min-w-0 flex items-center gap-4">
-              <div class="w-10 h-10 rounded-lg bg-zinc-800 border border-white/5 flex items-center justify-center shrink-0 shadow-sm group-hover:bg-zinc-700 transition-colors">
+              <div class="w-10 h-10 rounded-lg bg-zinc-800 border border-white/5 flex items-center justify-center shrink-0 shadow-xs group-hover:bg-zinc-700 transition-colors">
                 <component
                   :is="getFolderFileIcon(file.original_name)"
                   class="w-5 h-5"
@@ -1804,7 +1879,7 @@ watch(
               <div class="min-w-0">
                 <p class="truncate text-[13px] text-zinc-200 font-bold group-hover:text-white transition-colors">{{ file.original_name }}</p>
                 <div class="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 mt-0.5">
-                  <span class="bg-zinc-800 px-1.5 py-0.5 border border-white/5 rounded text-zinc-400">{{ formatFileSize(file.size_bytes) }}</span>
+                  <span class="bg-zinc-800 px-1.5 py-0.5 border border-white/5 rounded-sm text-zinc-400">{{ formatFileSize(file.size_bytes) }}</span>
                   <span>•</span>
                   <span>{{ file.uploader_username || 'Unknown uploader' }}</span>
                   <span>•</span>
@@ -1836,10 +1911,10 @@ watch(
           <div
             v-for="file in activeFolderFiles"
             :key="file.id"
-            class="group relative rounded-xl border border-white/5 bg-zinc-900/60 p-4 flex flex-col items-center justify-center hover:bg-zinc-800/80 hover:border-white/10 transition-all duration-300 shadow-sm overflow-hidden min-h-[160px]"
+            class="group relative rounded-xl border border-white/5 bg-zinc-900/60 p-4 flex flex-col items-center justify-center hover:bg-zinc-800/80 hover:border-white/10 transition-all duration-300 shadow-xs overflow-hidden min-h-[160px]"
           >
             <div class="w-full flex flex-col items-center justify-center text-center gap-3 transition-transform duration-300 group-hover:-translate-y-2">
-              <div class="flex justify-center items-center w-16 h-16 rounded-2xl bg-zinc-800 border border-white/5 shadow-sm text-zinc-400 group-hover:scale-110 group-hover:bg-zinc-700 transition-all duration-300">
+              <div class="flex justify-center items-center w-16 h-16 rounded-2xl bg-zinc-800 border border-white/5 shadow-xs text-zinc-400 group-hover:scale-110 group-hover:bg-zinc-700 transition-all duration-300">
                 <component
                   :is="getFolderFileIcon(file.original_name)"
                   class="w-8 h-8 shrink-0"
@@ -1854,10 +1929,10 @@ watch(
               </div>
             </div>
             
-            <div class="absolute inset-x-0 bottom-0 p-3 pt-6 w-full flex gap-1.5 opacity-0 group-hover:opacity-100 transition-all duration-300 bg-gradient-to-t from-zinc-950 via-zinc-900/90 to-transparent translate-y-2 group-hover:translate-y-0" :class="canManageFolderFiles ? 'grid grid-cols-2' : 'flex justify-center'">
+            <div class="absolute inset-x-0 bottom-0 p-3 pt-6 w-full flex gap-1.5 opacity-0 group-hover:opacity-100 transition-all duration-300 bg-linear-to-t from-zinc-950 via-zinc-900/90 to-transparent translate-y-2 group-hover:translate-y-0" :class="canManageFolderFiles ? 'grid grid-cols-2' : 'flex justify-center'">
               <button
                 type="button"
-                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white transition-colors shadow-sm"
+                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white transition-colors shadow-xs"
                 @click="requestFolderFileDownload(file.id)"
                 title="Download"
               >
@@ -1866,7 +1941,7 @@ watch(
               <button
                 v-if="canManageFolderFiles"
                 type="button"
-                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 transition-colors shadow-sm"
+                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 transition-colors shadow-xs"
                 @click="requestFolderFileDelete(file.id, file.original_name)"
                 title="Delete"
               >
@@ -1886,7 +1961,7 @@ watch(
     />
 
     <template v-else-if="activeVoiceChannel">
-      <header class="h-14 border-b border-white/5 flex items-center px-6 shadow-sm shrink-0 bg-zinc-950">
+      <header class="h-14 border-b border-white/5 flex items-center px-6 shadow-xs shrink-0 bg-zinc-950">
         <h2 class="font-bold text-white flex items-center">
           <span v-twemoji="'🔊'" class="text-zinc-500 text-xl mr-2 inline-flex items-center"></span>
           {{ activeVoiceChannel.name }}
@@ -1900,42 +1975,47 @@ watch(
 
         <main class="flex min-h-0 flex-1 flex-col overflow-hidden bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-zinc-900/40 via-zinc-950 to-zinc-950">
         <section class="flex min-h-0 flex-1 flex-col px-6 pt-6 pb-24 md:px-8 md:pt-8">
-          <div v-if="visibleVoiceParticipants.length > 0" :class="voiceGridClass" class="grid auto-rows-fr gap-4 overflow-y-auto custom-scrollbar pr-1 md:gap-5">
           <div
-            v-for="user in visibleVoiceParticipants"
-            :key="user.id"
-            class="group relative flex flex-col overflow-hidden rounded-2xl border border-white/5 bg-zinc-900/80 shadow-lg"
-            :class="voiceTileClass"
+            v-if="visibleVoiceTiles.length > 0"
+            :ref="setVoiceGridAreaRef"
+            class="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden"
           >
-            <div class="absolute inset-0 bg-indigo-500/5 transition-opacity duration-300" :class="getAvatarBadgeType(user.id, false) === 'speaking' ? 'opacity-100' : 'opacity-0'"></div>
+            <div class="flex flex-wrap content-center justify-center" :style="voiceTileGridStyle">
+                <div
+                  v-for="tile in visibleVoiceTiles"
+                  :key="tile.key"
+                  class="group relative flex shrink-0 flex-col overflow-hidden rounded-2xl border bg-zinc-900/80 shadow-lg transition-shadow duration-300"
+                  :class="getAvatarBadgeType(tile.user.id, false) === 'speaking' ? 'border-green-500 ring-2 ring-inset ring-green-500/60 shadow-[0_0_20px_rgba(34,197,94,0.25)]' : 'border-white/5'"
+                  :style="voiceTileStyle"
+                >
             <div
-              v-show="getUserScreenStream(user.id)"
-              :ref="(el) => setScreenContainerRef(user.id, el)"
+              v-if="tile.kind === 'screen'"
+              :ref="(el) => setScreenContainerRef(tile.user.id, el)"
               class="screen-stream-wrapper relative h-full min-h-0 flex-1 bg-black"
-              @click="onScreenVideoClick(user.id)"
-              @contextmenu.prevent.stop="openScreenContextMenu($event, user.id)"
+              @click="onScreenVideoClick(tile.user.id)"
+              @contextmenu.prevent.stop="openScreenContextMenu($event, tile.user.id)"
             >
               <video
-                :ref="(el) => setScreenVideoTemplateRef(user.id, el)"
-                :muted="webrtcStore.isScreenStreamMuted(user.id)"
-                :volume.prop="webrtcStore.getScreenStreamVolume(user.id)"
+                :ref="(el) => setScreenVideoTemplateRef(tile.user.id, el)"
+                :muted="webrtcStore.isScreenStreamMuted(tile.user.id)"
+                :volume.prop="webrtcStore.getScreenStreamVolume(tile.user.id)"
                 autoplay
                 playsinline
                 class="screen-stream-video h-full w-full cursor-pointer bg-black object-contain"
               />
 
               <div
-                class="screen-stream-overlay absolute bottom-3 left-3 right-3 z-20 flex items-center gap-3 rounded-xl border border-white/10 bg-zinc-950/90 backdrop-blur-md px-3 py-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 shadow-xl"
+                class="screen-stream-overlay absolute bottom-3 left-3 right-3 z-20 flex items-center gap-3 rounded-xl border border-white/10 bg-zinc-950/95 px-3 py-2 opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100 shadow-xl"
                 @click.stop
                 @contextmenu.stop
               >
                 <button
                   type="button"
                   class="screen-stream-control w-8 h-8 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm flex items-center justify-center text-zinc-300 hover:text-white transition-colors"
-                  :aria-label="webrtcStore.isScreenStreamMuted(user.id) ? 'Unmute stream volume' : 'Mute stream volume'"
-                  @click="onToggleScreenVolumeMute(user.id, $event)"
+                  :aria-label="webrtcStore.isScreenStreamMuted(tile.user.id) ? 'Unmute stream volume' : 'Mute stream volume'"
+                  @click="onToggleScreenVolumeMute(tile.user.id, $event)"
                 >
-                  {{ getScreenVolumeIcon(user.id) }}
+                  {{ getScreenVolumeIcon(tile.user.id) }}
                 </button>
 
                 <input
@@ -1943,41 +2023,52 @@ watch(
                   min="0"
                   max="100"
                   step="1"
-                  :value="getScreenVolumePercent(user.id)"
+                  :value="getScreenVolumePercent(tile.user.id)"
                   class="screen-stream-control flex-1 h-1 accent-indigo-400 cursor-pointer"
                   aria-label="Stream volume"
-                  @input="onScreenVolumeInput(user.id, $event)"
+                  @input="onScreenVolumeInput(tile.user.id, $event)"
                   @click.stop
                 />
 
                 <span class="w-9 text-right text-[11px] text-gray-300 tabular-nums">
-                  {{ getScreenVolumePercent(user.id) }}%
+                  {{ getScreenVolumePercent(tile.user.id) }}%
                 </span>
               </div>
             </div>
-            <div v-show="!getUserScreenStream(user.id)" class="flex h-full min-h-0 flex-1 items-center justify-center px-6 py-8">
+            <div
+              v-else-if="tile.kind === 'camera'"
+              class="flex h-full min-h-0 flex-1 items-center justify-center bg-black"
+              @contextmenu.prevent.stop="openCameraContextMenu($event, tile.user.id)"
+            >
+              <MediaStreamVideo
+                :stream="getUserCameraStream(tile.user.id)"
+                class="h-full w-full bg-black object-contain"
+              />
+            </div>
+            <div v-else class="flex h-full min-h-0 flex-1 items-center justify-center px-6 py-8">
               <AppAvatar
-                :src="user.avatar_url"
-                :fallback="user.username"
+                :src="tile.user.avatar_url"
+                :fallback="tile.user.username"
                 wrapper-class="relative flex h-28 w-28 items-center justify-center overflow-visible rounded-full bg-zinc-800 text-4xl font-bold text-zinc-400 transition-all duration-300 md:h-32 md:w-32"
                 image-class="h-full w-full object-cover rounded-full"
-                :class="getAvatarBadgeType(user.id, false) === 'speaking' ? 'ring-4 ring-green-500 shadow-[0_0_20px_rgba(34,197,94,0.3)] bg-indigo-500/20 text-indigo-400' : 'shadow-sm'"
+                :class="getAvatarBadgeType(tile.user.id, false) === 'speaking' ? 'ring-4 ring-green-500 shadow-[0_0_20px_rgba(34,197,94,0.3)] bg-indigo-500/20 text-indigo-400' : 'shadow-xs'"
               />
             </div>
           </div>
-        </div>
+            </div>
+          </div>
 
-        <div v-else class="flex h-full min-h-[16rem] items-center justify-center rounded-2xl border border-dashed border-white/10 bg-zinc-900/35 px-6 text-center text-zinc-500 font-medium">
+        <div v-else class="flex min-h-0 flex-1 items-center justify-center rounded-2xl border border-dashed border-white/10 bg-zinc-900/35 px-6 text-center text-zinc-500 font-medium">
           {{ hideVoiceMembersWithoutScreenshare ? 'No visible members match the current filter.' : 'No participants in this voice channel.' }}
         </div>
         </section>
       </main>
 
-      <div class="absolute bottom-4 left-1/2 z-30 w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 rounded-2xl border border-white/10 bg-zinc-950/92 px-4 py-3 shadow-2xl backdrop-blur-md">
+      <div class="absolute bottom-4 left-1/2 z-30 w-[min(32rem,calc(100%-2rem))] -translate-x-1/2 rounded-2xl border border-white/10 bg-zinc-950/95 px-4 py-3 shadow-2xl">
         <div class="flex items-center justify-between gap-4">
           <div class="min-w-0">
             <p class="text-[11px] font-semibold uppercase tracking-[0.22em] text-zinc-500">Voice panel</p>
-            <p class="mt-1 truncate text-sm font-medium text-white">Hide members without active screen share</p>
+            <p class="mt-1 truncate text-sm font-medium text-white">Hide members without active screen or camera share</p>
           </div>
 
           <button
@@ -2044,6 +2135,47 @@ watch(
         >
           {{ screenContextMenu.userId && webrtcStore.isScreenStreamMuted(screenContextMenu.userId) ? 'Unmute stream' : 'Mute stream' }}
         </button>
+      </div>
+
+      <div
+        v-if="cameraContextMenu.visible"
+        ref="cameraContextMenuRef"
+        class="fixed z-50 min-w-[200px] rounded-xl border border-white/10 bg-zinc-950 p-1.5 shadow-2xl backdrop-blur-md"
+        :style="{ left: `${cameraContextMenu.x}px`, top: `${cameraContextMenu.y}px` }"
+        role="menu"
+      >
+        <template v-if="cameraContextMenu.isOwner && cameraContextMenu.userId">
+          <div class="px-3 pb-1.5 pt-2 text-[10px] font-bold uppercase tracking-widest text-zinc-500">FPS</div>
+          <button
+            v-for="option in CAMERA_STREAM_FPS_OPTIONS"
+            :key="option.value"
+            type="button"
+            class="flex w-full items-center justify-between px-3 py-2 rounded-md text-sm text-left text-zinc-300 hover:bg-zinc-900 hover:text-white transition-colors"
+            :class="webrtcStore.getCameraStreamFps(cameraContextMenu.userId) === option.value ? 'bg-zinc-900/50 text-white font-medium' : ''"
+            role="menuitemradio"
+            :aria-checked="webrtcStore.getCameraStreamFps(cameraContextMenu.userId) === option.value"
+            @click="onSelectCameraFps(option.value)"
+          >
+            <span>{{ option.label }}</span>
+            <span v-if="webrtcStore.getCameraStreamFps(cameraContextMenu.userId) === option.value" class="text-indigo-400">✓</span>
+          </button>
+
+          <div class="my-1.5 border-t border-white/5 mx-2"></div>
+          <div class="px-3 pb-1.5 pt-1 text-[10px] font-bold uppercase tracking-widest text-zinc-500">Resolution</div>
+          <button
+            v-for="option in CAMERA_STREAM_RESOLUTION_OPTIONS"
+            :key="option.value"
+            type="button"
+            class="flex w-full items-center justify-between px-3 py-2 rounded-md text-sm text-left text-zinc-300 hover:bg-zinc-900 hover:text-white transition-colors"
+            :class="webrtcStore.getCameraStreamResolution(cameraContextMenu.userId) === option.value ? 'bg-zinc-900/50 text-white font-medium' : ''"
+            role="menuitemradio"
+            :aria-checked="webrtcStore.getCameraStreamResolution(cameraContextMenu.userId) === option.value"
+            @click="onSelectCameraResolution(option.value)"
+          >
+            <span>{{ option.label }}</span>
+            <span v-if="webrtcStore.getCameraStreamResolution(cameraContextMenu.userId) === option.value" class="text-indigo-400">✓</span>
+          </button>
+        </template>
       </div>
     </template>
     

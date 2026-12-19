@@ -21,7 +21,6 @@ client/FORCE_BUILD
 client/README.md
 client/tsconfig*.json
 client/vite.config.ts
-client/tailwind.config.js
 client/index.html
 client/src
 

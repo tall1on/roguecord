@@ -39,7 +39,7 @@ const toggleReaction = () => {
 <template>
   <button
     type="button"
-    class="relative inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold shadow-sm transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-[#313338]"
+    class="relative inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold shadow-xs transition-all duration-150 focus-visible:outline-hidden focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-offset-[#313338]"
     :class="isActive
       ? 'border-indigo-400/45 bg-indigo-500/10 text-indigo-100 shadow-none ring-1 ring-inset ring-indigo-400/20 hover:border-indigo-300/60 hover:bg-indigo-500/15 hover:text-white focus-visible:ring-indigo-400/70'
       : 'border-white/10 bg-zinc-900/70 text-zinc-300 hover:border-white/20 hover:bg-zinc-800/90 hover:text-white focus-visible:ring-zinc-500'"

@@ -246,7 +246,7 @@ const onIconInputChange = (event: Event) => {
                 v-for="item in group.items"
                 :key="item.id"
                 class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200"
-                :class="activeSection === item.id ? 'bg-zinc-800 text-white shadow-sm' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
+                :class="activeSection === item.id ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
                 @click="emit('select-section', item.id)"
               >
                 {{ item.label }}
@@ -271,7 +271,7 @@ const onIconInputChange = (event: Event) => {
 
         <div class="flex-1 overflow-y-auto custom-scrollbar px-8 py-2">
           <div v-if="activeSection === 'general-settings'" class="space-y-6 max-w-3xl">
-            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm">
+            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
               <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Server Icon</label>
               <div class="flex items-center gap-4">
                 <div class="w-16 h-16 rounded-2xl bg-zinc-950 border border-white/10 overflow-hidden flex items-center justify-center text-white font-bold text-xl">
@@ -308,24 +308,24 @@ const onIconInputChange = (event: Event) => {
               <p v-if="iconError" class="text-rose-300 text-xs mt-2">{{ iconError }}</p>
             </div>
 
-            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm">
+            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
               <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Server Title</label>
               <input
                 v-model="form.title"
                 type="text"
-                class="w-full bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium"
+                class="w-full bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium"
                 placeholder="My Server"
               />
               <p class="text-zinc-500 text-xs mt-2">This title is shown across the UI for this server.</p>
             </div>
 
-            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm space-y-5">
+            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-5">
               <div>
                 <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Rules or guidelines channel</label>
                 <div class="relative">
                   <select
                     v-model="form.rulesChannelId"
-                    class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all"
+                    class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all"
                   >
                     <option value="">None</option>
                     <option
@@ -348,7 +348,7 @@ const onIconInputChange = (event: Event) => {
                 <div class="relative">
                   <select
                     v-model="form.welcomeChannelId"
-                    class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all"
+                    class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all"
                   >
                     <option value="">None</option>
                     <option
@@ -369,7 +369,7 @@ const onIconInputChange = (event: Event) => {
           </div>
 
           <div v-else-if="activeSection === 'role-settings'" class="space-y-6 max-w-5xl">
-            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm">
+            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
               <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
                 <div>
                   <p class="text-sm font-semibold text-white">Server roles</p>
@@ -380,7 +380,7 @@ const onIconInputChange = (event: Event) => {
                     v-model="newRoleName"
                     type="text"
                     maxlength="64"
-                    class="bg-zinc-950 text-white p-2 rounded-lg border border-white/10 focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 text-sm font-medium"
+                    class="bg-zinc-950 text-white p-2 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 text-sm font-medium"
                     placeholder="New role name"
                     @keyup.enter="createRole"
                   />
@@ -395,7 +395,7 @@ const onIconInputChange = (event: Event) => {
               <div
                 v-for="role in roleList"
                 :key="role.id"
-                class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm space-y-5"
+                class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-5"
                 :class="!canEditRole(role) ? 'opacity-80' : ''"
               >
                 <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
@@ -423,7 +423,7 @@ const onIconInputChange = (event: Event) => {
                       v-model="role.name"
                       type="text"
                       maxlength="64"
-                      class="w-full bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+                      class="w-full bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium disabled:opacity-60 disabled:cursor-not-allowed"
                       :placeholder="role.key"
                       :disabled="!canEditRole(role)"
                     />
@@ -442,7 +442,7 @@ const onIconInputChange = (event: Event) => {
                         v-model="role.color"
                         type="text"
                         maxlength="7"
-                        class="w-28 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-mono text-sm uppercase disabled:opacity-60 disabled:cursor-not-allowed"
+                        class="w-28 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-mono text-sm uppercase disabled:opacity-60 disabled:cursor-not-allowed"
                         placeholder="#9CA3AF"
                         :disabled="!canEditRole(role)"
                       />
@@ -472,7 +472,7 @@ const onIconInputChange = (event: Event) => {
                         @click="toggleRolePermission(role.id, permission.key)"
                       >
                         <div class="flex items-start gap-3">
-                          <span class="mt-0.5 flex h-5 w-5 items-center justify-center rounded border text-[11px] font-bold" :class="rolePermissionIsEnabled(role, permission.key) ? 'border-indigo-300 bg-indigo-500 text-white' : 'border-white/10 text-zinc-600'">{{ rolePermissionIsEnabled(role, permission.key) ? '✓' : '' }}</span>
+                          <span class="mt-0.5 flex h-5 w-5 items-center justify-center rounded-sm border text-[11px] font-bold" :class="rolePermissionIsEnabled(role, permission.key) ? 'border-indigo-300 bg-indigo-500 text-white' : 'border-white/10 text-zinc-600'">{{ rolePermissionIsEnabled(role, permission.key) ? '✓' : '' }}</span>
                           <span class="min-w-0">
                             <span class="block text-sm font-semibold text-zinc-100">{{ permission.label }}</span>
                             <span class="mt-1 block text-xs leading-5 text-zinc-500">{{ permission.description }}</span>
@@ -487,7 +487,7 @@ const onIconInputChange = (event: Event) => {
           </div>
 
           <div v-else-if="activeSection === 'storage-settings'" class="space-y-6 max-w-3xl">
-            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm">
+            <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
               <p class="text-xs font-bold uppercase text-zinc-400 tracking-wider">Current storage mode</p>
               <p class="mt-1 text-sm" :class="form.storage.status === 's3' ? 'text-emerald-300' : 'text-zinc-200'">
                 {{ storageStatusLabel }}
@@ -502,7 +502,7 @@ const onIconInputChange = (event: Event) => {
 
             <div
               v-if="migrationVisible"
-              class="rounded-xl border p-5 shadow-sm"
+              class="rounded-xl border p-5 shadow-xs"
               :class="migrationStatusTone"
             >
               <div class="flex flex-col gap-4">
@@ -550,7 +550,7 @@ const onIconInputChange = (event: Event) => {
               </div>
             </div>
 
-            <div class="flex items-center justify-between bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm">
+            <div class="flex items-center justify-between bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
               <div>
                 <p class="text-sm font-semibold text-white">Storage type</p>
                 <p class="text-xs text-zinc-500">Choose whether new uploads stay on the local data directory or use an S3-compatible provider.</p>
@@ -558,7 +558,7 @@ const onIconInputChange = (event: Event) => {
               <div class="relative w-full max-w-xs">
                 <select
                   v-model="form.storage.storageType"
-                  class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all"
+                  class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all"
                   :disabled="props.storageLocked"
                 >
                   <option value="data_dir">Local data directory</option>
@@ -570,13 +570,13 @@ const onIconInputChange = (event: Event) => {
               </div>
             </div>
 
-            <div v-show="isS3Selected" class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm space-y-4">
+            <div v-show="isS3Selected" class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-4">
               <div>
                 <label class="block text-xs font-bold text-zinc-400 uppercase mb-2 tracking-wider">Provider</label>
                 <div class="relative">
                   <select
                     v-model="form.storage.provider"
-                    class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all"
+                    class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all"
                     :disabled="props.storageLocked"
                   >
                     <option value="generic_s3">Generic S3-compatible</option>
@@ -607,13 +607,13 @@ const onIconInputChange = (event: Event) => {
               </div>
             </div>
 
-            <div v-show="isS3Selected" class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm grid gap-4 md:grid-cols-2">
+            <div v-show="isS3Selected" class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs grid gap-4 md:grid-cols-2">
               <div v-if="isCloudflareR2Selected" class="md:col-span-2">
                 <label class="block text-xs font-bold text-zinc-400 uppercase mb-2 tracking-wider">Cloudflare R2 URL</label>
                 <input
                   v-model="form.storage.providerUrl"
                   type="text"
-                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-none border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
+                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-hidden border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
                   :disabled="props.storageLocked"
                   placeholder="https://accountid.eu.r2.cloudflarestorage.com/my-bucket"
                 />
@@ -625,7 +625,7 @@ const onIconInputChange = (event: Event) => {
                 <input
                   v-model="form.storage.endpoint"
                   type="text"
-                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-none border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
+                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-hidden border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
                   :disabled="props.storageLocked"
                   placeholder="https://my-bucket.nbg1.your-objectstorage.com"
                 />
@@ -636,7 +636,7 @@ const onIconInputChange = (event: Event) => {
                 <input
                   v-model="form.storage.region"
                   type="text"
-                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-none border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
+                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-hidden border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
                   :disabled="props.storageLocked"
                   placeholder="eu-central-1"
                 />
@@ -647,7 +647,7 @@ const onIconInputChange = (event: Event) => {
                 <input
                   v-model="form.storage.bucket"
                   type="text"
-                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-none border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
+                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-hidden border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
                   :disabled="props.storageLocked"
                   placeholder="my-bucket"
                 />
@@ -658,7 +658,7 @@ const onIconInputChange = (event: Event) => {
                 <input
                   v-model="form.storage.prefix"
                   type="text"
-                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-none border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
+                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-hidden border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
                   :disabled="props.storageLocked"
                   placeholder="guild-a"
                 />
@@ -669,7 +669,7 @@ const onIconInputChange = (event: Event) => {
                 <input
                   v-model="form.storage.accessKey"
                   type="text"
-                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-none border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
+                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-hidden border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
                   :disabled="props.storageLocked"
                   autocomplete="off"
                   :placeholder="form.storage.hasAccessKey ? 'Stored access key configured — leave blank to keep unchanged' : 'Enter access key'"
@@ -681,7 +681,7 @@ const onIconInputChange = (event: Event) => {
                 <input
                   v-model="form.storage.secretKey"
                   type="password"
-                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-none border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
+                  class="w-full bg-zinc-950 text-white rounded-lg p-2.5 outline-hidden border border-white/10 focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50"
                   :disabled="props.storageLocked"
                   autocomplete="new-password"
                   :placeholder="form.storage.hasSecretKey ? 'Stored secret key configured — leave blank to keep unchanged' : 'Enter secret key'"
@@ -712,17 +712,17 @@ const onIconInputChange = (event: Event) => {
           </div>
         </div>
 
-        <div class="px-8 py-5 border-t border-white/5 bg-zinc-950/80 backdrop-blur-sm">
+        <div class="px-8 py-5 border-t border-white/5 bg-zinc-950/80 backdrop-blur-xs">
           <p
             v-if="hasUnsavedChanges"
-            class="mb-3 rounded border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200"
+            class="mb-3 rounded-sm border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200"
           >
             You have unsaved server settings changes.
           </p>
           <div class="flex justify-end gap-3">
             <button class="text-zinc-400 hover:text-white text-sm font-medium px-4 py-2 transition-colors" @click="visible = false">Cancel</button>
             <button
-              class="bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-700 disabled:text-zinc-300 text-white px-6 py-2 rounded-lg text-sm font-medium transition-colors duration-200 shadow-sm"
+              class="bg-indigo-600 hover:bg-indigo-500 disabled:bg-zinc-700 disabled:text-zinc-300 text-white px-6 py-2 rounded-lg text-sm font-medium transition-colors duration-200 shadow-xs"
               :disabled="saveDisabled"
               @click="emit('save')"
             >

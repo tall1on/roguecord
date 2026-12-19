@@ -1,5 +1,15 @@
 import { ref, shallowRef } from 'vue'
-import { getDriveCameraCaptureConstraints, getDriveCameraProducerOptions } from '../utils/driveCamera'
+import {
+  applyVoiceCameraTrackPreference,
+  getDriveCameraCaptureConstraints,
+  getDriveCameraSimulcastProducerOptions,
+  getVoiceCameraResolutionShortSide,
+  type CameraStreamPreference
+} from '../utils/driveCamera'
+import {
+  produceVideoWithSimulcast,
+  type VideoProducerOptions
+} from '../utils/videoSimulcast'
 import {
   createOrientationAwareStream,
   hasConfiguredCameraRotation,
@@ -7,6 +17,7 @@ import {
   markCameraRotationConfigured,
   normalizeCameraRotation,
   saveCameraRotation,
+  type CameraPipelineQuality,
   type CameraRotation,
   type OrientationAwareStream
 } from '../utils/cameraOrientation'
@@ -21,6 +32,16 @@ type CameraShareOptions = {
   setUserStream: (userId: string, stream: MediaStream) => void
   deleteUserStream: (userId: string) => void
   send: (type: string, payload: Record<string, unknown>) => void
+  /** Overrides the drive-only restriction so camera sharing also works in regular voice channels. */
+  isChannelSupported?: () => boolean
+  getCaptureConstraints?: () => MediaStreamConstraints
+  getProducerOptions?: (
+    outputTrack?: MediaStreamTrack | null,
+    captureTrack?: MediaStreamTrack | null
+  ) => VideoProducerOptions
+  getPipelineOptions?: () => CameraPipelineQuality
+  /** Optional extra device tuning applied to the raw camera track right after capture. */
+  prepareCaptureTrack?: (track: MediaStreamTrack) => Promise<void>
 }
 
 // Bounded retries so a persistent failure (no camera, no transport) cannot spin forever.
@@ -50,6 +71,20 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   let recoveryAttempts = 0
   let recoveryResetTimer: ReturnType<typeof setTimeout> | null = null
   let visibilityBound = false
+
+  const isSupportedChannel = () => options.isChannelSupported ? options.isChannelSupported() : options.isDriveChannel()
+  const getCaptureConstraints = () => options.getCaptureConstraints ? options.getCaptureConstraints() : getDriveCameraCaptureConstraints()
+  const getProducerOptions = (outputTrack?: MediaStreamTrack | null, captureTrack?: MediaStreamTrack | null): VideoProducerOptions => {
+    if (options.getProducerOptions) {
+      return options.getProducerOptions(outputTrack, captureTrack)
+    }
+    const outputSettings = outputTrack?.getSettings?.() ?? null
+    const captureSettings = captureTrack?.getSettings?.() ?? null
+    return getDriveCameraSimulcastProducerOptions(
+      outputSettings?.width && outputSettings?.height ? outputSettings : captureSettings
+    )
+  }
+  const getPipelineOptions = () => options.getPipelineOptions ? options.getPipelineOptions() : { frameRate: 20 }
 
   const clearResumeRetry = () => {
     if (resumeTimer !== null) { clearTimeout(resumeTimer); resumeTimer = null }
@@ -134,7 +169,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     requestGeneration: number, channelId: string, sendTransport: any | null
   ): boolean => generation === requestGeneration
     && options.getChannelId() === channelId
-    && options.isDriveChannel()
+    && isSupportedChannel()
     && options.getSendTransport() === sendTransport
 
   /**
@@ -161,9 +196,9 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     outputStream: MediaStream,
     outputTrack: MediaStreamTrack
   ): Promise<boolean> => {
-    const cameraProducer = await sendTransport.produce({
+    const cameraProducer = await produceVideoWithSimulcast(sendTransport, {
       track: outputTrack,
-      ...getDriveCameraProducerOptions(),
+      producerOptions: getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
       appData: { source: 'camera' }
     })
     if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
@@ -207,7 +242,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const recoverPipelineSource = async (pipeline: OrientationAwareStream) => {
     if (userStopped) return
     try {
-      const next = await navigator.mediaDevices.getUserMedia(getDriveCameraCaptureConstraints())
+      const next = await navigator.mediaDevices.getUserMedia(getCaptureConstraints())
       if (userStopped || orientationStream !== pipeline) {
         next.getTracks().forEach((track) => track.stop())
         return
@@ -228,9 +263,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       previous?.getTracks().forEach((track) => {
         try { track.stop() } catch (_error) { /* no-op */ }
       })
-      console.info('[WebRTC][camera] Re-acquired the camera source after an unexpected end')
-    } catch (cause) {
-      console.warn('[WebRTC][camera] Failed to re-acquire the camera source:', cause)
+    } catch (_cause) {
       scheduleCaptureRecovery()
     }
   }
@@ -249,7 +282,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const scheduleCaptureRecovery = () => {
     if (userStopped || recoveryTimer !== null || recoveryAttempts >= MAX_CAPTURE_RECOVERY_ATTEMPTS) return
     const channelId = options.getChannelId()
-    if (!channelId || !options.isDriveChannel()) return
+    if (!channelId || !isSupportedChannel()) return
     // A new failure means the capture is not healthy: cancel the pending budget reset.
     clearRecoveryReset()
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
@@ -284,7 +317,6 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
 
   const onCaptureEnded = () => {
     if (userStopped) return
-    console.warn('[WebRTC][camera] Camera capture ended unexpectedly; attempting to recover')
     scheduleCaptureRecovery()
   }
 
@@ -302,7 +334,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const resume = async (): Promise<boolean> => {
     if (!detached.value || !localOutput) return false
     const channelId = options.getChannelId()
-    if (!channelId || !options.isDriveChannel()) return false
+    if (!channelId || !isSupportedChannel()) return false
     const outputTrack = localOutput.getVideoTracks()[0]
     if (!outputTrack || outputTrack.readyState !== 'live') {
       // The preserved capture died while detached (for example the OS ended the camera track):
@@ -317,9 +349,9 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       return false
     }
     try {
-      const cameraProducer = await sendTransport.produce({
+      const cameraProducer = await produceVideoWithSimulcast(sendTransport, {
         track: outputTrack,
-        ...getDriveCameraProducerOptions(),
+        producerOptions: getProducerOptions(outputTrack, stream.value?.getVideoTracks()[0] ?? null),
         appData: { source: 'camera' }
       })
       producer.value = cameraProducer
@@ -330,9 +362,8 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       const userId = options.getUserId()
       if (userId) options.setUserStream(userId, localOutput)
       return true
-    } catch (cause) {
+    } catch (_cause) {
       // Keep the capture and the detached flag so a later reconnect/retry can try again.
-      console.warn('[WebRTC][camera] Failed to resume camera capture after reconnect:', cause)
       scheduleResumeRetry()
       return false
     }
@@ -341,11 +372,15 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
   const beginCapture = async () => {
     const channelId = options.getChannelId()
     if (!channelId) {
-      error.value = 'Join Drive Together before sharing your camera.'
+      error.value = options.isDriveChannel()
+        ? 'Join Drive Together before sharing your camera.'
+        : 'Join a voice channel before sharing your camera.'
       return
     }
-    if (!options.isDriveChannel()) {
-      error.value = 'Camera sharing is available in Drive Together channels.'
+    if (!isSupportedChannel()) {
+      error.value = options.isChannelSupported
+        ? 'Camera sharing is not available in this channel.'
+        : 'Camera sharing is available in Drive Together channels.'
       return
     }
     if (producer.value || starting.value || previewing.value) return
@@ -377,7 +412,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
         return
       }
 
-      requestedStream = await navigator.mediaDevices.getUserMedia(getDriveCameraCaptureConstraints())
+      requestedStream = await navigator.mediaDevices.getUserMedia(getCaptureConstraints())
       const videoTrack = requestedStream.getVideoTracks()[0]
       if (!videoTrack) {
         requestedStream.getTracks().forEach((track) => track.stop())
@@ -389,21 +424,29 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
         return
       }
 
+      if (options.prepareCaptureTrack) {
+        await options.prepareCaptureTrack(videoTrack)
+        if (!isCaptureCurrent(requestGeneration, channelId, sendTransport)) {
+          requestedStream.getTracks().forEach((track) => track.stop())
+          return
+        }
+      }
+
       videoTrack.contentHint = 'motion'
       stream.value = requestedStream
       // An unexpected end (screen lock, another app claiming the camera) is recovered automatically
       // instead of silently dropping the driver's feed.
       videoTrack.onended = onCaptureEnded
 
-      console.info('[WebRTC][camera] Captured stream', {
-        settings: typeof videoTrack.getSettings === 'function' ? videoTrack.getSettings() : null,
-        rotation: rotation.value
-      })
-
       // Normalise the user's rotation choice into the encoded frames so every viewer and the
-      // recording see the same picture without per-client CSS transforms. Falls back to the raw
-      // track when the canvas pipeline is unavailable.
-      orientationStream = createOrientationAwareStream(requestedStream, { frameRate: 20, rotation: rotation.value })
+      // recording see the same picture without per-client CSS transforms. Regular voice cameras
+      // at 0° publish the raw camera track directly: resolution/FPS presets are applied through
+      // track constraints, so no canvas/WebCodecs re-encode is needed. This keeps native camera
+      // color metadata intact (important for SDR feeds on HDR displays) and skips extra work.
+      const needsOrientationPipeline = options.isDriveChannel() || rotation.value !== 0
+      orientationStream = needsOrientationPipeline
+        ? createOrientationAwareStream(requestedStream, { ...getPipelineOptions(), rotation: rotation.value })
+        : null
       const outputTrack = orientationStream?.stream.getVideoTracks()[0] ?? videoTrack
       outputTrack.contentHint = 'motion'
       const outputStream = orientationStream?.stream ?? requestedStream
@@ -447,7 +490,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     if (!previewing.value || !localOutput) return false
     const requestGeneration = generation
     const channelId = options.getChannelId()
-    if (!channelId || !options.isDriveChannel()) {
+    if (!channelId || !isSupportedChannel()) {
       cleanup(false)
       return false
     }
@@ -455,7 +498,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     starting.value = true
     try {
       const sendTransport = await options.waitForSendTransport()
-      if (!sendTransport || generation !== requestGeneration || !options.isDriveChannel()) {
+      if (!sendTransport || generation !== requestGeneration || !isSupportedChannel()) {
         error.value = 'Camera sharing is not ready yet. Please try again in a moment.'
         cleanup(false)
         return false
@@ -493,17 +536,120 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     cleanup(false)
   }
 
+  const replacePublishedTrack = async (activeProducer: any, track: MediaStreamTrack): Promise<void> => {
+    if (typeof activeProducer?.replaceTrack !== 'function') return
+    await activeProducer.replaceTrack(track)
+  }
+
+  /** Creates the transform pipeline on demand when a raw (0°) voice camera is rotated. */
+  const ensureOrientationPipeline = () => {
+    if (orientationStream) {
+      orientationStream.setRotation(rotation.value)
+      return
+    }
+    const rawStream = stream.value
+    const rawTrack = rawStream?.getVideoTracks()[0] || null
+    if (!rawStream || !rawTrack || rawTrack.readyState !== 'live') {
+      scheduleCaptureRecovery()
+      return
+    }
+    const pipeline = createOrientationAwareStream(rawStream, { ...getPipelineOptions(), rotation: rotation.value })
+    if (!pipeline) return
+
+    orientationStream = pipeline
+    const nextStream = pipeline.stream
+    const nextTrack = nextStream.getVideoTracks()[0] || null
+    if (nextTrack) nextTrack.contentHint = 'motion'
+    localOutput = nextStream
+
+    if (previewing.value) {
+      previewStream.value = nextStream
+      return
+    }
+
+    const userId = options.getUserId()
+    if (userId) options.setUserStream(userId, nextStream)
+    if (producer.value && nextTrack) {
+      void replacePublishedTrack(producer.value, nextTrack).catch(() => {
+        scheduleCaptureRecovery()
+      })
+    }
+  }
+
+  /** Removes the transform pipeline again once rotation returns to 0°/360° in voice channels. */
+  const switchToRawSource = () => {
+    const rawStream = stream.value
+    const rawTrack = rawStream?.getVideoTracks()[0] || null
+    if (!rawStream || !rawTrack || rawTrack.readyState !== 'live') {
+      scheduleCaptureRecovery()
+      return
+    }
+    rawTrack.contentHint = 'motion'
+    const previousPipeline = orientationStream
+    orientationStream = null
+    localOutput = rawStream
+
+    if (previewing.value) {
+      previewStream.value = rawStream
+      previousPipeline?.dispose()
+      return
+    }
+
+    const userId = options.getUserId()
+    if (userId) options.setUserStream(userId, rawStream)
+    if (producer.value) {
+      void replacePublishedTrack(producer.value, rawTrack)
+        .catch(() => {
+          scheduleCaptureRecovery()
+        })
+        .finally(() => { previousPipeline?.dispose() })
+    } else {
+      previousPipeline?.dispose()
+    }
+  }
+
   /** Cycles the camera rotation by 90 degrees and applies it to the live capture. */
   const rotate = (): CameraRotation => {
     rotation.value = normalizeCameraRotation(rotation.value + 90)
-    orientationStream?.setRotation(rotation.value)
     // Persist live adjustments, but keep first-run changes pending until the user confirms.
     if (hasConfiguredCameraRotation()) saveCameraRotation(rotation.value)
+
+    if (options.isDriveChannel()) {
+      orientationStream?.setRotation(rotation.value)
+      return rotation.value
+    }
+
+    if (rotation.value === 0) {
+      switchToRawSource()
+    } else if (orientationStream) {
+      orientationStream.setRotation(rotation.value)
+    } else {
+      ensureOrientationPipeline()
+    }
     return rotation.value
+  }
+
+  /**
+   * Applies a live voice-camera quality preset: the raw camera is re-constrained to the chosen
+   * resolution/FPS and the canvas pipeline updates its output caps/FPS in place, keeping the
+   * published producer track alive (no black frame / reconnect).
+   */
+  const applyQuality = async (preference: CameraStreamPreference): Promise<void> => {
+    if (options.isDriveChannel()) return
+    const captureTrack = stream.value?.getVideoTracks()[0] || null
+    if (captureTrack) {
+      await applyVoiceCameraTrackPreference(captureTrack, preference)
+    }
+    orientationStream?.setQuality({
+      frameRate: preference.fps,
+      maxOutputSide: 0,
+      maxOutputShortSide: getVoiceCameraResolutionShortSide(preference.resolution) ?? 0
+    })
   }
 
   return {
     producer,
+    stream,
     error,
     starting,
     detached,
@@ -517,6 +663,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     stop,
     confirmRotation,
     cancelRotation,
-    rotate
+    rotate,
+    applyQuality
   }
 }

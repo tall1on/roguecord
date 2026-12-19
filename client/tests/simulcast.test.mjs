@@ -1,0 +1,429 @@
+import assert from 'node:assert/strict'
+import { after, before, test } from 'node:test'
+import { createServer } from 'vite'
+
+let server
+let buildSimulcastPlan
+let produceVideoWithSimulcast
+let applyVideoProducerEncodingPlan
+let applyVideoProducerActiveLayers
+let getVoiceCameraSimulcastProducerOptions
+let getDriveCameraSimulcastProducerOptions
+let getScreenResolutionOptionsForSource
+let normalizeScreenStreamPreferenceForSource
+let AdaptiveVideoQualityController
+let ADAPTIVE_VIDEO_TUNING
+
+before(async () => {
+  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
+  ;({
+    buildSimulcastPlan,
+    produceVideoWithSimulcast,
+    applyVideoProducerEncodingPlan,
+    applyVideoProducerActiveLayers
+  } = await server.ssrLoadModule('/src/utils/videoSimulcast.ts'))
+  ;({
+    getVoiceCameraSimulcastProducerOptions,
+    getDriveCameraSimulcastProducerOptions
+  } = await server.ssrLoadModule('/src/utils/driveCamera.ts'))
+  ;({
+    getScreenResolutionOptionsForSource,
+    normalizeScreenStreamPreferenceForSource
+  } = await server.ssrLoadModule('/src/utils/screenShare.ts'))
+  ;({
+    AdaptiveVideoQualityController,
+    ADAPTIVE_VIDEO_TUNING
+  } = await server.ssrLoadModule('/src/utils/adaptiveVideoQuality.ts'))
+})
+
+after(async () => server?.close())
+
+test('simulcast plan builds three ordered low/mid/high layers with realistic target bitrates', () => {
+  const plan = buildSimulcastPlan({
+    source: 'camera',
+    width: 1920,
+    height: 1080,
+    frameRate: 30,
+    maxBitrate: 20_000_000
+  })
+
+  assert.equal(plan.simulcast.spatialLayers, 3)
+  assert.equal(plan.simulcast.temporalLayers, 3)
+  assert.deepEqual(plan.encodings.map((encoding) => encoding.rid), ['r0', 'r1', 'r2'])
+  assert.deepEqual(plan.encodings.map((encoding) => encoding.scaleResolutionDownBy), [4, 2, 1])
+  assert.deepEqual(plan.encodings.map((encoding) => encoding.maxFramerate), [30, 30, 30])
+  assert.ok(plan.encodings.every((encoding) => encoding.scalabilityMode === 'L1T3'))
+  assert.deepEqual(plan.encodings.map((encoding) => encoding.active), [false, false, true])
+
+  const layers = plan.simulcast.layers
+  assert.deepEqual(layers.map((layer) => [layer.width, layer.height]), [[480, 270], [960, 540], [1920, 1080]])
+  assert.ok(layers[0].targetBitrate < layers[1].targetBitrate)
+  assert.ok(layers[1].targetBitrate < layers[2].targetBitrate)
+  assert.equal(layers[2].maxBitrate, 20_000_000)
+  assert.ok(layers[0].maxBitrate <= plan.encodings[0].maxBitrate)
+})
+
+test('simulcast plan adapts temporal layers and high-fps layer frame rates', () => {
+  const plan60 = buildSimulcastPlan({
+    source: 'screen',
+    width: 3840,
+    height: 2160,
+    frameRate: 60,
+    maxBitrate: 50_000_000
+  })
+  assert.equal(plan60.simulcast.temporalLayers, 3)
+  assert.deepEqual(plan60.encodings.map((encoding) => encoding.maxFramerate), [30, 30, 60])
+  assert.deepEqual(plan60.simulcast.layers.map((layer) => [layer.width, layer.height]), [[960, 540], [1920, 1080], [3840, 2160]])
+
+  const plan24 = buildSimulcastPlan({
+    source: 'camera',
+    width: 1280,
+    height: 720,
+    frameRate: 24,
+    maxBitrate: 8_000_000
+  })
+  assert.equal(plan24.simulcast.temporalLayers, 2)
+  assert.ok(plan24.encodings.every((encoding) => encoding.scalabilityMode === 'L1T2'))
+
+  const plan15 = buildSimulcastPlan({
+    source: 'screen',
+    width: 1920,
+    height: 1080,
+    frameRate: 15,
+    maxBitrate: 8_000_000
+  })
+  assert.equal(plan15.simulcast.temporalLayers, 1)
+  assert.ok(plan15.encodings.every((encoding) => encoding.scalabilityMode === 'L1T1'))
+})
+
+test('camera simulcast options preserve quality caps for voice and drive cameras', () => {
+  const voicePlan = getVoiceCameraSimulcastProducerOptions({ fps: 30, resolution: '1080p' })
+  assert.equal(voicePlan.encodings.length, 3)
+  assert.equal(voicePlan.encodings[2].maxBitrate, 20_000_000)
+  assert.equal(voicePlan.encodings[2].scaleResolutionDownBy, 1)
+  assert.equal(voicePlan.simulcast.layers[2].width, 1920)
+  assert.equal(voicePlan.simulcast.layers[2].height, 1080)
+
+  const voiceSourcePlan = getVoiceCameraSimulcastProducerOptions(
+    { fps: 30, resolution: 'source' },
+    { width: 1280, height: 720 }
+  )
+  assert.equal(voiceSourcePlan.encodings[2].maxBitrate, 8_000_000)
+  assert.deepEqual(
+    voiceSourcePlan.simulcast.layers.map((layer) => [layer.width, layer.height]),
+    [[320, 180], [640, 360], [1280, 720]]
+  )
+
+  const drivePlan = getDriveCameraSimulcastProducerOptions()
+  assert.equal(drivePlan.encodings.length, 3)
+  assert.equal(drivePlan.encodings[2].maxBitrate, 650_000)
+  assert.ok(drivePlan.encodings.every((encoding) => encoding.maxBitrate <= 650_000))
+  assert.equal(drivePlan.codecOptions.videoGoogleStartBitrate, 350)
+})
+
+test('produceVideoWithSimulcast sends simulcast metadata and falls back to a single encoding', async () => {
+  const plan = buildSimulcastPlan({
+    source: 'screen',
+    width: 2560,
+    height: 1440,
+    frameRate: 30,
+    maxBitrate: 20_000_000
+  })
+  const calls = []
+  const transport = {
+    produce: async (options) => {
+      calls.push(options)
+      if (calls.length === 1) throw new Error('simulcast not supported')
+      return { id: 'producer-1' }
+    }
+  }
+  const track = { kind: 'video' }
+  const producer = await produceVideoWithSimulcast(transport, {
+    track,
+    producerOptions: {
+      encodings: plan.encodings,
+      simulcast: plan.simulcast,
+      codecOptions: plan.codecOptions
+    },
+    appData: { source: 'screen' }
+  })
+
+  assert.equal(producer.id, 'producer-1')
+  assert.equal(calls.length, 2)
+  assert.equal(calls[0].encodings.length, 3)
+  assert.equal(calls[0].appData.source, 'screen')
+  assert.equal(calls[0].appData.simulcast.spatialLayers, 3)
+  assert.equal(calls[1].encodings.length, 1)
+  assert.equal(calls[1].encodings[0].maxBitrate, plan.encodings[2].maxBitrate)
+  assert.equal(calls[1].encodings[0].maxFramerate, plan.encodings[2].maxFramerate)
+  assert.equal(calls[1].appData.simulcast, undefined)
+})
+
+test('applyVideoProducerEncodingPlan updates each simulcast encoding without losing RIDs', async () => {
+  const plan = getVoiceCameraSimulcastProducerOptions({ fps: 30, resolution: '1080p' })
+  let applied = null
+  const sender = {
+    getParameters: () => ({
+      encodings: [
+        { rid: 'r0', ssrc: 1001, scaleResolutionDownBy: 4, active: true, maxBitrate: 1, maxFramerate: 15, scalabilityMode: 'L1T3' },
+        { rid: 'r1', ssrc: 1002, scaleResolutionDownBy: 2, active: false, maxBitrate: 2, maxFramerate: 15, scalabilityMode: 'L1T3' },
+        { rid: 'r2', ssrc: 1003, scaleResolutionDownBy: 1, active: false, maxBitrate: 3, maxFramerate: 15, scalabilityMode: 'L1T3' }
+      ]
+    }),
+    setParameters: async (parameters) => {
+      applied = parameters
+    }
+  }
+  const updated = await applyVideoProducerEncodingPlan({ rtpSender: sender }, plan)
+  assert.equal(updated, true)
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.rid), ['r0', 'r1', 'r2'])
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.ssrc), [1001, 1002, 1003])
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.scaleResolutionDownBy), [4, 2, 1])
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.maxBitrate), plan.encodings.map((encoding) => encoding.maxBitrate))
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.maxFramerate), [30, 30, 30])
+  // Existing on-demand active flags must survive quality preset updates.
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.active), [true, false, false])
+
+  const fallbackPlan = getVoiceCameraSimulcastProducerOptions({ fps: 60, resolution: '720p' })
+  applied = null
+  const updatedAgain = await applyVideoProducerEncodingPlan({ rtpSender: sender }, fallbackPlan)
+  assert.equal(updatedAgain, true)
+  assert.equal(applied.encodings[2].maxFramerate, 60)
+  assert.equal(applied.encodings[0].maxFramerate, 30)
+  assert.equal(applied.encodings[2].maxBitrate, 8_000_000)
+})
+
+test('applyVideoProducerActiveLayers toggles only demanded simulcast layers and leaves single-layer producers active', async () => {
+  let applied = null
+  let setCalls = 0
+  let currentEncodings = [
+    { rid: 'r0', active: false, maxBitrate: 200_000 },
+    { rid: 'r1', active: false, maxBitrate: 1_000_000 },
+    { rid: 'r2', active: true, maxBitrate: 8_000_000 }
+  ]
+  const sender = {
+    getParameters: () => ({ encodings: currentEncodings.map((encoding) => ({ ...encoding })) }),
+    setParameters: async (parameters) => {
+      setCalls += 1
+      applied = parameters
+      currentEncodings = parameters.encodings.map((encoding) => ({ ...encoding }))
+    }
+  }
+  const producer = { rtpSender: sender }
+
+  // A receiver downgraded to the low layer: start low, stop mid/high.
+  assert.equal(await applyVideoProducerActiveLayers(producer, [0]), true)
+  assert.equal(setCalls, 1)
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.active), [true, false, false])
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.rid), ['r0', 'r1', 'r2'])
+
+  // No change -> no setParameters call.
+  assert.equal(await applyVideoProducerActiveLayers(producer, [0]), true)
+  assert.equal(setCalls, 1)
+
+  // Multiple consumers need different layers -> union is active.
+  assert.equal(await applyVideoProducerActiveLayers(producer, [0, 2]), true)
+  assert.equal(setCalls, 2)
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.active), [true, false, true])
+
+  // Nobody consumes -> stop everything (metadata still advertises r0/r1/r2).
+  assert.equal(await applyVideoProducerActiveLayers(producer, []), true)
+  assert.equal(setCalls, 3)
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.active), [false, false, false])
+
+  const singleSender = {
+    getParameters: () => ({ encodings: [{ active: true, maxBitrate: 650_000 }] }),
+    setParameters: async () => assert.fail('single-layer sender must not be modified')
+  }
+  assert.equal(await applyVideoProducerActiveLayers({ rtpSender: singleSender }, []), true)
+})
+
+test('screen resolution menu only offers options below the native share pixels', () => {
+  const values = (height) => getScreenResolutionOptionsForSource(height).map((option) => option.value)
+
+  assert.deepEqual(values(2160), ['source', '1440p', '1080p', '720p', '480p'])
+  assert.deepEqual(values(4320), ['source', '4k', '1440p', '1080p', '720p', '480p'])
+  assert.deepEqual(values(1440), ['source', '1080p', '720p', '480p'])
+  assert.deepEqual(values(1200), ['source', '1080p', '720p', '480p'])
+  assert.deepEqual(values(1080), ['source', '720p', '480p'])
+  assert.deepEqual(values(720), ['source', '480p'])
+  assert.deepEqual(values(480), ['source'])
+
+  assert.equal(normalizeScreenStreamPreferenceForSource({ fps: 30, resolution: '4k' }, 2160).resolution, 'source')
+  assert.equal(normalizeScreenStreamPreferenceForSource({ fps: 30, resolution: '4k' }, 4320).resolution, '4k')
+  assert.equal(normalizeScreenStreamPreferenceForSource({ fps: 30, resolution: '1080p' }, 2160).resolution, '1080p')
+  assert.equal(normalizeScreenStreamPreferenceForSource({ fps: 30, resolution: '720p' }, 720).resolution, 'source')
+})
+
+const makeSimulcastInfo = () => buildSimulcastPlan({
+  source: 'camera',
+  width: 1920,
+  height: 1080,
+  frameRate: 30,
+  maxBitrate: 20_000_000
+}).simulcast
+
+const makeInput = (now, overrides = {}) => ({
+  now,
+  capacityBps: 20_000_000,
+  receiverEstimatedMaxBitrateBps: null,
+  bitrateBps: 2_000_000,
+  jitterMs: 5,
+  packetsReceived: 0,
+  packetsLost: 0,
+  framesDecoded: 0,
+  framesDropped: 0,
+  totalFreezesDurationMs: 0,
+  frameWidth: 1920,
+  frameHeight: 1080,
+  framesPerSecond: 30,
+  playbackFramesDelta: 0,
+  playbackDroppedDelta: 0,
+  hidden: false,
+  ...overrides
+})
+
+test('adaptive controller downgrades on sustained packet loss and upgrades after a healthy cooldown', () => {
+  const controller = new AdaptiveVideoQualityController('consumer-1', makeSimulcastInfo())
+  assert.deepEqual(controller.preferredLayers, { spatialLayer: 2, temporalLayer: 2 })
+
+  assert.equal(controller.evaluate(makeInput(0)), null)
+
+  // 10% loss: first bad sample does not flap immediately.
+  assert.equal(controller.evaluate(makeInput(2000, {
+    packetsReceived: 900,
+    packetsLost: 100,
+    framesDecoded: 60,
+    playbackFramesDelta: 60
+  })), null)
+
+  const downgrade = controller.evaluate(makeInput(4000, {
+    packetsReceived: 1800,
+    packetsLost: 200,
+    framesDecoded: 120,
+    playbackFramesDelta: 60
+  }))
+  assert.ok(downgrade)
+  assert.equal(downgrade.spatialLayer, 1)
+  assert.equal(downgrade.temporalLayer, 2)
+  assert.equal(downgrade.reason, 'bandwidth')
+
+  let upgraded = null
+  for (let tick = 1; tick <= 5 && !upgraded; tick += 1) {
+    const now = 4000 + tick * 2000
+    upgraded = controller.evaluate(makeInput(now, {
+      packetsReceived: 1800 + tick * 1000,
+      packetsLost: 200,
+      framesDecoded: 120 + tick * 60,
+      playbackFramesDelta: 60
+    }))
+  }
+  assert.ok(upgraded)
+  assert.equal(upgraded.spatialLayer, 2)
+  assert.equal(upgraded.temporalLayer, 2)
+  assert.equal(upgraded.reason, 'upgrade')
+  assert.equal(upgraded.previousSpatial, 1)
+})
+
+test('adaptive controller does not upgrade when bandwidth headroom is insufficient', () => {
+  const controller = new AdaptiveVideoQualityController('consumer-2', makeSimulcastInfo())
+  assert.equal(controller.evaluate(makeInput(0)), null)
+  const downgrade = (() => {
+    controller.evaluate(makeInput(2000, {
+      packetsReceived: 900,
+      packetsLost: 100,
+      framesDecoded: 60,
+      playbackFramesDelta: 60
+    }))
+    return controller.evaluate(makeInput(4000, {
+      packetsReceived: 1800,
+      packetsLost: 200,
+      framesDecoded: 120,
+      playbackFramesDelta: 60
+    }))
+  })()
+  assert.equal(downgrade.spatialLayer, 1)
+
+  for (let tick = 1; tick <= 8; tick += 1) {
+    const decision = controller.evaluate(makeInput(4000 + tick * 2000, {
+      capacityBps: 5_000_000, // below high layer target * upgrade headroom
+      packetsReceived: 1800 + tick * 1000,
+      packetsLost: 200,
+      framesDecoded: 120 + tick * 60,
+      playbackFramesDelta: 60
+    }))
+    assert.equal(decision, null)
+  }
+  assert.deepEqual(controller.preferredLayers, { spatialLayer: 1, temporalLayer: 2 })
+})
+
+test('adaptive controller reacts to local display drops (CPU pressure) and ignores hidden tabs', () => {
+  const moderate = new AdaptiveVideoQualityController('consumer-3', makeSimulcastInfo())
+  assert.equal(moderate.evaluate(makeInput(0)), null)
+  assert.equal(moderate.evaluate(makeInput(2000, {
+    packetsReceived: 1000,
+    framesDecoded: 60,
+    playbackFramesDelta: 60,
+    playbackDroppedDelta: 6 // 10% dropped display frames
+  })), null)
+  const cpuDowngrade = moderate.evaluate(makeInput(4000, {
+    packetsReceived: 2000,
+    framesDecoded: 120,
+    playbackFramesDelta: 60,
+    playbackDroppedDelta: 6
+  }))
+  assert.ok(cpuDowngrade)
+  assert.equal(cpuDowngrade.spatialLayer, 1)
+  assert.equal(cpuDowngrade.reason, 'cpu')
+
+  const severe = new AdaptiveVideoQualityController('consumer-4', makeSimulcastInfo())
+  assert.equal(severe.evaluate(makeInput(0)), null)
+  const severeDrop = severe.evaluate(makeInput(2000, {
+    packetsReceived: 1000,
+    framesDecoded: 60,
+    playbackFramesDelta: 60,
+    playbackDroppedDelta: 20 // 33% dropped -> severe, drops two spatial layers at once
+  }))
+  assert.ok(severeDrop)
+  assert.equal(severeDrop.spatialLayer, 0)
+  assert.equal(severeDrop.reason, 'cpu')
+
+  const severeAgain = severe.evaluate(makeInput(4000, {
+    packetsReceived: 2000,
+    framesDecoded: 120,
+    playbackFramesDelta: 60,
+    playbackDroppedDelta: 20
+  }))
+  assert.ok(severeAgain)
+  assert.equal(severeAgain.spatialLayer, 0)
+  assert.equal(severeAgain.temporalLayer, 0)
+  assert.equal(severeAgain.reason, 'cpu')
+
+  const hidden = new AdaptiveVideoQualityController('consumer-5', makeSimulcastInfo())
+  assert.equal(hidden.evaluate(makeInput(0, { hidden: true })), null)
+  const hiddenDecision = hidden.evaluate(makeInput(2000, {
+    hidden: true,
+    packetsReceived: 1000,
+    framesDecoded: 60,
+    playbackFramesDelta: 60,
+    playbackDroppedDelta: 30
+  }))
+  assert.equal(hiddenDecision, null)
+  assert.deepEqual(hidden.preferredLayers, { spatialLayer: 2, temporalLayer: 2 })
+})
+
+test('adaptive controller downgrades on severe download bandwidth starvation', () => {
+  const controller = new AdaptiveVideoQualityController('consumer-6', makeSimulcastInfo())
+  assert.equal(controller.evaluate(makeInput(0, { capacityBps: 300_000, bitrateBps: 1_500_000 })), null)
+  const decision = controller.evaluate(makeInput(2000, {
+    capacityBps: 300_000,
+    bitrateBps: 1_500_000,
+    packetsReceived: 1000,
+    framesDecoded: 60,
+    playbackFramesDelta: 60
+  }))
+  assert.ok(decision)
+  assert.equal(decision.reason, 'bandwidth')
+  assert.equal(decision.spatialLayer, 0)
+  assert.ok(ADAPTIVE_VIDEO_TUNING.severeBandwidthStarvedRatio < ADAPTIVE_VIDEO_TUNING.bandwidthStarvedRatio)
+})

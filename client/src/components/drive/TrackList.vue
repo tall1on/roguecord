@@ -34,7 +34,7 @@ const toggleVote = (track: DriveTrack, value: DriveTrackVote) => emit('vote', tr
         <div class="min-w-0 flex-1">
           <p class="truncate text-sm font-semibold text-white">
             {{ track.name }}
-            <span v-if="track.version > 1" class="ml-1 rounded bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-indigo-300">V{{ track.version }}</span>
+            <span v-if="track.version > 1" class="ml-1 rounded-sm bg-indigo-500/20 px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide text-indigo-300">V{{ track.version }}</span>
           </p>
           <p class="mt-0.5 text-[11px] text-zinc-500">{{ formatDistance(track.distance_m) }} · {{ isOwn(track) ? 'your track' : 'shared by a driver' }} · {{ track.payload.checkpoints.length }} checkpoint{{ track.payload.checkpoints.length === 1 ? '' : 's' }}</p>
         </div>

@@ -10,9 +10,11 @@
 # The SQLite database and uploaded files are persisted on the host filesystem
 # at /srv/roguecord/data. Change the host path below to store data elsewhere.
 #
-# NOTE: The WebRTC port range (10000-10100) is published for both UDP and TCP.
+# NOTE: The WebRTC media port range (10000-10100) is published for UDP only.
 # Make sure your firewall allows these ports, and that the range matches the
-# `portRange` configured in server/src/mediasoup.ts.
+# `portRange` configured in server/src/mediasoup.ts. TCP media fallback is
+# disabled; set TURN_URLS/TURN_USERNAME/TURN_PASSWORD to relay UDP media via
+# Coturn (see coturn/turnserver.conf and README.md).
 
 services:
   roguecord-server:
@@ -44,6 +46,13 @@ services:
       # WebRTC media traffic. This is NOT the nginx server_name.
       MEDIASOUP_ANNOUNCED_IP: ${MEDIASOUP_ANNOUNCED_IP:-127.0.0.1}
 
+      # UDP-only TURN relay via Coturn. TURN_URLS defaults to
+      # turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp when unset; set "off" to disable.
+      TURN_URLS: ${TURN_URLS:-}
+      TURN_USERNAME: ${TURN_USERNAME:-roguecord}
+      TURN_PASSWORD: ${TURN_PASSWORD:-change-me}
+      TURN_ICE_TRANSPORT_POLICY: ${TURN_ICE_TRANSPORT_POLICY:-relay}
+
       # Optional media bitrate tuning (see server/.env.example for defaults)
       # MEDIA_VIDEO_START_BITRATE_KBPS: "6000"
       # MEDIA_VIDEO_MAX_BITRATE_VP8_KBPS: "25000"
@@ -56,10 +65,8 @@ services:
       # S3_DEFAULT_PREFIX: ""
 
     ports:
-      # WebRTC media (UDP) - mediasoup port range 10000-10100
+      # WebRTC media (UDP only) - mediasoup port range 10000-10100
       - "10000-10100:10000-10100/udp"
-      # WebRTC media (TCP) - only needed if UDP is blocked
-      - "10000-10100:10000-10100"
 
     volumes:
       # Persist the SQLite DB and uploaded files on the host filesystem.

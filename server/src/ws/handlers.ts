@@ -83,7 +83,33 @@ import {
   registerPersistedS3ConfigResolver
 } from '../models';
 import { getOrCreateRoom, getPeer, createWebRtcTransport, rooms } from '../mediasoup';
+import { getClientIceConfig } from '../turn';
 import { logVoiceCallEnded } from '../voice/callTimer';
+import {
+  buildVoiceRoomAnalytics,
+  clearVoiceChannelStats,
+  removeVoiceClientStats,
+  storeVoiceClientStats
+} from '../voiceAnalytics';
+import {
+  clampPreferredVideoLayers,
+  computeRequiredSpatialLayers,
+  getProducerSimulcastInfo,
+  sanitizeSimulcastVideoInfo
+} from '../videoLayers';
+
+type MediaSource = 'mic' | 'screen' | 'screen-audio' | 'camera';
+
+// Screen-share audio is a distinct track from the screen-share video so clients can consume,
+// route and volume-control each independently. Legacy clients label screen audio as "screen";
+// normalize those (and unknown/omitted sources) here so every consumer sees one stable value.
+const normalizeMediaSource = (source: unknown, kind?: unknown): MediaSource => {
+  if (source === 'screen' && kind === 'audio') return 'screen-audio';
+  if (source === 'mic' || source === 'screen' || source === 'screen-audio' || source === 'camera') {
+    return source;
+  }
+  return kind === 'audio' ? 'mic' : 'camera';
+};
 import crypto from 'node:crypto';
 import { consumeAdminKey, setAdminKeyEnabled } from '../admin';
 import fs from 'node:fs';
@@ -373,27 +399,27 @@ const cleanupServerIconReference = async (serverId: string, iconPath: string | n
   if (trimmed.startsWith('s3:')) {
     const key = trimmed.slice('s3:'.length).trim();
     if (!isSafeS3IconKeyForServer(serverId, key)) {
-      console.warn('[WS DEBUG] Skipping unsafe server icon S3 cleanup key', { serverId, key });
+      console.warn('Skipping unsafe server icon S3 cleanup key', { serverId, key });
       return;
     }
 
     const persistedS3Config = await getPersistedS3Config();
     if (!persistedS3Config) {
-      console.warn('[WS DEBUG] Skipping server icon S3 cleanup because S3 config is unavailable', { serverId, key });
+      console.warn('Skipping server icon S3 cleanup because S3 config is unavailable', { serverId, key });
       return;
     }
 
     try {
       await deleteFileFromS3({ config: persistedS3Config, key });
     } catch (error) {
-      console.warn('[WS DEBUG] Failed cleaning up old server icon from S3', { serverId, key, error });
+      console.warn('Failed cleaning up old server icon from S3', { serverId, key, error });
     }
     return;
   }
 
   const storageName = parseSafeLocalServerIconStorageName(serverId, trimmed);
   if (!storageName) {
-    console.warn('[WS DEBUG] Skipping unsafe server icon local cleanup path', { serverId, iconPath: trimmed });
+    console.warn('Skipping unsafe server icon local cleanup path', { serverId, iconPath: trimmed });
     return;
   }
 
@@ -404,7 +430,7 @@ const cleanupServerIconReference = async (serverId: string, iconPath: string | n
     }
     fs.unlinkSync(localIconPath);
   } catch (error) {
-    console.warn('[WS DEBUG] Failed cleaning up old local server icon', { serverId, iconPath: trimmed, error });
+    console.warn('Failed cleaning up old local server icon', { serverId, iconPath: trimmed, error });
   }
 };
 
@@ -1837,13 +1863,12 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
     const { type, payload } = message;
     messageType = type;
     requestId = typeof payload?.request_id === 'string' ? payload.request_id : undefined;
-    console.log(`[WS DEBUG] Handling message type: ${type} for user: ${client.userId || 'unauthenticated'}`);
     if ((type === 'auth:request' || type === 'auth:response') && driveParticipants.channelsFor(client).length) {
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Leave drive channels before changing identity' } }));
       return;
     }
 
-    if (['create_webrtc_transport', 'connect_webrtc_transport', 'produce', 'close_producer', 'consume', 'pause_consumer', 'resume_consumer', 'get_producers', 'voice_state_update'].includes(type)) {
+    if (['create_webrtc_transport', 'connect_webrtc_transport', 'produce', 'close_producer', 'consume', 'close_consumer', 'pause_consumer', 'resume_consumer', 'set_preferred_layers', 'update_producer_simulcast', 'get_producers', 'voice_state_update'].includes(type)) {
       const room = rooms.get(payload?.channel_id);
       const channel = !room?.type && typeof payload?.channel_id === 'string' ? await getChannelById(payload.channel_id) : undefined;
       if (channel?.type === 'drive' || room?.type === 'drive') {
@@ -1851,9 +1876,12 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
           client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Join the drive channel before media signaling', request_id: requestId || null } }));
           return;
         }
-        if (type === 'produce' && payload.source === 'screen') {
-          client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Screen sharing is not allowed in drive channels', request_id: requestId || null } }));
-          return;
+        if (type === 'produce') {
+          const requestedSource = normalizeMediaSource(payload.source, payload.kind);
+          if (requestedSource === 'screen' || requestedSource === 'screen-audio') {
+            client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Screen sharing is not allowed in drive channels', request_id: requestId || null } }));
+            return;
+          }
         }
       }
     }
@@ -2016,17 +2044,32 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
       case 'consume':
         await handleConsume(client, payload);
         break;
+      case 'close_consumer':
+        handleCloseConsumer(client, payload);
+        break;
       case 'pause_consumer':
         await handlePauseConsumer(client, payload);
         break;
       case 'resume_consumer':
         await handleResumeConsumer(client, payload);
         break;
+      case 'set_preferred_layers':
+        await handleSetPreferredLayers(client, payload);
+        break;
+      case 'update_producer_simulcast':
+        handleUpdateProducerSimulcast(client, payload);
+        break;
       case 'leave_voice_channel':
         await handleLeaveVoiceChannel(client, payload);
         break;
       case 'get_producers':
         await handleGetProducers(client, payload);
+        break;
+      case 'voice_client_stats':
+        handleVoiceClientStats(client, payload);
+        break;
+      case 'get_voice_room_analytics':
+        await handleGetVoiceRoomAnalytics(client, payload);
         break;
       case 'submit_admin_key':
         await handleSubmitAdminKey(client, payload);
@@ -2089,11 +2132,11 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
         client.ws.send(JSON.stringify({ type: 'pong', payload: {} }));
         break;
       default:
-        console.warn(`[WS DEBUG] Unknown message type: ${type}`);
+        console.warn(`Unknown message type: ${type}`);
     }
   } catch (error) {
     // JSON parse errors can include the original input, including private coordinates.
-    console.error('[WS DEBUG] Error handling message type:', messageType || 'invalid JSON');
+    console.error('Error handling message type:', messageType || 'invalid JSON');
     client.ws.send(JSON.stringify({ type: 'error', payload: {
       message: messageType === 'drive_location_update' && error instanceof Error ? error.message : 'Internal server error',
       ...(requestId ? { request_id: requestId } : {})
@@ -2563,7 +2606,7 @@ const handleCreateChannel = async (
       payload: { channel }
     });
   } catch (error) {
-    console.error('[WS DEBUG] Failed to create channel:', error);
+    console.error('Failed to create channel:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to create channel' } }));
   }
 };
@@ -2593,7 +2636,7 @@ const handleCreateCategory = async (
       payload: { category }
     });
   } catch (error) {
-    console.error('[WS DEBUG] Failed to create category:', error);
+    console.error('Failed to create category:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to create category' } }));
   }
 };
@@ -2658,7 +2701,7 @@ const handleReorderChannels = async (
       payload: { channels }
     });
   } catch (error) {
-    console.error('[WS DEBUG] Failed to reorder channels:', error);
+    console.error('Failed to reorder channels:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to reorder channels' } }));
   }
 };
@@ -2710,7 +2753,7 @@ const handleReorderCategories = async (
       payload: { categories }
     });
   } catch (error) {
-    console.error('[WS DEBUG] Failed to reorder categories:', error);
+    console.error('Failed to reorder categories:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to reorder categories' } }));
   }
 };
@@ -2748,7 +2791,7 @@ const handleDeleteCategory = async (client: ClientConnection, payload: { categor
       payload: { category_id: categoryId, categories: nextCategories }
     });
   } catch (error) {
-    console.error('[WS DEBUG] Failed to delete category:', error);
+    console.error('Failed to delete category:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete category' } }));
   }
 };
@@ -2811,6 +2854,7 @@ const handleDeleteChannel = async (client: ClientConnection, payload: { channel_
         if (channel.type === 'drive') room.router.close();
         rooms.delete(channel_id);
       }
+      clearVoiceChannelStats(channel_id);
     }
 
     if (channel.type === 'folder') {
@@ -2820,7 +2864,7 @@ const handleDeleteChannel = async (client: ClientConnection, payload: { channel_
           fs.rmSync(channelDir, { recursive: true, force: true });
         }
       } catch (cleanupError) {
-        console.warn('[WS DEBUG] Failed to cleanup folder channel files directory:', cleanupError);
+        console.warn('Failed to cleanup folder channel files directory:', cleanupError);
       }
     }
 
@@ -2829,7 +2873,7 @@ const handleDeleteChannel = async (client: ClientConnection, payload: { channel_
       payload: { channel_id }
     });
   } catch (error) {
-    console.error('[WS DEBUG] Failed to delete channel:', error);
+    console.error('Failed to delete channel:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete channel' } }));
   }
 };
@@ -3758,7 +3802,7 @@ const handleFolderUploadFile = async (
     } catch {
       // no-op
     }
-    console.error('[WS DEBUG] Failed to upload folder file:', error);
+    console.error('Failed to upload folder file:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to upload file' } }));
   }
 };
@@ -3817,7 +3861,7 @@ const handleFolderDownloadFile = async (
       }
     }));
   } catch (error) {
-    console.error('[WS DEBUG] Failed to read folder file:', error);
+    console.error('Failed to read folder file:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to download file' } }));
   }
 };
@@ -3864,7 +3908,7 @@ const handleFolderDeleteFile = async (
       }
     }
   } catch (error) {
-    console.error('[WS DEBUG] Failed to delete stored folder file:', error);
+    console.error('Failed to delete stored folder file:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete file' } }));
     return;
   }
@@ -3872,7 +3916,7 @@ const handleFolderDeleteFile = async (
   try {
     await deleteFolderChannelFileById(file.id);
   } catch (error) {
-    console.error('[WS DEBUG] Failed to delete folder file metadata:', error);
+    console.error('Failed to delete folder file metadata:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete file' } }));
     return;
   }
@@ -3944,7 +3988,7 @@ const handleDeleteMessage = async (
       await deleteStoredMessageAttachment(channelId, attachment);
     }
   } catch (error) {
-    console.error('[WS DEBUG] Failed to delete stored message attachment:', error);
+    console.error('Failed to delete stored message attachment:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete message attachment' } }));
     return;
   }
@@ -3955,7 +3999,7 @@ const handleDeleteMessage = async (
     }
     await deleteMessageById(message.id);
   } catch (error) {
-    console.error('[WS DEBUG] Failed to delete message metadata:', error);
+    console.error('Failed to delete message metadata:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete message' } }));
     return;
   }
@@ -4005,6 +4049,7 @@ const handleJoinVoiceChannel = async (client: ClientConnection, payload: { chann
   const { channel_id, isMuted = false, isDeafened = false } = payload;
   if (!channel_id) return;
 
+
   const user = await getUserById(userId);
   if (!user || client.ws.readyState !== 1) return;
   const resolvedJoiner = await getResolvedUser(user.id);
@@ -4044,6 +4089,7 @@ const handleJoinVoiceChannel = async (client: ClientConnection, payload: { chann
   
   peer.isMuted = isMuted;
   peer.isDeafened = isDeafened;
+
 
   // Call-start detection (idempotent): callStartedAt is null ONLY when this is the first member of an empty channel.
   // Re-joins by an existing member, or additional members joining an active call, leave it untouched (timer persists).
@@ -4111,16 +4157,50 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
   const { channel_id, direction } = payload;
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][transport] create_webrtc_transport ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+      direction,
+    });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
-  const transport = await createWebRtcTransport(room.router);
+  const iceConfig = getClientIceConfig();
+  let transport;
+  try {
+    transport = await createWebRtcTransport(room.router, {
+      channel_id,
+      userId: client.userId,
+      direction,
+    });
+  } catch (error) {
+    console.error('[WebRTC][server][transport] createWebRtcTransport failed', {
+      userId: client.userId,
+      channel_id,
+      direction,
+      error,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'webrtc_error',
+      payload: { channel_id, stage: 'create_transport', message: (error as Error).message }
+    }));
+    return;
+  }
   if (room.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) {
+    console.warn('[WebRTC][server][transport] closing transport after drive admission changed', {
+      userId: client.userId,
+      channel_id,
+      direction,
+      transportId: transport.id,
+    });
     transport.close();
     return;
   }
   
   peer.transports.set(transport.id, transport);
+  peer.transportDirections.set(transport.id, direction);
 
   client.ws.send(JSON.stringify({
     type: 'webrtc_transport_created',
@@ -4132,7 +4212,8 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
         iceParameters: transport.iceParameters,
         iceCandidates: transport.iceCandidates,
         dtlsParameters: transport.dtlsParameters,
-      }
+      },
+      ...iceConfig
     }
   }));
 };
@@ -4142,13 +4223,47 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
   const { channel_id, transport_id, dtlsParameters } = payload;
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][transport] connect ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+    });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
   const transport = peer.transports.get(transport_id);
-  if (!transport) return;
+  if (!transport) {
+    console.warn('[WebRTC][server][transport] connect ignored: transport not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      peerTransports: Array.from(peer.transports.keys()),
+    });
+    return;
+  }
 
-  await transport.connect({ dtlsParameters });
+
+  try {
+    await transport.connect({ dtlsParameters });
+  } catch (error) {
+    console.error('[WebRTC][server][transport] mediasoup transport.connect failed', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      iceState: transport.iceState,
+      dtlsState: transport.dtlsState,
+      selectedTuple: transport.iceSelectedTuple ?? null,
+      error,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'webrtc_error',
+      payload: { channel_id, transport_id, stage: 'connect_transport', message: (error as Error).message }
+    }));
+    return;
+  }
+
   
   client.ws.send(JSON.stringify({
     type: 'webrtc_transport_connected',
@@ -4156,39 +4271,106 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
   }));
 };
 
-const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: 'mic' | 'screen' | 'camera', request_id?: string }) => {
+const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: MediaSource, simulcast?: unknown, request_id?: string }) => {
   if (!client.userId) return;
   const { channel_id, transport_id, kind, rtpParameters, source = 'mic', request_id } = payload;
+  const normalizedSource: MediaSource = normalizeMediaSource(source, kind);
+  const simulcast = sanitizeSimulcastVideoInfo(payload.simulcast);
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][producer] produce ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      kind,
+      source,
+    });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
   const transport = peer.transports.get(transport_id);
-  if (!transport) return;
-
-  const producer = await transport.produce({
-    kind,
-    rtpParameters,
-    appData: {
+  if (!transport) {
+    console.warn('[WebRTC][server][producer] produce ignored: transport not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      kind,
       source,
-      userId: client.userId
-    }
-  });
+      peerTransports: Array.from(peer.transports.keys()),
+    });
+    return;
+  }
+
+
+  let producer;
+  try {
+    producer = await transport.produce({
+      kind,
+      rtpParameters,
+      appData: {
+        source: normalizedSource,
+        userId: client.userId,
+        ...(simulcast ? { simulcast } : {})
+      }
+    });
+  } catch (error) {
+    console.error('[WebRTC][server][producer] transport.produce failed', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      kind,
+      source: normalizedSource,
+      transportIceState: transport.iceState,
+      transportDtlsState: transport.dtlsState,
+      error,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'webrtc_error',
+      payload: { channel_id, transport_id, stage: 'produce', kind, source: normalizedSource, message: (error as Error).message }
+    }));
+    return;
+  }
   if (room.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) {
+    console.warn('[WebRTC][server][producer] closing producer after drive admission changed', {
+      userId: client.userId,
+      channel_id,
+      producerId: producer.id,
+    });
     producer.close();
     return;
   }
   peer.producers.set(producer.id, producer);
 
+  const producerContext = {
+    userId: client.userId,
+    channel_id,
+    producerId: producer.id,
+    kind: producer.kind,
+    source: normalizedSource,
+    transport_id,
+  };
+  if (typeof producer.on === 'function') {
+    producer.on('score', (scores) => {
+    });
+    producer.on('videoorientationchange', (orientation) => {
+    });
+    producer.on('transportclose', () => {
+    });
+  }
+  if (typeof producer.observer?.on === 'function') {
+    producer.observer.on('pause', () => {
+    });
+    producer.observer.on('resume', () => {
+    });
+    producer.observer.on('close', () => {
+    });
+  }
+
   // Voice mute/deafen flags should only gate microphone producers.
   // Screen-share audio must continue to flow so viewers can hear shared system audio,
   // and screen/camera video must not be paused by voice-state flags.
-  const normalizedSource: 'mic' | 'screen' | 'camera' =
-    source === 'mic' || source === 'screen' || source === 'camera'
-      ? source
-      : (kind === 'audio' ? 'mic' : 'camera');
-
   if (normalizedSource === 'mic' && (peer.isMuted || peer.isDeafened)) {
     await producer.pause();
   }
@@ -4199,9 +4381,10 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     trackRecordings.sync(channel_id, client.userId, runs);
   }
 
+
   client.ws.send(JSON.stringify({
     type: 'produced',
-    payload: { channel_id, id: producer.id, source, request_id: request_id || null }
+    payload: { channel_id, id: producer.id, source: normalizedSource, request_id: request_id || null }
   }));
 
   // Broadcast new producer to others
@@ -4214,11 +4397,15 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
           producer_id: producer.id,
           user_id: client.userId,
           kind: producer.kind,
-          source
+          source: normalizedSource
         }
       });
     }
   }
+
+  // Initially nobody consumes this video yet; let the producer turn its encodings off until a
+  // consumer actually requests a layer.
+  reconcileProducerActiveLayers(room, producer);
 };
 
 const handleCloseProducer = async (client: ClientConnection, payload: { channel_id: string, producer_id: string }) => {
@@ -4236,17 +4423,8 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
   if (!producer) return;
 
   const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
-  const source: 'mic' | 'screen' | 'camera' =
-    producerSource === 'mic' || producerSource === 'screen' || producerSource === 'camera'
-      ? producerSource
-      : (producer.kind === 'audio' ? 'mic' : 'camera');
+  const source: MediaSource = normalizeMediaSource(producerSource, producer.kind);
 
-  console.log('[WS DEBUG] Closing producer by client request', {
-    userId: client.userId,
-    channel_id,
-    producer_id,
-    source
-  });
 
   producer.close();
   peer.producers.delete(producer_id);
@@ -4257,6 +4435,7 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
       channel_id,
       producer_id,
       user_id: client.userId,
+      kind: producer.kind,
       source
     }
   });
@@ -4273,14 +4452,40 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
   const { channel_id, transport_id, producer_id, rtpCapabilities } = payload;
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][consumer] consume ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      producer_id,
+    });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
   const transport = peer.transports.get(transport_id);
-  if (!transport) return;
+  if (!transport) {
+    console.warn('[WebRTC][server][consumer] consume ignored: transport not found', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      producer_id,
+      peerTransports: Array.from(peer.transports.keys()),
+    });
+    return;
+  }
 
-  if (!room.router.canConsume({ producerId: producer_id, rtpCapabilities })) {
-    console.error('Cannot consume');
+  const canConsume = room.router.canConsume({ producerId: producer_id, rtpCapabilities });
+  if (!canConsume) {
+    console.error('[WebRTC][server][consumer] Cannot consume', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      producer_id,
+      roomPeers: Array.from(room.peers.keys()),
+      transportIceState: transport.iceState,
+      transportDtlsState: transport.dtlsState,
+    });
     return;
   }
 
@@ -4288,23 +4493,85 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     .map((roomPeer) => roomPeer.producers.get(producer_id))
     .find((roomProducer): roomProducer is NonNullable<typeof roomProducer> => roomProducer !== undefined);
 
-  const consumer = await transport.consume({
-    producerId: producer_id,
-    rtpCapabilities,
-    paused: true,
-  });
+
+  let consumer;
+  try {
+    consumer = await transport.consume({
+      producerId: producer_id,
+      rtpCapabilities,
+      paused: true,
+    });
+  } catch (error) {
+    console.error('[WebRTC][server][consumer] transport.consume failed', {
+      userId: client.userId,
+      channel_id,
+      transport_id,
+      producer_id,
+      error,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'webrtc_error',
+      payload: { channel_id, transport_id, stage: 'consume', producer_id, message: (error as Error).message }
+    }));
+    return;
+  }
   if (room.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) {
+    console.warn('[WebRTC][server][consumer] closing consumer after drive admission changed', {
+      userId: client.userId,
+      channel_id,
+      consumerId: consumer.id,
+    });
     consumer.close();
     return;
   }
 
   const producerSource = (producer?.appData as { source?: unknown } | undefined)?.source;
-  const source: 'mic' | 'screen' | 'camera' =
-    producerSource === 'mic' || producerSource === 'screen' || producerSource === 'camera'
-      ? producerSource
-      : (consumer.kind === 'audio' ? 'mic' : 'camera');
+  const source: MediaSource = normalizeMediaSource(producerSource, consumer.kind);
+  const simulcast = getProducerSimulcastInfo(producer);
 
   peer.consumers.set(consumer.id, consumer);
+
+  const consumerContext = {
+    userId: client.userId,
+    channel_id,
+    consumerId: consumer.id,
+    producerId: producer_id,
+    kind: consumer.kind,
+    source,
+    transport_id,
+  };
+  if (typeof consumer.on === 'function') {
+    consumer.on('score', (score) => {
+    });
+    consumer.on('layerschange', (layers) => {
+      if (client.ws.readyState !== 1) return;
+      client.ws.send(JSON.stringify({
+        type: 'consumer_layers_changed',
+        payload: {
+          channel_id,
+          consumer_id: consumer.id,
+          layers: layers ?? null
+        }
+      }));
+    });
+    consumer.on('producerpause', () => {
+    });
+    consumer.on('producerresume', () => {
+    });
+    consumer.on('producerclose', () => {
+    });
+    consumer.on('transportclose', () => {
+    });
+  }
+  if (typeof consumer.observer?.on === 'function') {
+    consumer.observer.on('pause', () => {
+    });
+    consumer.observer.on('resume', () => {
+    });
+    consumer.observer.on('close', () => {
+    });
+  }
+
 
   client.ws.send(JSON.stringify({
     type: 'consumed',
@@ -4316,7 +4583,10 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
       source,
       rtpParameters: consumer.rtpParameters,
       type: consumer.type,
-      producerPaused: consumer.producerPaused
+      producerPaused: consumer.producerPaused,
+      simulcast,
+      preferredLayers: consumer.preferredLayers ?? null,
+      currentLayers: consumer.currentLayers ?? null
     }
   }));
 };
@@ -4326,13 +4596,37 @@ const handleResumeConsumer = async (client: ClientConnection, payload: { channel
   const { channel_id, consumer_id } = payload;
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][consumer] resume ignored: room not found', { userId: client.userId, channel_id, consumer_id });
+    return;
+  }
   
   const peer = getPeer(room, client.userId);
   const consumer = peer.consumers.get(consumer_id);
-  if (!consumer) return;
+  if (!consumer) {
+    console.warn('[WebRTC][server][consumer] resume ignored: consumer not found', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      peerConsumers: Array.from(peer.consumers.keys()),
+    });
+    return;
+  }
 
-  await consumer.resume();
+  try {
+    await consumer.resume();
+  } catch (error) {
+    console.error('[WebRTC][server][consumer] consumer.resume failed', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: consumer.producerId,
+      error,
+    });
+    return;
+  }
+  const producer = findRoomProducer(room, consumer.producerId);
+  if (producer) reconcileProducerActiveLayers(room, producer);
 };
 
 const handlePauseConsumer = async (client: ClientConnection, payload: { channel_id: string, consumer_id: string }) => {
@@ -4340,13 +4634,209 @@ const handlePauseConsumer = async (client: ClientConnection, payload: { channel_
   const { channel_id, consumer_id } = payload;
 
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][consumer] pause ignored: room not found', { userId: client.userId, channel_id, consumer_id });
+    return;
+  }
 
   const peer = room.peers.get(client.userId);
   const consumer = peer?.consumers.get(consumer_id);
-  if (!consumer) return;
+  if (!consumer) {
+    console.warn('[WebRTC][server][consumer] pause ignored: consumer not found', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      peerConsumers: peer ? Array.from(peer.consumers.keys()) : [],
+    });
+    return;
+  }
 
-  await consumer.pause();
+  try {
+    await consumer.pause();
+  } catch (error) {
+    console.error('[WebRTC][server][consumer] consumer.pause failed', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: consumer.producerId,
+      error,
+    });
+    return;
+  }
+  const producer = findRoomProducer(room, consumer.producerId);
+  if (producer) reconcileProducerActiveLayers(room, producer);
+};
+
+const findRoomProducer = (room: any, producerId: string) => {
+  for (const roomPeer of room.peers.values()) {
+    const producer = roomPeer.producers.get(producerId);
+    if (producer) return producer;
+  }
+  return undefined;
+};
+
+const sameSpatialLayerList = (left: unknown, right: number[]): boolean => (
+  Array.isArray(left)
+  && left.length === right.length
+  && left.every((value, index) => value === right[index])
+);
+
+const reconcileProducerActiveLayers = (room: any, producer: any) => {
+  if (!room || !producer || producer.closed) return;
+  if (producer.kind !== 'video' || producer.type !== 'simulcast') return;
+  const info = getProducerSimulcastInfo(producer);
+  if (!info || info.spatialLayers <= 1) return;
+
+  const consumers: any[] = [];
+  for (const roomPeer of room.peers.values()) {
+    for (const consumer of roomPeer.consumers.values()) {
+      consumers.push(consumer);
+    }
+  }
+  const activeSpatialLayers = computeRequiredSpatialLayers(
+    producer.id,
+    info.spatialLayers - 1,
+    consumers
+  );
+  const producerAppData = (producer.appData ?? {}) as Record<string, unknown>;
+  if (sameSpatialLayerList(producerAppData.activeSpatialLayers, activeSpatialLayers)) {
+    return;
+  }
+  producer.appData = {
+    ...producerAppData,
+    activeSpatialLayers
+  };
+  const ownerId = typeof producerAppData.userId === 'string' ? producerAppData.userId : null;
+  if (!ownerId) return;
+  connectionManager.sendToUser(ownerId, {
+    type: 'producer_active_layers',
+    payload: {
+      channel_id: room.id,
+      producer_id: producer.id,
+      spatial_layers: activeSpatialLayers
+    }
+  });
+};
+
+const reconcileAllProducerActiveLayers = (room: any) => {
+  for (const roomPeer of room.peers.values()) {
+    for (const producer of roomPeer.producers.values()) {
+      reconcileProducerActiveLayers(room, producer);
+    }
+  }
+};
+
+const handleCloseConsumer = (
+  client: ClientConnection,
+  payload: { channel_id?: unknown, consumer_id?: unknown }
+) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  const consumer_id = typeof payload?.consumer_id === 'string' ? payload.consumer_id : '';
+  if (!channel_id || !consumer_id) return;
+  const room = rooms.get(channel_id);
+  if (!room) return;
+  const peer = room.peers.get(client.userId);
+  const consumer = peer?.consumers.get(consumer_id);
+  if (!consumer) return;
+  const producerId = consumer.producerId;
+  try {
+    if (!consumer.closed) consumer.close();
+  } catch (error) {
+    console.warn('[WebRTC][server][consumer] consumer.close failed', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: producerId,
+      error,
+    });
+  }
+  peer?.consumers.delete(consumer_id);
+  const producer = findRoomProducer(room, producerId);
+  if (producer) reconcileProducerActiveLayers(room, producer);
+};
+
+const handleSetPreferredLayers = async (
+  client: ClientConnection,
+  payload: { channel_id?: unknown, consumer_id?: unknown, spatial_layer?: unknown, temporal_layer?: unknown }
+) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  const consumer_id = typeof payload?.consumer_id === 'string' ? payload.consumer_id : '';
+  const spatialLayer = typeof payload?.spatial_layer === 'number' ? payload.spatial_layer : Number(payload?.spatial_layer);
+  if (!channel_id || !consumer_id || !Number.isFinite(spatialLayer)) return;
+
+  const room = rooms.get(channel_id);
+  if (!room) return;
+  const peer = room.peers.get(client.userId);
+  const consumer = peer?.consumers.get(consumer_id);
+  if (!consumer || consumer.kind !== 'video' || consumer.type !== 'simulcast') return;
+
+  const producer = findRoomProducer(room, consumer.producerId);
+  const simulcast = getProducerSimulcastInfo(producer);
+  const rawTemporalLayer = payload?.temporal_layer;
+  const temporalLayer = typeof rawTemporalLayer === 'number' && Number.isFinite(rawTemporalLayer)
+    ? rawTemporalLayer
+    : undefined;
+  const preferredLayers = clampPreferredVideoLayers(simulcast, spatialLayer, temporalLayer);
+
+  try {
+    await consumer.setPreferredLayers(preferredLayers);
+  } catch (error) {
+    console.warn('[WebRTC][server][consumer] setPreferredLayers failed', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: consumer.producerId,
+      preferredLayers,
+      error,
+    });
+    return;
+  }
+  if (producer) reconcileProducerActiveLayers(room, producer);
+};
+
+const handleUpdateProducerSimulcast = (
+  client: ClientConnection,
+  payload: { channel_id?: unknown, producer_id?: unknown, simulcast?: unknown }
+) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  const producer_id = typeof payload?.producer_id === 'string' ? payload.producer_id : '';
+  if (!channel_id || !producer_id) return;
+
+  const room = rooms.get(channel_id);
+  if (!room) return;
+  const peer = room.peers.get(client.userId);
+  const producer = peer?.producers.get(producer_id);
+  if (!producer || producer.kind !== 'video') return;
+
+  const simulcast = sanitizeSimulcastVideoInfo(payload.simulcast);
+  if (!simulcast) return;
+  const existingSimulcast = sanitizeSimulcastVideoInfo(
+    (producer.appData as Record<string, unknown> | undefined)?.simulcast
+  );
+  if (existingSimulcast) {
+    // Temporal layer count is fixed by the producer's scalabilityMode until renegotiation.
+    simulcast.temporalLayers = existingSimulcast.temporalLayers;
+  }
+
+  producer.appData = {
+    ...(producer.appData as Record<string, unknown> | undefined),
+    simulcast
+  };
+
+  for (const otherPeerId of room.peers.keys()) {
+    if (otherPeerId === client.userId) continue;
+    connectionManager.sendToUser(otherPeerId, {
+      type: 'producer_simulcast_updated',
+      payload: {
+        channel_id,
+        producer_id,
+        simulcast
+      }
+    });
+  }
 };
 
 const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { channel_id: string }, options: { keepTrackRuns?: boolean } = {}) => {
@@ -4355,6 +4845,8 @@ const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { chan
   
   const room = rooms.get(channel_id);
   if (!room) {
+    removeVoiceClientStats(channel_id, client.userId);
+    clearVoiceChannelStats(channel_id);
     driveParticipants.leave(channel_id, client);
     // Keep the recording session across a dropped connection; stop it on an explicit leave.
     if (!options.keepTrackRuns) {
@@ -4379,7 +4871,9 @@ const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { chan
       transport.close();
     }
     room.peers.delete(client.userId);
+    reconcileAllProducerActiveLayers(room);
   }
+  removeVoiceClientStats(channel_id, client.userId);
 
   // Notify all authenticated users
   connectionManager.broadcastToAuthenticated({
@@ -4391,6 +4885,7 @@ const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { chan
     logVoiceCallEnded(channel_id, room);
     if (room.type === 'drive') room.router.close();
     rooms.delete(channel_id);
+    clearVoiceChannelStats(channel_id);
     connectionManager.broadcastToAuthenticated({
       type: 'voice_call_ended',
       payload: { channel_id }
@@ -4403,11 +4898,19 @@ const handleGetProducers = async (client: ClientConnection, payload: { channel_i
   const { channel_id } = payload;
   
   const room = rooms.get(channel_id);
-  if (!room) return;
+  if (!room) {
+    console.warn('[WebRTC][server][voice] get_producers ignored: room not found', {
+      userId: client.userId,
+      channel_id,
+    });
+    return;
+  }
   
+  let sentCount = 0;
   for (const [peerId, peer] of room.peers) {
     if (peerId !== client.userId) {
       for (const [producerId, producer] of peer.producers) {
+        sentCount += 1;
         client.ws.send(JSON.stringify({
           type: 'new_producer',
           payload: {
@@ -4415,11 +4918,92 @@ const handleGetProducers = async (client: ClientConnection, payload: { channel_i
             producer_id: producerId,
             user_id: peerId,
             kind: producer.kind,
-            source: (producer.appData?.source as 'mic' | 'screen' | 'camera' | undefined) || (producer.kind === 'audio' ? 'mic' : 'camera')
+            source: normalizeMediaSource(producer.appData?.source, producer.kind)
           }
         }));
       }
     }
+  }
+};
+
+const handleVoiceClientStats = (client: ClientConnection, payload: any) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  const room = rooms.get(channel_id);
+  if (!channel_id || !room || !room.peers.has(client.userId)) {
+    console.warn('[WebRTC][server][analytics] voice_client_stats ignored', {
+      userId: client.userId,
+      channel_id,
+      hasRoom: Boolean(room),
+      isPeer: room?.peers.has(client.userId) ?? false,
+    });
+    return;
+  }
+
+  const stored = storeVoiceClientStats(channel_id, client.userId, payload);
+  if (!stored) {
+    console.warn('[WebRTC][server][analytics] voice_client_stats invalid payload', {
+      userId: client.userId,
+      channel_id,
+    });
+    return;
+  }
+
+};
+
+const handleGetVoiceRoomAnalytics = async (client: ClientConnection, payload: { channel_id?: string }) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+
+  const room = rooms.get(channel_id);
+  if (!channel_id || !room || !room.peers.has(client.userId)) {
+    console.warn('[WebRTC][server][analytics] get_voice_room_analytics rejected', {
+      userId: client.userId,
+      channel_id,
+      hasRoom: Boolean(room),
+      isPeer: room?.peers.has(client.userId) ?? false,
+    });
+    client.ws.send(JSON.stringify({
+      type: 'voice_room_analytics',
+      payload: {
+        channel_id,
+        generated_at: Date.now(),
+        call_started_at: room?.callStartedAt ?? null,
+        error: 'not_in_voice_channel',
+        summary: {
+          participants: 0,
+          clients_reporting: 0,
+          relayed_participants: 0,
+          direct_participants: 0,
+          total_out_bitrate_kbps: 0,
+          total_in_bitrate_kbps: 0,
+          avg_ping_ms: null,
+          server_ice_states: {},
+          server_dtls_states: {},
+          client_connection_states: {},
+          total_producers: 0,
+          total_consumers: 0,
+          audio_streams: 0,
+          video_streams: 0,
+        },
+        participants: [],
+      }
+    }));
+    return;
+  }
+
+  try {
+    const analytics = await buildVoiceRoomAnalytics(channel_id, room);
+    client.ws.send(JSON.stringify({
+      type: 'voice_room_analytics',
+      payload: analytics,
+    }));
+  } catch (error) {
+    console.error('[WebRTC][server][analytics] buildVoiceRoomAnalytics failed', {
+      userId: client.userId,
+      channel_id,
+      error,
+    });
   }
 };
 
@@ -4758,7 +5342,7 @@ const handleUpdateServerSettings = async (client: ClientConnection, payload: { s
             activeKey: activeKey || null
           });
         } catch (error) {
-          console.warn('[WS DEBUG] Failed cleaning up stale S3 server icon objects', { serverId, error });
+          console.warn('Failed cleaning up stale S3 server icon objects', { serverId, error });
         }
       }
     }
@@ -4783,7 +5367,7 @@ const handleUpdateServerSettings = async (client: ClientConnection, payload: { s
         : buildAuthenticatedStorageSettingsPayload(updatedStorageSettings)
     }));
   } catch (error) {
-    console.error('[WS DEBUG] Failed to update server settings:', error);
+    console.error('Failed to update server settings:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to update server settings' } }));
   }
 };
@@ -4806,7 +5390,7 @@ const handleGetServerRoles = async (client: ClientConnection, payload: { serverI
   try {
     await sendServerRoles(client, serverId);
   } catch (error) {
-    console.error('[WS DEBUG] Failed to read server roles:', error);
+    console.error('Failed to read server roles:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to read server roles' } }));
   }
 };
@@ -4868,7 +5452,7 @@ const handleCreateServerRole = async (
     }));
     await broadcastServerRoles(permissionContext.serverId);
   } catch (error) {
-    console.error('[WS DEBUG] Failed to create server role:', error);
+    console.error('Failed to create server role:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to create server role' } }));
   }
 };
@@ -4933,7 +5517,7 @@ const handleUpdateServerRole = async (
 
     await broadcastServerRoles(permissionContext.serverId);
   } catch (error) {
-    console.error('[WS DEBUG] Failed to update server role:', error);
+    console.error('Failed to update server role:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to update server role' } }));
   }
 };
@@ -4976,7 +5560,7 @@ const handleDeleteServerRole = async (
     }));
     await broadcastServerRoles(permissionContext.serverId);
   } catch (error) {
-    console.error('[WS DEBUG] Failed to delete server role:', error);
+    console.error('Failed to delete server role:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete server role' } }));
   }
 };
@@ -5036,7 +5620,7 @@ const handleReorderServerRoles = async (
     }));
     await broadcastServerRoles(permissionContext.serverId);
   } catch (error) {
-    console.error('[WS DEBUG] Failed to reorder server roles:', error);
+    console.error('Failed to reorder server roles:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to reorder server roles' } }));
   }
 };
@@ -5138,7 +5722,7 @@ const handleAssignMemberRoles = async (
       }
     }));
   } catch (error) {
-    console.error('[WS DEBUG] Failed to assign member roles:', error);
+    console.error('Failed to assign member roles:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to assign member roles' } }));
   }
 };
@@ -5229,7 +5813,7 @@ const handleGetServerStorageSettings = async (client: ClientConnection) => {
       payload: buildAdminStorageSettingsPayload(settings)
     }));
   } catch (error) {
-    console.error('[WS DEBUG] Failed to read storage settings:', error);
+    console.error('Failed to read storage settings:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to read storage settings' } }));
   }
 };
@@ -5244,7 +5828,7 @@ const handleGetServer = async (client: ClientConnection) => {
       payload: { server }
     }));
   } catch (error) {
-    console.error('[WS DEBUG] Failed to read server state:', error);
+    console.error('Failed to read server state:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to read server state' } }));
   }
 };
@@ -5263,10 +5847,7 @@ const handleVoiceStateUpdate = async (client: ClientConnection, payload: { chann
 
     for (const producer of peer.producers.values()) {
       const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
-      const source: 'mic' | 'screen' | 'camera' =
-        producerSource === 'mic' || producerSource === 'screen' || producerSource === 'camera'
-          ? producerSource
-          : (producer.kind === 'audio' ? 'mic' : 'camera');
+      const source: MediaSource = normalizeMediaSource(producerSource, producer.kind);
 
       // Mute/deafen state must only gate microphone producers.
       // Pausing screen/camera producers causes remote video frame freeze/black screen.
@@ -5280,13 +5861,6 @@ const handleVoiceStateUpdate = async (client: ClientConnection, payload: { chann
         await producer.resume();
       }
 
-      console.log('[WS DEBUG] Updated producer pause state from voice flags', {
-        userId: client.userId,
-        channel_id,
-        producerId: producer.id,
-        source,
-        paused: isMuted || isDeafened
-      });
     }
   }
 
@@ -5478,14 +6052,6 @@ const handleKickMember = async (
   }
 
   const { deleteMode, deleteHours } = extractDeleteOptions(payload || {});
-  console.debug('[WS DEBUG] kick_member delete payload received', {
-    moderatorUserId: moderator.id,
-    targetUserId,
-    rawDeleteMode: payload?.deleteMode ?? payload?.delete_mode,
-    rawDeleteHours: payload?.deleteHours ?? payload?.delete_hours,
-    resolvedDeleteMode: deleteMode,
-    resolvedDeleteHours: deleteHours ?? null
-  });
   const reason = (payload?.reason || '').trim() || 'You were kicked from this server.';
   const targetIp = normalizeIp(connectionManager.getUserIp(targetUser.id) || targetUser.last_ip || undefined);
 
@@ -5594,14 +6160,6 @@ const handleBanMember = async (
   }
 
   const { deleteMode, deleteHours } = extractDeleteOptions(payload || {});
-  console.debug('[WS DEBUG] ban_member delete payload received', {
-    moderatorUserId: moderator.id,
-    targetUserId,
-    rawDeleteMode: payload?.deleteMode ?? payload?.delete_mode,
-    rawDeleteHours: payload?.deleteHours ?? payload?.delete_hours,
-    resolvedDeleteMode: deleteMode,
-    resolvedDeleteHours: deleteHours ?? null
-  });
   const reason = (payload?.reason || '').trim() || 'You were banned from this server.';
   const blacklistIdentity = payload?.blacklistIdentity !== false;
   const blacklistIp = payload?.blacklistIp === true;

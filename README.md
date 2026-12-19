@@ -12,7 +12,7 @@
 [![License](https://img.shields.io/github/license/tall1on/roguecord)](LICENSE)
 [![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Vue.js](https://img.shields.io/badge/Vue.js-3-4FC08D?logo=vuedotjs&logoColor=white)](https://vuejs.org/)
-[![TypeScript](https://img.shields.io/badge/TypeScript-6.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
+[![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![GitHub issues](https://img.shields.io/github/issues/tall1on/roguecord)](https://github.com/tall1on/roguecord/issues)
 [![GitHub last commit](https://img.shields.io/github/last-commit/tall1on/roguecord)](https://github.com/tall1on/roguecord/commits/main)
 
@@ -85,8 +85,9 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 | Link &amp; media embeds | Outgoing messages are enriched with link previews (title, description, author, image/video media). |
 | Channels &amp; categories | Create/delete/reorder channels and categories, with a default category + channel bootstrapped on first run. Channel types include text, voice, folder, and RSS. |
 | Read / unread tracking | Per-user channel read state with mark-as-read up to a given message. |
-| Voice channels | Mediasoup SFU lifecycle: join/leave, transport create/connect, produce/consume, mute/deafen, and voice-state synchronization. |
-| Screen sharing | `getDisplayMedia` screen capture with optional system audio, selectable FPS (15/30/60), adaptive bitrate, and a join notification sound. |
+| Voice channels | Mediasoup SFU lifecycle: join/leave, transport create/connect, produce/consume, mute/deafen, and voice-state synchronization. Router codecs in priority order: Opus audio; AV1 > H265 (when the installed mediasoup worker supports it) > H264 (Constrained Baseline/Baseline/Main/High profiles) > VP9 > VP8 video (current mediasoup 3.34.1 removed H265 in 3.16.6, so H265 is skipped automatically with a startup warning). |
+| Screen sharing | `getDisplayMedia` screen capture with screen-share audio as a separate track, selectable FPS (15/30/60), adaptive bitrate, and a join notification sound. |
+| Camera sharing | `getUserMedia` webcam capture in regular voice channels and Drive Together as an independent track that can run alongside screen sharing, with orientation preview/rotation and remote display (full tile or picture-in-picture). Regular voice cameras negotiate the best available quality by default and expose a right-click quality menu with all typical presets (Source, 4K, 1440p, 1080p, 720p, 480p, 360p; 15/24/30/60 FPS) and adaptive producer bitrate. Camera rotation/scaling runs in a dedicated Web Worker (OffscreenCanvas + WebCodecs track streams) so frames keep flowing while the tab is in the background. Regular voice cameras at 0° publish the native camera track directly (quality presets are applied with track constraints), preserving original SDR color/range metadata on HDR displays; the worker transforms also forward unscaled/unrotated frames natively. |
 | Presence &amp; profiles | Presence status plus custom status emoji and status text; editable usernames. |
 | User avatars | PNG/JPG/GIF avatar upload (≤10 MB), stored locally or in S3 and served via a local route or pre-signed URL; legacy data-URL avatars are backfilled on boot. |
 | Server identity &amp; settings | Single server per instance with editable title, icon (≤2 MB), rules channel, and welcome channel; a welcome message is posted on first join. |
@@ -103,7 +104,6 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 
 | Area | Current state |
 |------|---------------|
-| In-app camera / webcam video | Voice and screen sharing (with audio) are fully wired, and the media layer can carry a `camera` video source, but there is no in-app webcam capture/toggle yet. |
 | Built-in TLS | The server speaks plain HTTP/WS; secure `wss://` for production is expected to come from a TLS-terminating reverse proxy in front of it, not from the server itself. |
 
 ## Architecture
@@ -129,8 +129,8 @@ For a deeper component-level breakdown, see [`ARCHITECTURE.md`](ARCHITECTURE.md)
 | Layer | Technologies |
 |-------|--------------|
 | **Desktop client** | Tauri 2 (Rust shell); bundles for Linux (deb/rpm/AppImage), Windows (NSIS), and macOS (app/dmg) |
-| **Client UI** | Vue 3 (`<script setup>` Composition API), Vue Router 5, Pinia 3, TailwindCSS, `lucide-vue-next` icons, Twemoji (`twemoji` + `vue3-twemoji-picker-final`) |
-| **Client build** | Vite 8, TypeScript 6, `vue-tsc`, `mediasoup-client` |
+| **Client UI** | Vue 3 (`<script setup>` Composition API), Vue Router 5, Pinia 4, Tailwind CSS 4, `lucide-vue-next` icons, Twemoji (`twemoji` + `vue3-twemoji-picker-final`) |
+| **Client build** | Vite 8, TypeScript 7 (tsgo via `typescript-native-bridge`), `vue-tsc`, `mediasoup-client` |
 | **Server** | Node.js + TypeScript 6 (run via `ts-node`), `ws`, Mediasoup (SFU), SQLite (`sqlite3`), `dotenv` |
 | **Object storage** | AWS SDK v3 (`@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`) for S3-compatible backends with pre-signed URLs |
 | **Realtime** | JSON message protocol over WebSocket + WebRTC media (SFU via Mediasoup) |
@@ -166,7 +166,9 @@ roguecord/
 │  ├─ data/                    # SQLite DB + local files/icons/avatars (created at runtime)
 │  ├─ .env.example
 │  └─ package.json
-├─ .github/workflows/           # CI: server-build.yml, tauri-client-build.yml
+├─ scripts/                     # Tooling (bump-version.mjs for release version bumps)
+├─ .github/workflows/           # CI: server-build.yml, tauri-client-build.yml, release.yml
+├─ package.json                 # Root tooling (version:bump script)
 ├─ ARCHITECTURE.md
 ├─ CONTRIBUTING.md
 ├─ AGENTS.md
@@ -221,6 +223,31 @@ Client scripts are defined in `client/package.json`:
 | `tauri:dev` | Run the Tauri desktop app in development |
 | `tauri:build` | Build desktop bundles (deb/rpm/AppImage, NSIS, app/dmg) |
 
+> The desktop release version is bumped from the repo root with `npm run version:bump -- <version>`; see [Releases and auto-updates](#releases-and-auto-updates).
+
+## Releases and auto-updates
+
+Release builds of the desktop client update themselves from GitHub Releases. The auto-updater applies to the Windows NSIS release builds published by `.github/workflows/release.yml`; non-Windows CI artifacts from `tauri-client-build.yml` are not part of the auto-update feed. On start and then every six hours they check `https://github.com/tall1on/roguecord/releases/latest/download/latest.json`, download the signed NSIS installer when a newer version is published, install it in quiet mode, and relaunch. Check results and failures are appended to `%LOCALAPPDATA%\com.roguecord.client\logs\updater.log` (under the app log directory), so problems are visible even though release builds have no console.
+
+Debug builds skip update checks unless `ROGUECORD_UPDATE_CHECK` is set (for example `ROGUECORD_UPDATE_CHECK=1`). `ROGUECORD_UPDATE_INTERVAL_SECS` overrides the check interval in seconds. The updater endpoint and public key live in `client/tauri/tauri.conf.json` (and `client/tauri/tauri.conf.cachyos.json`); the public key matches Clubify's updater keypair.
+
+The release workflow (`.github/workflows/release.yml`) runs on a self-hosted Windows x64 runner (`self-hosted`, `Windows`, `X64` labels) whenever `package.json`, `client/package.json`, `client/tauri/tauri.conf.json`, `client/tauri/tauri.conf.cachyos.json`, `client/tauri/Cargo.toml`, or `client/tauri/Cargo.lock` changes on `main`. It detects whether the version in `client/package.json` changed compared with the commit before the push (manual `workflow_dispatch` runs always build), validates that the versions in `client/tauri/tauri.conf.json`, `package.json`, `client/package.json`, `client/tauri/tauri.conf.cachyos.json`, `client/tauri/Cargo.toml`, and the `roguecord-client` package in `client/tauri/Cargo.lock` are strict SemVer and match each other, builds the NSIS installer and signed updater artifacts with `tauri-apps/tauri-action`, and uploads them to a **draft** GitHub release. The release is published only after the `*-setup.exe` installer, its `.sig` file, and `latest.json` have all uploaded. A failed build therefore never becomes "latest", so installed copies keep seeing the last complete release instead of a 404.
+
+To sign releases, add `TAURI_SIGNING_PRIVATE_KEY` as a repository secret in the Roguecord repo settings containing the private key that matches the public key in `tauri.conf.json` (that is, copy the value of Clubify's existing secret), plus `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` if the key has a password. GitHub Releases must be publicly readable because the updater does not ship a GitHub token. `npm run tauri:build` in `client/` still produces unsigned local bundles; signed updater artifacts are created only by the release workflow.
+
+Bump every desktop manifest at once from the repo root, then push:
+
+```powershell
+npm run version:bump -- 0.2.0
+git add package.json client/package.json client/package-lock.json client/tauri/tauri.conf.json client/tauri/tauri.conf.cachyos.json client/tauri/Cargo.toml client/tauri/Cargo.lock
+git commit -m "release 0.2.0"
+git push origin main
+```
+
+`npm run version:bump -- <version>` (`scripts/bump-version.mjs`) updates the root `package.json`, `client/package.json`, `client/package-lock.json`, `client/tauri/tauri.conf.json`, `client/tauri/tauri.conf.cachyos.json`, `client/tauri/Cargo.toml`, and `client/tauri/Cargo.lock` (Cargo package `roguecord-client`). The server in `server/` keeps its own independent version.
+
+The workflow sets up Node.js 24 via `actions/setup-node`; the self-hosted runner needs the `self-hosted`, `Windows`, and `X64` labels, Rust, and the Visual Studio C++ build tools with the Windows SDK. This pipeline builds the Windows NSIS installer and updater artifacts; `tauri-client-build.yml` continues to build CI artifacts for Windows, Linux, CachyOS, and macOS, and `server-build.yml` builds the server archive.
+
 ## Environment Variables (Server)
 
 All variables are optional and have safe code defaults. The defaults below are the values the server falls back to when the variable is unset (read in [`index.ts`](server/src/index.ts:20) and [`mediasoup.ts`](server/src/mediasoup.ts:13)); the *example* values shipped in `server/.env.example` are noted where they differ.
@@ -233,18 +260,29 @@ All variables are optional and have safe code defaults. The defaults below are t
 | `PORT` | HTTP/WebSocket port. | `1337` |
 | `MEDIASOUP_LISTEN_IP` | Mediasoup bind IP for WebRTC traffic (`0.0.0.0` for external access). | `0.0.0.0` |
 | `MEDIASOUP_ANNOUNCED_IP` | Public IP/host that clients use to reach Mediasoup. | `127.0.0.1` |
+| `MEDIASOUP_LOG_LEVEL` | Mediasoup worker log level: `debug`, `warn`, `error`, or `none`. `debug` prints detailed ICE/DTLS/RTP logs. | `debug` |
 
 **Media / WebRTC bitrate** (all parsed as positive integers; invalid values log a warning and fall back to the default)
 
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `MEDIA_VIDEO_START_BITRATE_KBPS` | Initial (start) video bitrate hint, kbps. | `6000` |
-| `MEDIA_VIDEO_MAX_BITRATE_VP8_KBPS` | Max VP8 video bitrate, kbps. | `25000` |
-| `MEDIA_VIDEO_MAX_BITRATE_H264_KBPS` | Max H.264 video bitrate, kbps. | `30000` |
-| `MEDIA_VIDEO_MAX_BITRATE_VP9_KBPS` | Max VP9 video bitrate, kbps. | `35000` |
-| `MEDIA_VIDEO_MAX_BITRATE_AV1_KBPS` | Max AV1 video bitrate, kbps. | `35000` |
-| `MEDIA_WEBRTC_MAX_INCOMING_BITRATE_BPS` | Max incoming WebRTC transport bitrate, bps. | `50000000` |
+| `MEDIA_VIDEO_MAX_BITRATE_VP8_KBPS` | Max VP8 video bitrate, kbps. | `50000` |
+| `MEDIA_VIDEO_MAX_BITRATE_H264_KBPS` | Max H.264 video bitrate, kbps. | `50000` |
+| `MEDIA_VIDEO_MAX_BITRATE_VP9_KBPS` | Max VP9 video bitrate, kbps. | `50000` |
+| `MEDIA_VIDEO_MAX_BITRATE_AV1_KBPS` | Max AV1 video bitrate, kbps. | `50000` |
+| `MEDIA_VIDEO_MAX_BITRATE_H265_KBPS` | Max H265 video bitrate, kbps (used only if the installed mediasoup worker supports H265). | `50000` |
+| `MEDIA_WEBRTC_MAX_INCOMING_BITRATE_BPS` | Max incoming WebRTC transport bitrate, bps. | `100000000` |
 | `MEDIA_WEBRTC_INITIAL_OUTGOING_BITRATE_BPS` | Initial outgoing WebRTC transport bitrate, bps. | `100000000` |
+
+**TURN / Coturn (UDP only)** (read in [`turn.ts`](server/src/turn.ts:1) when media transports are created)
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `TURN_URLS` | Comma-separated UDP-only TURN URLs, e.g. `turn:turn.example.com:3478?transport=udp`. When empty and `MEDIASOUP_ANNOUNCED_IP` is a public host/IP, defaults to `turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp`. Set `off` to disable TURN. Only `turn:` URLs with UDP transport are accepted; `turns:` and `transport=tcp` entries are ignored (no TCP fallback). | derived from `MEDIASOUP_ANNOUNCED_IP` |
+| `TURN_USERNAME` | TURN long-term credential username; must match `user=` in Coturn's config. | `roguecord` |
+| `TURN_PASSWORD` | TURN long-term credential password; must match `user=` in Coturn's config. | `change-me` |
+| `TURN_ICE_TRANSPORT_POLICY` | `relay` forces all media through Coturn; `all` prefers direct UDP and uses Coturn's UDP relay as fallback. | `relay` |
 
 **RSS** (read in [`rssPolling.ts`](server/src/rssPolling.ts:227); not present in `.env.example`)
 
@@ -259,10 +297,112 @@ All variables are optional and have safe code defaults. The defaults below are t
 | Purpose | Port(s) | Notes |
 |---------|---------|-------|
 | HTTP + WebSocket | `PORT` (default `1337`, TCP) | Client signaling and static/media serving on a single listener. |
-| Mediasoup WebRTC | `10000–10100` (UDP/TCP) | Voice and screen-sharing media. Open this range in your firewall. |
+| Mediasoup WebRTC | `10000–10100` (UDP only) | Voice and screen-sharing media. TCP fallback is disabled. |
+| Coturn TURN listener | `3478` (UDP) | UDP-only TURN endpoint when Coturn relay is enabled. |
+| Coturn relay range | `49152–65535` (UDP) | Matches `min-port`/`max-port` in `coturn/turnserver.conf`. |
 
-- Set `MEDIASOUP_ANNOUNCED_IP` to the **public IP/hostname** clients use to reach the server; behind NAT this must be your public address, not `127.0.0.1`, or remote WebRTC media will fail to connect.
+- WebRTC media is **UDP-only**: mediasoup opens UDP listeners only in `10000–10100` and advertises UDP candidates only. There is no TCP media fallback.
+- Set `MEDIASOUP_ANNOUNCED_IP` to the **public IP/hostname** clients use to reach the server; behind NAT this must be your public address, not `127.0.0.1`. When Coturn relay is enabled, Coturn must also be able to reach this address on `10000–10100/udp`.
+- WebRTC media can be relayed through Coturn over UDP. With a public `MEDIASOUP_ANNOUNCED_IP`, the default TURN URL is derived automatically as `turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp`; see [TURN Relay (Coturn, UDP only)](#turn-relay-coturn-udp-only). TURN over TCP/TLS is not offered.
 - The server speaks plain **HTTP/WS**. For production, terminate TLS with a reverse proxy (e.g. Caddy, nginx, or Traefik) in front of it so clients can connect over `https://` / `wss://` — this is how the hosted test endpoint is served.
+
+## TURN Relay (Coturn, UDP only)
+
+RogueCord can relay all WebRTC media through a Coturn TURN server over UDP. Only UDP is supported end-to-end: mediasoup has no TCP listener or TCP candidates, Coturn is configured without TCP/TLS listeners or TCP relay, and the server only hands UDP `turn:` URLs to clients. There is no TCP fallback.
+
+### 1. Coturn configuration (copy-paste fast start)
+
+The ready-to-use example lives in [`coturn/turnserver.conf`](coturn/turnserver.conf:1). Edit it if needed and copy it into place:
+
+```bash
+sudo cp coturn/turnserver.conf /etc/turnserver.conf
+```
+
+> On distributions that read `/etc/coturn/turnserver.conf`, copy it there instead.
+
+```ini
+listening-port=3478
+min-port=49152
+max-port=65535
+
+# UDP-only: no TCP/TLS listeners, no TCP relay.
+no-tcp
+no-tls
+no-tcp-relay
+
+# Must match TURN_USERNAME / TURN_PASSWORD in server/.env.
+lt-cred-mech
+realm=roguecord
+user=roguecord:change-me
+
+fingerprint
+stale-nonce=600
+no-multicast-peers
+
+# Uncomment and set when Coturn is behind NAT:
+# external-ip=YOUR_PUBLIC_IP
+```
+
+Change the username and password in production. If your server has a 1:1 NAT public IP, set `external-ip` (for example `external-ip=203.0.113.10` or `external-ip=203.0.113.10/10.0.0.5`).
+
+Enable and restart Coturn:
+
+```bash
+# Debian/Ubuntu: make sure the service is enabled
+sudo sed -i 's/^#\?TURNSERVER_ENABLED=.*/TURNSERVER_ENABLED=1/' /etc/default/coturn
+sudo systemctl enable --now coturn
+sudo systemctl restart coturn
+```
+
+Open only the UDP ports you need:
+
+```bash
+sudo ufw allow 3478/udp
+sudo ufw allow 49152:65535/udp
+sudo ufw allow 10000:10100/udp
+```
+
+- `3478/udp`: TURN listener for clients.
+- `49152–65535/udp`: Coturn relay allocations (`min-port`..`max-port`). If you narrow this range in `turnserver.conf`, open the same range.
+- `10000–10100/udp`: mediasoup UDP media range; Coturn must be able to reach the RogueCord server on this range.
+- Do not open Coturn TCP/TLS ports; those listeners are disabled.
+
+### 2. Server configuration
+
+In `server/.env`:
+
+```ini
+MEDIASOUP_ANNOUNCED_IP=YOUR_SERVER_PUBLIC_IP
+# Optional: TURN_URLS defaults to turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp
+# TURN_URLS=turn:YOUR_TURN_HOST:3478?transport=udp
+# TURN_URLS=off  # disable TURN (direct UDP only)
+TURN_USERNAME=roguecord
+TURN_PASSWORD=change-me
+TURN_ICE_TRANSPORT_POLICY=relay
+```
+
+- `TURN_URLS` accepts a comma-separated list of `turn:` URLs. Only UDP transport is allowed; `turns:` and `transport=tcp` entries are ignored.
+- When `TURN_URLS` is empty and `MEDIASOUP_ANNOUNCED_IP` is a public host/IP, the default URL is `turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp`. If Coturn runs on the same public host on port `3478`, no URL config is needed. Set `TURN_URLS` explicitly when Coturn is on another host/port, or `TURN_URLS=off` to disable TURN. Loopback announced addresses (`127.0.0.1`, `localhost`) do not auto-enable TURN.
+- `TURN_USERNAME` and `TURN_PASSWORD` default to `roguecord` / `change-me`, matching `coturn/turnserver.conf`. Change both together in production.
+- `TURN_ICE_TRANSPORT_POLICY=relay` (the default when TURN is configured) forces all media through Coturn. Set it to `all` to prefer direct UDP and fall back to Coturn's UDP relay.
+- `MEDIASOUP_ANNOUNCED_IP` must be reachable from the Coturn host (and from clients when the policy is `all`).
+- Restart the server. On startup it logs `TURN relay enabled (UDP only, policy=relay): ...` when TURN is active.
+
+Media path with relay policy: client → `YOUR_TURN_HOST:3478/udp` → Coturn relay port (`49152–65535/udp`) → mediasoup (`MEDIASOUP_ANNOUNCED_IP:10000–10100/udp`).
+
+**NAT / co-located Coturn (important for home routers and cloud NAT):** keep `MEDIASOUP_ANNOUNCED_IP` set to the public hostname/IP and set `external-ip=PUBLIC_IP/PRIVATE_IP` in `turnserver.conf` (for example `external-ip=203.0.113.10/192.168.3.10`). Coturn automatically rewrites peer addresses between the public mapping and the LAN address: browser-permitted public peer addresses are translated to the private IP before Coturn sends relayed traffic, and private source addresses are translated back to the public address when delivered to the browser. Do not advertise the server's LAN IP as the mediasoup candidate — that breaks Coturn's address matching and causes every ICE check to time out (`responsesReceived: 0`). `MEDIASOUP_RELAY_ANNOUNCED_IP` is ignored and logs a warning if present.
+
+### 3. Debug logs and room analytics
+
+Detailed WebRTC logging is enabled by default:
+
+- **Server console** (`npm run dev` / Docker logs): every line is prefixed with `[WebRTC][server][...]` or `[TURN][server]`. It logs the resolved TURN config (without credentials), mediasoup transport creation and candidates, ICE/DTLS state changes, selected ICE tuples, `transport.connect()` results/errors, producer/consumer creation, score/layer changes and client stats reports. Mediasoup worker logs are also at `debug` level (`MEDIASOUP_LOG_LEVEL=debug`).
+- **Client browser console**: every line is prefixed with `[WebRTC][client][...]`. Look for `building mediasoup-client transport options` (ICE servers, policy and candidates), `icecandidateerror` (TURN auth/reachability failures), `connectionstatechange`, `selected pair`, `produce`/`consume` events, remote track mute/unmute and speaking detector changes. Credentials are never logged.
+- **Coturn**: `sudo journalctl -u coturn -f` (uncomment `verbose` in `turnserver.conf` for more detail). Check for TURN Allocate requests and 401/403 auth failures.
+
+If clients cannot connect through TURN, the usual causes are: `MEDIASOUP_ANNOUNCED_IP` is not reachable from the Coturn host, Coturn is behind NAT without `external-ip`, UDP `3478` or `49152–65535` is blocked, the TURN hostname resolves to a proxy instead of the server, or `TURN_USERNAME`/`TURN_PASSWORD` do not match `user=` in `turnserver.conf`.
+
+**Room analytics:** while connected to voice, open the Voice Connection popover (click the voice panel in the channel sidebar) and press **Full Room Analytics**. The popup polls all connected participants and shows participant usernames with anonymized IP addresses, relay/direct status, server ICE/DTLS states and selected tuples, mediasoup producer/consumer stats, client-reported ICE candidate pairs, RTT, bitrates, packet loss, jitter, codecs, and audio/video stream details. IP addresses are masked server-side (`203.0.x.x`, `2001:db8:xxxx:xxxx:xxxx:xxxx`) before being sent to clients.
 
 ## Docker (server only)
 
@@ -289,7 +429,7 @@ The SQLite database and uploaded files are persisted on the host at `/srv/roguec
 sudo mkdir -p /srv/roguecord/data && sudo chown 1000:1000 /srv/roguecord/data
 ```
 
-The HTTP/WS port (`1337`) and the WebRTC media range (`10000–10100`, UDP + TCP) are published; open the WebRTC range in your firewall.
+The HTTP/WS port (`1337`) and the WebRTC media range (`10000–10100`, UDP only) are published; open the WebRTC range in your firewall. To relay media through Coturn, set `TURN_URLS`, `TURN_USERNAME`, and `TURN_PASSWORD` in the same `.env` file (they are passed through to the server container).
 
 ### Prebuilt image (CI)
 
@@ -376,7 +516,9 @@ After S3 is activated, RogueCord migrates existing `data_dir` files to S3 in the
 <details>
 <summary><strong>Voice connects but participants can't hear each other</strong></summary>
 
-Mediasoup media uses UDP/TCP ports `10000–10100`. Make sure that range is open in your firewall and that `MEDIASOUP_ANNOUNCED_IP` is set to a public IP/hostname clients can reach. Behind NAT, the announced IP must be your public address — not `127.0.0.1`.
+Mediasoup media uses UDP-only ports `10000–10100`. Make sure that range is open in your firewall and that `MEDIASOUP_ANNOUNCED_IP` is set to a public IP/hostname clients (and Coturn, if used) can reach. Behind NAT, the announced IP must be your public address — not `127.0.0.1`. TCP media fallback is disabled; configure Coturn as described in [TURN Relay (Coturn, UDP only)](#turn-relay-coturn-udp-only) if clients need relayed UDP media.
+
+For diagnosis, inspect the prefixed logs described in [Debug logs and room analytics](#3-debug-logs-and-room-analytics), open the **Full Room Analytics** popup from the voice bandwidth popover, and check `sudo journalctl -u coturn -f`. If Coturn is behind NAT, make sure `external-ip` is set and UDP `3478` plus the relay range are open.
 </details>
 
 <details>

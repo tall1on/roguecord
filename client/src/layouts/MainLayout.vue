@@ -21,6 +21,7 @@ import { usePhoneLayout } from '../composables/usePhoneLayout'
 
 const ServerSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/ServerSettingsModal.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
+const CameraOrientationDialog = defineAsyncComponent(() => import('../components/voice/CameraOrientationDialog.vue'))
 
 type ServerSettingsNavGroup = {
   id: string
@@ -1053,7 +1054,7 @@ onUnmounted(() => {
     <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden relative">
       <ServerListSidebar :phone-layout="isPhone" :inert="phoneDriveChannel ? true : undefined" :aria-hidden="phoneDriveChannel ? true : undefined" @open-create-server="showCreateServerModal = true" />
 
-      <div v-if="chatStore.isConnecting || chatStore.isAuthPending || chatStore.isInitialSyncPending" class="absolute inset-y-0 right-0 left-[72px] z-50 flex flex-col items-center justify-center bg-zinc-900/80 backdrop-blur-sm">
+      <div v-if="chatStore.isConnecting || chatStore.isAuthPending || chatStore.isInitialSyncPending" class="absolute inset-y-0 right-0 left-[72px] z-50 flex flex-col items-center justify-center bg-zinc-900/80 backdrop-blur-xs">
         <div class="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin mb-4"></div>
         <p class="text-zinc-300 font-medium animate-pulse">Connecting to server...</p>
       </div>
@@ -1065,14 +1066,14 @@ onUnmounted(() => {
         </p>
       </div>
 
-      <div v-if="chatStore.moderationNotice" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-sm">
+      <div v-if="chatStore.moderationNotice" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-xs">
         <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[400px] max-w-[95vw]">
           <h2 class="text-xl font-bold text-white mb-2">{{ chatStore.moderationNotice.title }}</h2>
           <p class="text-sm text-zinc-400 mb-6">{{ chatStore.moderationNotice.message }}</p>
           <div class="flex justify-end">
             <button
               @click="chatStore.clearModerationNotice()"
-              class="bg-indigo-500 hover:bg-indigo-600 text-white px-5 py-2 rounded text-sm font-medium"
+              class="bg-indigo-500 hover:bg-indigo-600 text-white px-5 py-2 rounded-sm text-sm font-medium"
             >
               OK
             </button>
@@ -1107,6 +1108,8 @@ onUnmounted(() => {
         <DriveTogetherPanel :key="`${chatStore.activeConnectionId}:${phoneDriveChannel.id}`" :channel-id="phoneDriveChannel.id" :channel-name="phoneDriveChannel.name" phone-layout @back="closePhoneDriveChannel" />
       </div>
     </div>
+
+    <CameraOrientationDialog />
   </div>
 </template>
 

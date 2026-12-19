@@ -368,7 +368,7 @@ onUnmounted(() => {
       </button>
     </div>
 
-    <div v-if="showModerationModal && selectedMember" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm">
+    <div v-if="showModerationModal && selectedMember" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs">
       <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[28rem] max-w-[95vw]">
         <h2 class="text-xl font-bold text-white mb-2 tracking-tight">
           {{ moderationAction === 'ban' ? 'Ban member' : 'Kick member' }}: {{ selectedMember.username }}
@@ -384,7 +384,7 @@ onUnmounted(() => {
               <textarea
                 v-model="reason"
                 rows="3"
-                class="w-full bg-transparent text-white p-2.5 focus:outline-none text-sm placeholder:text-zinc-600 font-medium resize-none shadow-sm"
+                class="w-full bg-transparent text-white p-2.5 focus:outline-hidden text-sm placeholder:text-zinc-600 font-medium resize-none shadow-xs"
                 placeholder="Enter moderation reason"
               />
             </div>
@@ -395,7 +395,7 @@ onUnmounted(() => {
             <div class="relative bg-zinc-900 border border-white/5 rounded-lg focus-within:ring-1 focus-within:ring-indigo-500 transition-all">
               <select
                 v-model="deleteMode"
-                class="w-full bg-transparent text-white p-2.5 outline-none text-sm font-medium appearance-none"
+                class="w-full bg-transparent text-white p-2.5 outline-hidden text-sm font-medium appearance-none"
               >
                 <option value="none" class="bg-zinc-900">Do not delete messages</option>
                 <option value="hours" class="bg-zinc-900">Delete last hour of messages</option>
@@ -404,7 +404,7 @@ onUnmounted(() => {
             </div>
           </div>
 
-          <div v-if="moderationAction === 'ban'" class="border border-white/5 rounded-xl p-4 bg-zinc-900/60 shadow-sm mt-2">
+          <div v-if="moderationAction === 'ban'" class="border border-white/5 rounded-xl p-4 bg-zinc-900/60 shadow-xs mt-2">
             <div class="text-xs font-bold text-zinc-300 uppercase tracking-wider mb-2">Blacklist options</div>
             <p class="text-[11px] font-medium text-zinc-500 mb-4">Select at least one blacklist target.</p>
             <label class="flex items-center gap-3 text-sm text-zinc-200 mb-3 cursor-pointer hover:text-white transition-colors">
@@ -415,7 +415,7 @@ onUnmounted(() => {
               <input v-model="blacklistIp" type="checkbox" class="accent-indigo-500 w-4 h-4 bg-zinc-950 border-white/10" />
               <span class="font-medium">Blacklist current IP</span>
             </label>
-            <p class="text-xs font-medium text-zinc-500 bg-zinc-950/50 p-2 rounded border border-white/5 inline-block">
+            <p class="text-xs font-medium text-zinc-500 bg-zinc-950/50 p-2 rounded-sm border border-white/5 inline-block">
               Target IP:
               <span class="text-zinc-300">{{ targetIp || 'Unavailable' }}</span>
             </p>
@@ -427,7 +427,7 @@ onUnmounted(() => {
           <button @click="closeModeration" class="text-zinc-400 hover:text-white text-sm font-medium transition-colors">Cancel</button>
           <button
             @click="submitModeration"
-            class="text-white px-5 py-2 rounded-lg font-medium shadow-sm transition-colors"
+            class="text-white px-5 py-2 rounded-lg font-medium shadow-xs transition-colors"
             :class="moderationAction === 'ban' ? 'bg-red-500 hover:bg-red-600 disabled:opacity-50 disabled:hover:bg-red-500' : 'bg-indigo-600 hover:bg-indigo-500 disabled:opacity-50 disabled:hover:bg-indigo-600'"
             :disabled="!canSubmitBan"
           >

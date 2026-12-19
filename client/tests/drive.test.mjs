@@ -19,6 +19,11 @@ let DRIVE_DRIVER_COLORS
 let usePhoneLayout
 let getDriveCameraCaptureConstraints
 let getDriveCameraProducerOptions
+let getVoiceCameraCaptureConstraints
+let getVoiceCameraProducerOptions
+let applyVoiceCameraTrackPreference
+let CAMERA_STREAM_FPS_OPTIONS
+let CAMERA_STREAM_RESOLUTION_OPTIONS
 let useDriveCameraShare
 let useTrackRecording
 let normalizeCameraRotation
@@ -30,7 +35,7 @@ before(async () => {
   server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
   ;({ useDriveStore, getGpsSpeed } = await server.ssrLoadModule('/src/stores/drive.ts'))
   ;({ getDriveMapCoordinates, searchDriveDestinations, getDriveRoute, setDriveDestination, rankDriveParticipants, pickDriveColor, getRouteHeading, DRIVE_SELF_COLOR, DRIVE_DRIVER_COLORS } = await server.ssrLoadModule('/src/utils/driveNavigation.ts'))
-  ;({ getDriveCameraCaptureConstraints, getDriveCameraProducerOptions } = await server.ssrLoadModule('/src/utils/driveCamera.ts'))
+  ;({ getDriveCameraCaptureConstraints, getDriveCameraProducerOptions, getVoiceCameraCaptureConstraints, getVoiceCameraProducerOptions, applyVoiceCameraTrackPreference, CAMERA_STREAM_FPS_OPTIONS, CAMERA_STREAM_RESOLUTION_OPTIONS } = await server.ssrLoadModule('/src/utils/driveCamera.ts'))
   ;({ normalizeCameraRotation, hasConfiguredCameraRotation, markCameraRotationConfigured, getScreenOrientation } = await server.ssrLoadModule('/src/utils/cameraOrientation.ts'))
   ;({ useDriveCameraShare } = await server.ssrLoadModule('/src/composables/useDriveCameraShare.ts'))
   ;({ useTrackRecording } = await server.ssrLoadModule('/src/composables/useTrackRecording.ts'))
@@ -834,6 +839,151 @@ test('Drive camera keeps its capture across a transport loss and resumes it', as
   cameraShare.stop()
   assert.equal(stoppedTracks, 1)
   assert.equal(streams.has('driver'), false)
+})
+
+test('Voice camera uses high-quality constraints and adaptive producer bitrates for all typical options', () => {
+  const sourceConstraints = getVoiceCameraCaptureConstraints({ fps: 30, resolution: 'source' })
+  assert.equal(sourceConstraints.audio, false)
+  assert.equal(sourceConstraints.video.facingMode.ideal, 'user')
+  assert.equal(sourceConstraints.video.width.ideal, 3840)
+  assert.equal(sourceConstraints.video.height.ideal, 2160)
+  assert.equal(sourceConstraints.video.width.max, undefined)
+  assert.equal(sourceConstraints.video.height.max, undefined)
+  assert.equal(sourceConstraints.video.frameRate.ideal, 30)
+
+  const p1080 = getVoiceCameraProducerOptions({ fps: 30, resolution: '1080p' })
+  assert.equal(p1080.encodings[0].maxBitrate, 20_000_000)
+  assert.equal(p1080.encodings[0].maxFramerate, 30)
+  const p4k60 = getVoiceCameraProducerOptions({ fps: 60, resolution: '4k' })
+  assert.equal(p4k60.encodings[0].maxBitrate, 50_000_000)
+  const p4k30 = getVoiceCameraProducerOptions({ fps: 30, resolution: '4k' })
+  assert.equal(p4k30.encodings[0].maxBitrate, 30_000_000)
+  const p720 = getVoiceCameraProducerOptions({ fps: 30, resolution: '720p' })
+  assert.equal(p720.encodings[0].maxBitrate, 8_000_000)
+  const pSource = getVoiceCameraProducerOptions({ fps: 30, resolution: 'source' }, { width: 1920, height: 1080 })
+  assert.equal(pSource.encodings[0].maxBitrate, 20_000_000)
+
+  assert.deepEqual(CAMERA_STREAM_FPS_OPTIONS.map((option) => option.value), [15, 24, 30, 60])
+  assert.deepEqual(
+    CAMERA_STREAM_RESOLUTION_OPTIONS.map((option) => option.value),
+    ['source', '4k', '1440p', '1080p', '720p', '480p', '360p']
+  )
+})
+
+test('Voice camera live quality changes constrain the capture track with fallback support', async () => {
+  const attempts = []
+  let failResolution = true
+  const track = {
+    applyConstraints: async (constraints) => {
+      attempts.push(constraints)
+      if (failResolution && (constraints.width || constraints.height)) throw new Error('unsupported')
+    },
+    getSettings: () => ({ width: 1280, height: 720 }),
+    getCapabilities: () => ({ width: { max: 1920 }, height: { max: 1080 } })
+  }
+  await applyVoiceCameraTrackPreference(track, { fps: 60, resolution: '1080p' })
+  assert.equal(attempts.length, 4)
+  assert.deepEqual(attempts[0].width, { ideal: 1920, max: 1920 })
+  assert.deepEqual(attempts[0].height, { ideal: 1080, max: 1080 })
+  assert.deepEqual(attempts[0].frameRate, { ideal: 60, max: 60 })
+  assert.equal(attempts[3].width, undefined)
+  assert.deepEqual(attempts[3].frameRate, { ideal: 60, max: 60 })
+
+  failResolution = false
+  attempts.length = 0
+  await applyVoiceCameraTrackPreference(track, { fps: 30, resolution: 'source' })
+  assert.equal(attempts.length, 1)
+  assert.deepEqual(attempts[0].width, { ideal: 1920 })
+  assert.deepEqual(attempts[0].height, { ideal: 1080 })
+  assert.deepEqual(attempts[0].frameRate, { ideal: 30, max: 30 })
+})
+
+test('Camera share supports regular voice channels with voice capture settings', async (context) => {
+  const originalNavigator = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
+  const storage = installLocalStorage()
+  storage.store.set('roguecord.driveCameraRotationConfigured', 'true')
+  let requestedConstraints = null
+  let stoppedTracks = 0
+  const appliedConstraints = []
+  const videoTrack = {
+    contentHint: '',
+    onended: null,
+    readyState: 'live',
+    stop: () => { stoppedTracks++ },
+    getSettings: () => ({ width: 1280, height: 720, frameRate: 30 }),
+    getCapabilities: () => ({ width: { max: 1920 }, height: { max: 1080 } }),
+    applyConstraints: async (constraints) => { appliedConstraints.push(constraints) }
+  }
+  const stream = { getVideoTracks: () => [videoTrack], getTracks: () => [videoTrack] }
+  Object.defineProperty(globalThis, 'navigator', {
+    configurable: true,
+    value: { mediaDevices: { getUserMedia: async (constraints) => { requestedConstraints = constraints; return stream } } }
+  })
+  context.after(() => {
+    storage.restore()
+    if (originalNavigator) Object.defineProperty(globalThis, 'navigator', originalNavigator)
+    else delete globalThis.navigator
+  })
+
+  const voiceConstraints = getVoiceCameraCaptureConstraints()
+  const voiceOptions = getVoiceCameraProducerOptions({ fps: 30, resolution: '1080p' })
+  const produced = []
+  const transport = { produce: async (options) => { produced.push(options); return { id: 'p1', closed: false, close() { this.closed = true }, on() {} } } }
+  const streams = new Map()
+  const cameraShare = useDriveCameraShare({
+    getChannelId: () => 'voice',
+    isDriveChannel: () => false,
+    isChannelSupported: () => true,
+    getCaptureConstraints: () => voiceConstraints,
+    getProducerOptions: () => voiceOptions,
+    getPipelineOptions: () => ({ frameRate: 30, maxOutputSide: 0, maxOutputShortSide: 1080 }),
+    getSendTransport: () => transport,
+    getDevice: () => ({ canProduce: () => true }),
+    waitForSendTransport: async () => transport,
+    getUserId: () => 'caller',
+    setUserStream: (userId, userStream) => streams.set(userId, userStream),
+    deleteUserStream: (userId) => streams.delete(userId),
+    send: () => {}
+  })
+
+  await cameraShare.start()
+  assert.equal(requestedConstraints, voiceConstraints)
+  assert.equal(voiceConstraints.video.facingMode.ideal, 'user')
+  assert.equal(voiceOptions.encodings[0].maxBitrate, 20_000_000)
+  assert.equal(produced.length, 1)
+  assert.equal(produced[0].appData.source, 'camera')
+  assert.equal(produced[0].encodings[0].maxBitrate, 20_000_000)
+  assert.equal(cameraShare.producer.value.id, 'p1')
+  assert.ok(streams.has('caller'))
+  assert.equal(cameraShare.stream.value, stream)
+
+  await cameraShare.applyQuality({ fps: 60, resolution: '720p' })
+  assert.ok(appliedConstraints.length >= 1)
+  assert.deepEqual(appliedConstraints.at(-1).width, { ideal: 1280, max: 1280 })
+  assert.deepEqual(appliedConstraints.at(-1).height, { ideal: 720, max: 720 })
+  assert.deepEqual(appliedConstraints.at(-1).frameRate, { ideal: 60, max: 60 })
+
+  cameraShare.stop()
+  assert.equal(stoppedTracks, 1)
+  assert.equal(streams.has('caller'), false)
+})
+
+test('Camera share stays drive-only when no generic channel support is provided', async () => {
+  const cameraShare = useDriveCameraShare({
+    getChannelId: () => 'voice',
+    isDriveChannel: () => false,
+    getSendTransport: () => null,
+    getDevice: () => ({ canProduce: () => true }),
+    waitForSendTransport: async () => null,
+    getUserId: () => 'caller',
+    setUserStream: () => {},
+    deleteUserStream: () => {},
+    send: () => {}
+  })
+
+  await cameraShare.start()
+  assert.equal(cameraShare.producer.value, null)
+  assert.equal(cameraShare.error.value, 'Camera sharing is available in Drive Together channels.')
 })
 
 test('Drive camera permission results arriving after leave are discarded', async (context) => {

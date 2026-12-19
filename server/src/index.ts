@@ -5,7 +5,9 @@ import { pipeline } from 'node:stream/promises';
 import {WebSocketServer} from 'ws';
 import dotenv from 'dotenv';
 import {db, channelsSchemaReady, dataDir} from './db';
-import {createWorker} from './mediasoup';
+import {createWorker, logMediasoupNetworkConfig} from './mediasoup';
+import {getClientIceConfig} from './turn';
+import {probeTurnServerConfig} from './turnProbe';
 import {connectionManager} from './ws/connectionManager';
 import {handleMessage, handleClientDisconnect} from './ws/handlers';
 import { setAdminKeyEnabled } from './admin';
@@ -635,6 +637,11 @@ async function startServer() {
     server.listen(PORT, HOST, async () => {
         console.log(`HTTP Server listening on http://${HOST}:${PORT}`);
         console.log(`WebSocket Server listening on ws://${HOST}:${PORT}`);
+        const iceConfig = getClientIceConfig();
+        if (iceConfig.iceServers?.length) {
+            const urls = iceConfig.iceServers.flatMap((server) => server.urls);
+            console.log(`TURN relay enabled (UDP only, policy=${iceConfig.iceTransportPolicy}): ${urls.join(', ')}`);
+        }
         try {
             await migrateLegacyUserAvatarDataUrls();
         } catch (error) {
@@ -643,6 +650,8 @@ async function startServer() {
         try {
             await createWorker();
             console.log('Mediasoup worker created successfully');
+            await logMediasoupNetworkConfig();
+            void probeTurnServerConfig();
         } catch (error) {
             console.error('Failed to create Mediasoup worker:', error);
         }

@@ -1,0 +1,25 @@
+export type CameraWorkerQuality = {
+  frameRate?: number
+  maxOutputSide?: number
+  maxOutputShortSide?: number
+}
+
+export type CameraWorkerConfig = {
+  rotation: number
+  frameRate: number
+  maxOutputSide: number
+  maxOutputShortSide: number
+}
+
+export type CameraWorkerInboundMessage =
+  | { type: 'configure'; config: CameraWorkerConfig }
+  | { type: 'attach'; stream: ReadableStream<VideoFrame> }
+  | { type: 'setRotation'; rotation: number }
+  | { type: 'setQuality'; quality: CameraWorkerQuality }
+  | { type: 'refresh' }
+  | { type: 'ack' }
+  | { type: 'dispose' }
+
+export type CameraWorkerOutboundMessage =
+  | { type: 'frame'; frame: VideoFrame }
+  | { type: 'error'; message?: string }

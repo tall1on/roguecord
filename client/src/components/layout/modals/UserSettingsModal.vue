@@ -484,31 +484,31 @@ onBeforeUnmount(() => {
         <button 
           @click="emit('update:activeSection', 'general')" 
           class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
-          :class="activeSection === 'general' ? 'bg-zinc-800 text-white shadow-sm' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
+          :class="activeSection === 'general' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >General</button>
         
         <button 
           @click="emit('update:activeSection', 'audio')" 
           class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
-          :class="activeSection === 'audio' ? 'bg-zinc-800 text-white shadow-sm' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
+          :class="activeSection === 'audio' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Audio & Voice</button>
         
         <button 
           @click="emit('update:activeSection', 'drive')" 
           class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
-          :class="activeSection === 'drive' ? 'bg-zinc-800 text-white shadow-sm' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
+          :class="activeSection === 'drive' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Drive Together</button>
         
         <button 
           @click="emit('update:activeSection', 'connections')" 
           class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
-          :class="activeSection === 'connections' ? 'bg-zinc-800 text-white shadow-sm' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
+          :class="activeSection === 'connections' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Connections</button>
 
         <button 
           @click="emit('update:activeSection', 'identity')" 
           class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
-          :class="activeSection === 'identity' ? 'bg-zinc-800 text-white shadow-sm' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
+          :class="activeSection === 'identity' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Identity</button>
         
         <div class="my-2 border-t border-white/5"></div>
@@ -516,7 +516,7 @@ onBeforeUnmount(() => {
         <button 
           @click="emit('update:activeSection', 'server')" 
           class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
-          :class="activeSection === 'server' ? 'bg-zinc-800 text-white shadow-sm' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
+          :class="activeSection === 'server' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Server Tools</button>
       </aside>
 
@@ -552,11 +552,11 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-if="activeSection === 'general'" class="space-y-6 max-w-2xl">
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
             <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-3">Display Name</label>
             <div class="flex gap-3">
-              <input v-model="editedUsername" @keyup.enter="saveUsernamePreference" type="text" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium" placeholder="Your local username" />
-              <button @click="saveUsernamePreference" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-sm">Save</button>
+              <input v-model="editedUsername" @keyup.enter="saveUsernamePreference" type="text" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium" placeholder="Your local username" />
+              <button @click="saveUsernamePreference" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-xs">Save</button>
             </div>
 
             <div class="mt-5 border-t border-white/5 pt-5 space-y-4">
@@ -568,14 +568,14 @@ onBeforeUnmount(() => {
                       <button
                         type="button"
                         @click="toggleStatusEmojiPicker"
-                        class="w-14 h-[46px] bg-zinc-950 text-white rounded-lg border border-white/10 hover:border-indigo-500/40 focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all text-xl flex items-center justify-center"
+                        class="w-14 h-[46px] bg-zinc-950 text-white rounded-lg border border-white/10 hover:border-indigo-500/40 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all text-xl flex items-center justify-center"
                         :aria-expanded="statusEmojiPickerOpen"
                         aria-haspopup="dialog"
                         aria-label="Choose status emoji"
                       >
                         <span v-twemoji="editedStatusEmoji || '😀'" class="inline-flex items-center justify-center"></span>
                       </button>
-                      <input v-model="editedStatusEmoji" @keyup.enter="saveStatusPreference" type="hidden" maxlength="16" class="w-24 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all text-center text-lg" placeholder="😀" />
+                      <input v-model="editedStatusEmoji" @keyup.enter="saveStatusPreference" type="hidden" maxlength="16" class="w-24 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all text-center text-lg" placeholder="😀" />
                     </div>
 
                     <div v-if="statusEmojiPickerOpen" class="absolute left-0 top-full mt-2 w-[22rem] overflow-hidden rounded-xl border border-white/10 bg-zinc-900 shadow-2xl z-20">
@@ -597,15 +597,15 @@ onBeforeUnmount(() => {
                       </div>
                     </div>
                   </div>
-                  <input v-model="editedStatusText" @keyup.enter="saveStatusPreference" type="text" maxlength="120" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium" placeholder="Set a short status message" />
-                  <button @click="saveStatusPreference" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-sm">Save</button>
+                  <input v-model="editedStatusText" @keyup.enter="saveStatusPreference" type="text" maxlength="120" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium" placeholder="Set a short status message" />
+                  <button @click="saveStatusPreference" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-xs">Save</button>
                 </div>
                 <p class="text-xs text-zinc-500 mt-2">Use the picker for quick selection or type manually. Saved locally and synced on the next connection, matching the existing profile preference flow.</p>
               </div>
             </div>
           </div>
 
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
             <label class="flex items-center justify-between cursor-pointer group">
               <div>
                 <span class="text-sm font-medium text-zinc-200 group-hover:text-white transition-colors">Auto-connect to last server on startup</span>
@@ -613,12 +613,12 @@ onBeforeUnmount(() => {
               </div>
               <div class="relative inline-flex items-center cursor-pointer">
                 <input type="checkbox" :checked="autoConnectLastServer" @change="e => emit('update:autoConnectLastServer', (e.target as HTMLInputElement).checked)" class="sr-only peer" />
-                <div class="w-11 h-6 bg-zinc-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-500"></div>
+                <div class="w-11 h-6 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-500"></div>
               </div>
             </label>
           </div>
 
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm space-y-4">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-4">
             <div>
               <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-3">Profile Picture</label>
               <p class="text-sm text-zinc-500">PNG, JPG, and GIF images up to 10MB are synced to the server when you connect.</p>
@@ -637,7 +637,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="flex flex-wrap gap-3">
-                <button @click="promptAvatarSelection" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-lg font-medium transition-colors duration-200 shadow-sm">
+                <button @click="promptAvatarSelection" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-lg font-medium transition-colors duration-200 shadow-xs">
                   Upload
                 </button>
                 <button @click="clearAvatar" :disabled="!avatarPreviewUrl" class="bg-zinc-800 hover:bg-zinc-700 text-white px-5 py-2.5 rounded-lg font-medium transition-colors duration-200 border border-white/10 disabled:opacity-50 disabled:cursor-not-allowed">
@@ -659,7 +659,7 @@ onBeforeUnmount(() => {
 
         <div v-else-if="activeSection === 'audio'" class="space-y-6 max-w-2xl">
           
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
             <div class="flex items-center justify-between mb-4">
               <h3 class="text-sm font-bold text-zinc-300 uppercase tracking-wider">Audio Devices</h3>
               <button @click="webrtcStore.refreshAudioDevices()" class="text-xs font-medium text-indigo-400 hover:text-indigo-300 transition-colors bg-indigo-500/10 hover:bg-indigo-500/20 px-3 py-1.5 rounded-md">Refresh Devices</button>
@@ -669,7 +669,7 @@ onBeforeUnmount(() => {
               <div>
                 <label class="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wide">Input Device</label>
                 <div class="relative">
-                  <select :value="webrtcStore.selectedInputDeviceId" @change="handleInputDeviceChange" class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all">
+                  <select :value="webrtcStore.selectedInputDeviceId" @change="handleInputDeviceChange" class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all">
                     <option v-for="device in webrtcStore.availableInputDevices" :key="device.deviceId" :value="device.deviceId">{{ device.label || `Input ${device.deviceId.slice(0, 8)}` }}</option>
                   </select>
                   <div class="pointer-events-none absolute inset-y-0 right-0 flex items-center px-3 text-zinc-400">
@@ -681,7 +681,7 @@ onBeforeUnmount(() => {
               <div>
                 <label class="block text-xs font-semibold text-zinc-400 mb-2 uppercase tracking-wide">Output Device</label>
                 <div class="relative">
-                  <select :value="webrtcStore.selectedOutputDeviceId" @change="handleOutputDeviceChange" :disabled="!webrtcStore.canSelectOutputDevice" class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-none focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all disabled:opacity-50">
+                  <select :value="webrtcStore.selectedOutputDeviceId" @change="handleOutputDeviceChange" :disabled="!webrtcStore.canSelectOutputDevice" class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all disabled:opacity-50">
                     <option value="default">System Default</option>
                     <option v-for="device in webrtcStore.availableOutputDevices" :key="device.deviceId" :value="device.deviceId">{{ device.label || `Output ${device.deviceId.slice(0, 8)}` }}</option>
                   </select>
@@ -693,7 +693,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm space-y-6">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-6">
             <div>
               <div class="flex items-center justify-between text-xs font-medium text-zinc-400 mb-2"><span>Input Volume</span><span class="text-white">{{ webrtcStore.inputVolume }}%</span></div>
               <input type="range" min="0" max="200" step="1" :value="webrtcStore.inputVolume" @input="handleInputVolumeChange" class="w-full accent-indigo-500 h-1.5 bg-zinc-800 rounded-lg appearance-none cursor-pointer" />
@@ -712,32 +712,32 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
             <label class="flex items-center justify-between cursor-pointer group mb-4 pb-4 border-b border-white/5">
               <div>
-                <span class="text-sm font-medium text-zinc-200 group-hover:text-white transition-colors">Browser Built-in Audio Processing</span>
-                <p class="text-xs text-zinc-500 mt-1">Let the browser try to clean up your voice automatically.</p>
+                <span class="text-sm font-medium text-zinc-200 group-hover:text-white transition-colors">Audio Processing</span>
+                <p class="text-xs text-zinc-500 mt-1">Clean up your voice with WebRTC echo cancellation, neural noise suppression, and automatic gain control.</p>
               </div>
               <div class="relative inline-flex items-center cursor-pointer">
                 <input type="checkbox" :checked="webrtcStore.browserAudioProcessingEnabled" @change="handleBrowserAudioProcessingToggle" class="sr-only peer" />
-                <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
+                <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
               </div>
             </label>
 
             <div class="space-y-4 mb-6 pl-2" :class="{ 'opacity-50 pointer-events-none': !webrtcStore.browserAudioProcessingEnabled }">
               <label class="flex items-center justify-between cursor-pointer group">
-                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Echo Cancellation</span>
+                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">WebRTC Echo Cancellation</span>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" :checked="webrtcStore.echoCancellationEnabled" @change="handleEchoCancellationToggle" class="sr-only peer" />
-                  <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
+                  <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
                 </div>
               </label>
               
               <label class="flex items-center justify-between cursor-pointer group">
-                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Noise Suppression</span>
+                <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Neural Noise Suppression (GTCRN)</span>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" :checked="webrtcStore.noiseSuppressionEnabled" @change="handleNoiseSuppressionToggle" class="sr-only peer" />
-                  <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
+                  <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
                 </div>
               </label>
               
@@ -745,7 +745,7 @@ onBeforeUnmount(() => {
                 <span class="text-sm text-zinc-400 group-hover:text-zinc-300 transition-colors">Automatic Gain Control</span>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" :checked="webrtcStore.autoGainControlEnabled" @change="handleAutoGainControlToggle" class="sr-only peer" />
-                  <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
+                  <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
                 </div>
               </label>
             </div>
@@ -754,11 +754,11 @@ onBeforeUnmount(() => {
               <label class="flex items-center justify-between cursor-pointer group mb-4">
                 <div>
                   <span class="text-sm font-medium text-zinc-200 group-hover:text-white transition-colors">Enable Noise Gate</span>
-                  <p class="text-xs text-zinc-500 mt-1">Automatically mute your mic when you aren't talking.</p>
+                  <p class="text-xs text-zinc-500 mt-1">Soft gate attenuates background noise during pauses.</p>
                 </div>
                 <div class="relative inline-flex items-center cursor-pointer">
                   <input type="checkbox" :checked="webrtcStore.noiseGateEnabled" @change="handleNoiseGateToggle" class="sr-only peer" />
-                  <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
+                  <div class="w-9 h-5 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-indigo-500"></div>
                 </div>
               </label>
               
@@ -771,7 +771,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="activeSection === 'drive'" class="space-y-6 max-w-2xl">
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm space-y-4">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-4">
             <div>
               <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-3">Driver Avatar</label>
               <p class="text-sm text-zinc-500">Upload a car image (PNG or JPG up to 10MB) that is shown next to your position on Drive Together maps. GIFs are not supported. It is synced to the server the next time you connect.</p>
@@ -790,7 +790,7 @@ onBeforeUnmount(() => {
               </div>
 
               <div class="flex flex-wrap gap-3">
-                <button @click="promptDriverAvatarSelection" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-lg font-medium transition-colors duration-200 shadow-sm">
+                <button @click="promptDriverAvatarSelection" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-lg font-medium transition-colors duration-200 shadow-xs">
                   Upload
                 </button>
                 <button @click="clearDriverAvatar" :disabled="!driverAvatarPreviewUrl" class="bg-zinc-800 hover:bg-zinc-700 text-white px-5 py-2.5 rounded-lg font-medium transition-colors duration-200 border border-white/10 disabled:opacity-50 disabled:cursor-not-allowed">
@@ -811,7 +811,7 @@ onBeforeUnmount(() => {
             <p class="text-xs text-zinc-500">Other drivers always see your car image. On your own screen it is hidden while the navigation close-up is active so the direction arrow stays clear.</p>
           </div>
 
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm space-y-4">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-4">
             <div class="flex items-start justify-between gap-4">
               <div>
                 <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-1">Track editor</label>
@@ -821,7 +821,7 @@ onBeforeUnmount(() => {
             </div>
           </div>
 
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm space-y-4">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-4">
             <div class="flex items-center justify-between gap-3">
               <div>
                 <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-1">Shared tracks</label>
@@ -845,12 +845,12 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="activeSection === 'connections'" class="space-y-4 max-w-2xl">
-          <div v-if="chatStore.savedConnections.length === 0" class="bg-zinc-900 border border-white/5 rounded-xl p-8 text-center text-zinc-500 shadow-sm flex flex-col items-center">
+          <div v-if="chatStore.savedConnections.length === 0" class="bg-zinc-900 border border-white/5 rounded-xl p-8 text-center text-zinc-500 shadow-xs flex flex-col items-center">
             <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" class="mb-3 text-zinc-700 hover:text-zinc-600 transition-colors" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="9" ry="3"></ellipse><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path></svg>
             <p>You have no saved server connections yet.</p>
           </div>
           
-          <div v-for="connection in chatStore.savedConnections" :key="connection.id" class="bg-zinc-900 border border-white/5 hover:border-white/10 rounded-xl p-4 flex items-center justify-between gap-4 shadow-sm transition-colors group">
+          <div v-for="connection in chatStore.savedConnections" :key="connection.id" class="bg-zinc-900 border border-white/5 hover:border-white/10 rounded-xl p-4 flex items-center justify-between gap-4 shadow-xs transition-colors group">
             <div class="min-w-0 flex flex-col">
               <div class="text-white font-bold tracking-wide truncate flex items-center gap-2">
                 <span class="w-2 h-2 rounded-full" :class="chatStore.activeConnectionId === connection.id ? 'bg-green-500' : 'bg-zinc-600'"></span>
@@ -860,7 +860,7 @@ onBeforeUnmount(() => {
             </div>
             
             <div class="flex items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
-              <button @click="chatStore.connect(connection.address); emit('update:visible', false)" class="px-3.5 py-1.5 rounded-lg bg-white text-black hover:bg-zinc-200 text-sm font-medium transition-colors shadow-sm">
+              <button @click="chatStore.connect(connection.address); emit('update:visible', false)" class="px-3.5 py-1.5 rounded-lg bg-white text-black hover:bg-zinc-200 text-sm font-medium transition-colors shadow-xs">
                 Connect
               </button>
               <button @click="chatStore.removeSavedConnection(connection.id)" class="px-3 py-1.5 rounded-lg text-zinc-400 hover:text-red-400 hover:bg-red-400/10 text-sm font-medium transition-colors">
@@ -871,7 +871,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else-if="activeSection === 'identity'" class="space-y-6 max-w-2xl">
-          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-sm space-y-4">
+          <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-4">
             <div>
               <h3 class="text-sm font-bold text-zinc-300 uppercase tracking-wider">Stored Identity</h3>
               <p class="text-sm text-zinc-400 mt-2">This client uses a locally stored ECDSA keypair for authentication. Export it to back it up, or import a previously exported file to replace the current identity.</p>
@@ -899,7 +899,7 @@ onBeforeUnmount(() => {
             </div>
 
             <div class="flex flex-wrap gap-3">
-              <button @click="downloadIdentity" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-lg font-medium transition-colors duration-200 shadow-sm">
+              <button @click="downloadIdentity" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2.5 rounded-lg font-medium transition-colors duration-200 shadow-xs">
                 Export Identity
               </button>
               <button @click="promptIdentityImport" class="bg-zinc-800 hover:bg-zinc-700 text-white px-5 py-2.5 rounded-lg font-medium transition-colors duration-200 border border-white/10">
@@ -915,7 +915,7 @@ onBeforeUnmount(() => {
         </div>
 
         <div v-else class="space-y-6 max-w-2xl">
-          <div class="bg-indigo-500/10 border border-indigo-500/20 rounded-xl p-5 shadow-sm">
+          <div class="bg-indigo-500/10 border border-indigo-500/20 rounded-xl p-5 shadow-xs">
             <h3 class="flex items-center gap-2 text-sm font-bold text-indigo-400 uppercase tracking-widest mb-3">
               <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="11" width="18" height="11" rx="2" ry="2"></rect><path d="M7 11V7a5 5 0 0 1 10 0v4"></path></svg>
               Admin Authentication
@@ -923,8 +923,8 @@ onBeforeUnmount(() => {
             <p class="text-sm text-indigo-300/70 mb-4">Enter an administrative key to gain access to server management features like creating channels and managing user permissions.</p>
             
             <div class="flex gap-3">
-              <input v-model="adminKeyInput" @keyup.enter="handleAdminKeySubmit" type="password" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-indigo-500/30 focus:outline-none focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400 transition-all font-mono placeholder:font-sans" placeholder="Enter admin key" />
-              <button @click="handleAdminKeySubmit" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-sm">Authenticate</button>
+              <input v-model="adminKeyInput" @keyup.enter="handleAdminKeySubmit" type="password" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-indigo-500/30 focus:outline-hidden focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400 transition-all font-mono placeholder:font-sans" placeholder="Enter admin key" />
+              <button @click="handleAdminKeySubmit" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-xs">Authenticate</button>
             </div>
           </div>
         </div>
