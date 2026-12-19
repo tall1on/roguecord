@@ -24,16 +24,36 @@ function render(options = {}) {
 
 test('soft gate keeps speech tails and attenuates only after a pause', () => {
   const run = render()
-  assert.ok(run(0.1, 4).last > 0.095)
+  assert.ok(run(0.1, 7).last > 0.095)
   assert.ok(run(0.001, 75).last > 0.00099)
   assert.ok(run(0.001, 400).last < 0.00009)
 })
 
-test('activity mode closes completely and reopens for speech', () => {
+test('lookahead preserves a quiet onset after silence in both gated modes', () => {
+  for (const activity of [false, true]) {
+    const run = render({ activity })
+    run(0, 400)
+    run(0.003, 4)
+    // Six blocks of delay at 48 kHz: the third loud block emits the first quiet one.
+    const onset = run(0.1, 3).last
+    assert.ok(onset > 0.0029 && onset <= 0.00301)
+    assert.ok(run(0.1, 4).last > 0.099)
+  }
+})
+
+test('push to talk and ungated open audio bypass lookahead', () => {
+  assert.ok(render({ pushToTalk: true })(0.1, 1).last > 0.07)
+  assert.ok(render({ gate: false })(0.1, 1).last > 0.07)
+})
+
+test('activity mode fades to silence and reopens for speech', () => {
   const run = render({ activity: true })
   assert.equal(run(0.001, 20).last, 0)
   assert.ok(run(0.1, 20).open)
-  assert.equal(run(0.001, 150).last, 0)
+  const tail = run(0.001, 97).last
+  assert.ok(tail > 0 && tail < 0.0009)
+  assert.equal(run(0.001, 5).last, 0)
+  assert.ok(run(0.1, 7).last > 0.099)
 })
 
 test('automatic threshold adapts to a stationary background, not a single loud burst', () => {

@@ -7,6 +7,9 @@ class VoiceProcessor extends AudioWorkletProcessor {
     this.port.onmessage = ({ data }) => { this.settings = data; };
     this.hold = this.samples = this.inputPower = this.outputPower = this.power = this.peak = 0;
     this.gate = 0;
+    this.preRoll = new Float32Array(Math.round(sampleRate * 0.016));
+    this.cursor = 0;
+    this.fadeStep = 1 / (sampleRate * 0.012);
     this.gain = this.limit = 1;
     this.floor = -55;
     this.history = [];
@@ -24,18 +27,24 @@ class VoiceProcessor extends AudioWorkletProcessor {
     for (let i = 0; i < out.length; i++) power += (source?.[i] ?? 0) ** 2;
     const level = db(Math.sqrt(power / out.length));
     const threshold = s.adaptive ? Math.max(-60, Math.min(-30, this.floor + s.margin)) : s.threshold;
-    if (level >= threshold - (this.hold ? 4 : 0)) this.hold = sampleRate * 0.24;
+    // Detect on live audio, but let the gate open before quiet consonants reach the output.
+    const buffered = !s.raw && !s.pushToTalk && (s.gate || s.activity);
+    if (level >= threshold - (this.hold ? 4 : 0)) this.hold = sampleRate * 0.24 + (buffered ? this.preRoll.length : 0);
     else this.hold = Math.max(0, this.hold - out.length);
+    const closing = s.activity && !this.hold;
     const target = this.hold || !s.gate ? 1 : s.floor;
     const coefficient = target > this.gate ? this.attack : this.release;
     for (let i = 0; i < out.length; i++) {
-      this.gate = target + (this.gate - target) * coefficient;
-      const sample = source?.[i] ?? 0;
+      this.gate = closing ? Math.max(0, this.gate - this.fadeStep) : target + (this.gate - target) * coefficient;
+      const live = source?.[i] ?? 0;
+      const sample = buffered ? this.preRoll[this.cursor] : live;
+      this.preRoll[this.cursor] = buffered ? live : 0;
+      if (++this.cursor === this.preRoll.length) this.cursor = 0;
       const scaled = sample * this.gate * this.gain * s.volume;
       // Immediate sample-peak protection, gradual recovery, no makeup gain.
       this.limit = Math.min(0.84 / Math.max(0.84, Math.abs(scaled)), 1 + (this.limit - 1) * this.recovery);
-      out[i] = s.raw ? sample : s.activity && !this.hold ? 0 : scaled * this.limit;
-      this.inputPower += (raw?.[i] ?? sample) ** 2;
+      out[i] = s.raw ? sample : scaled * this.limit;
+      this.inputPower += (raw?.[i] ?? live) ** 2;
       this.outputPower += out[i] ** 2;
       this.peak = Math.max(this.peak, Math.abs(out[i]));
     }

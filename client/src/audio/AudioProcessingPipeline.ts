@@ -17,7 +17,8 @@ async function addModule(context: AudioContext, source: string) {
 function parameters(v: VoiceSettings, gain: number) {
   const { floor, margin } = profiles[v.profile];
   return { floor, margin, gate: v.gate, threshold: v.threshold, adaptive: v.adaptive,
-    raw: v.profile === 'Studio', activity: v.mode === 'Voice activity', leveling: v.leveling, volume: gain / 100 };
+    raw: v.profile === 'Studio', activity: v.mode === 'Voice activity', pushToTalk: v.mode === 'Push to talk',
+    leveling: v.leveling, volume: gain / 100 };
 }
 
 export async function openMicrophone(device: string, v: VoiceSettings, gain: number,
