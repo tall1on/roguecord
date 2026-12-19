@@ -109,11 +109,14 @@ const resolveCameraTargetDimensions = (
 }
 
 // Mirrors the screen-share producer policy: let the producer derive its bitrate ceiling from the
-// actual resolution/FPS instead of hard-coding a low cap. 4K60 gets a large ceiling, 1080p30-class
-// streams get 20 Mbps, and smaller feeds still get a healthy 8 Mbps.
+// actual resolution/FPS instead of hard-coding a low cap. 4K60 gets 50 Mbps of headroom for
+// high-motion gameplay, 1440p60/4K30 get 30 Mbps, 1080p30-class streams get 20 Mbps, and smaller
+// feeds still get a healthy 8 Mbps. Congestion control still lowers the actual send rate to fit
+// the measured path.
 export const getAdaptiveVideoMaxBitrate = (width: number, height: number, frameRate: number): number => {
   const pixelRate = Math.max(1, width) * Math.max(1, height) * Math.max(1, frameRate)
-  if (pixelRate >= 3840 * 2160 * 60) return 35_000_000
+  if (pixelRate >= 3840 * 2160 * 60) return 50_000_000
+  if (pixelRate >= 2560 * 1440 * 60 || pixelRate >= 3840 * 2160 * 30) return 30_000_000
   if (pixelRate >= 1920 * 1080 * 30) return 20_000_000
   return 8_000_000
 }

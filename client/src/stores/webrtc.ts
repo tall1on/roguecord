@@ -46,6 +46,16 @@ const resolveMediaSource = (source: unknown, kind?: unknown): MediaSourceType =>
 const isScreenAudioSource = (source: unknown, kind?: unknown): boolean =>
   resolveMediaSource(source, kind) === 'screen-audio';
 
+const isChromiumEngine = (): boolean =>
+  typeof navigator !== 'undefined' && /Chrome|Chromium|Edg\//.test(navigator.userAgent);
+
+const isDisplayAudioStartupFailure = (error: unknown): boolean => {
+  const domError = error as DOMException | undefined;
+  const name = domError?.name || '';
+  const message = domError?.message || String(error || '');
+  return name === 'NotReadableError' || /could not start audio source|audio source|not readable/i.test(message);
+};
+
 // 4K/high-FPS streams accumulate playout delay when the receiver's adaptive jitter buffer grows.
 // Ask Chrome for its minimum safe buffering on remote video so latency does not drift upward;
 // browsers without the hint simply keep their defaults.
@@ -526,6 +536,38 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
   };
 
+  const applyScreenContentHint = (track: MediaStreamTrack, preference: ScreenStreamPreference) => {
+    try {
+      // High-FPS gameplay should prioritize motion/framerate; lower-FPS desktop sharing keeps
+      // sharp text/detail instead.
+      track.contentHint = preference.fps >= 50 ? 'motion' : 'detail';
+    } catch (_error) {
+      // contentHint is only a hint; ignore unsupported browsers.
+    }
+  };
+
+  const getScreenProducerEncoding = (track: MediaStreamTrack, preference: ScreenStreamPreference) => {
+    const settings = track.getSettings();
+    return {
+      maxBitrate: getAdaptiveVideoMaxBitrate(
+        settings.width || 1920,
+        settings.height || 1080,
+        preference.fps
+      ),
+      maxFramerate: preference.fps
+    };
+  };
+
+  const updateScreenProducerEncoding = async (track: MediaStreamTrack, preference: ScreenStreamPreference) => {
+    const activeProducer = screenProducer.value;
+    if (!activeProducer || typeof activeProducer.setRtpEncodingParameters !== 'function') return;
+    try {
+      await activeProducer.setRtpEncodingParameters(getScreenProducerEncoding(track, preference));
+    } catch (_error) {
+      // Producer may be closing; keep the current encoding.
+    }
+  };
+
   const setScreenStreamPreference = async (
     userId: string,
     updates: Partial<ScreenStreamPreference>
@@ -550,6 +592,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
 
     await applyScreenTrackPreference(localScreenTrack, nextPreference);
+    applyScreenContentHint(localScreenTrack, nextPreference);
+    await updateScreenProducerEncoding(localScreenTrack, nextPreference);
   };
 
   const setScreenStreamFps = async (userId: string, fps: ScreenStreamFps) => {
@@ -860,24 +904,36 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
 
     let requestedDisplayStream: MediaStream | null = null;
+    let usedVideoOnlyFallback = false;
     try {
+      const displayOptions: DisplayMediaStreamOptions & { systemAudio?: 'include' | 'exclude' } = {
+        video: true,
+        audio: true
+      };
+      if (isChromiumEngine()) {
+        displayOptions.systemAudio = 'include';
+      }
+
       let displayStream: MediaStream;
       try {
-        displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-          audio: {
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-            suppressLocalAudioPlayback: false
-          } as MediaTrackConstraints
-        });
-      } catch (_displayAudioError) {
-        if (!isRequestCurrent()) return;
-        displayStream = await navigator.mediaDevices.getDisplayMedia({
-          video: true,
-          audio: true
-        });
+        displayStream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
+      } catch (captureError) {
+        const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation;
+        if (captureError instanceof TypeError) {
+          // Browser rejected an option before showing a picker; safe to retry with minimal options.
+          displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
+        } else if (isDisplayAudioStartupFailure(captureError) && userActivation?.isActive !== false) {
+          // Chrome can fail starting audio for some window captures. Fall back to video-only while
+          // the original user gesture is still active instead of failing the whole share.
+          displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+          usedVideoOnlyFallback = true;
+        } else {
+          throw captureError;
+        }
+      }
+      if (!isRequestCurrent()) {
+        displayStream.getTracks().forEach((track) => track.stop());
+        return;
       }
 
       requestedDisplayStream = displayStream;
@@ -904,10 +960,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       }
 
       const localUserId = chatStore.currentUser?.id;
+      const screenPreference = getScreenStreamPreference(localUserId || '');
       if (localUserId) {
-        const preferredScreenPreference = getScreenStreamPreference(localUserId);
-        await applyScreenTrackPreference(videoTrack, preferredScreenPreference);
+        await applyScreenTrackPreference(videoTrack, screenPreference);
       }
+      applyScreenContentHint(videoTrack, screenPreference);
       if (abortStaleShare()) return;
 
       screenShareStream.value = displayStream;
@@ -917,6 +974,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
       const audioTrack = displayStream.getAudioTracks()[0] || null;
       if (audioTrack) {
+        if (typeof audioTrack.applyConstraints === 'function') {
+          void audioTrack.applyConstraints({
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false,
+            suppressLocalAudioPlayback: false
+          } as MediaTrackConstraints).catch(() => {});
+        }
         audioTrack.onended = () => {
           if (!screenAudioProducer.value) return;
           const currentScreenAudioProducer = screenAudioProducer.value;
@@ -938,35 +1003,36 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
       const newScreenProducer = await readySendTransport.produce({
         track: videoTrack,
-        encodings: [
-          {
-            maxBitrate: getAdaptiveVideoMaxBitrate(
-              videoTrack.getSettings().width || 1920,
-              videoTrack.getSettings().height || 1080,
-              videoTrack.getSettings().frameRate || 30
-            )
-          }
-        ],
+        encodings: [getScreenProducerEncoding(videoTrack, screenPreference)],
         appData: { source: 'screen' as MediaSourceType }
       });
       if (abortStaleShare(newScreenProducer)) return;
       screenProducer.value = newScreenProducer;
 
       if (audioTrack && device.value?.canProduce('audio')) {
-        const newScreenAudioProducer = await readySendTransport.produce({
-          track: audioTrack,
-          appData: { source: 'screen-audio' as MediaSourceType }
-        });
-        if (abortStaleShare(newScreenAudioProducer)) return;
-        screenAudioProducer.value = newScreenAudioProducer;
+        try {
+          const newScreenAudioProducer = await readySendTransport.produce({
+            track: audioTrack,
+            appData: { source: 'screen-audio' as MediaSourceType }
+          });
+          if (abortStaleShare(newScreenAudioProducer)) return;
+          screenAudioProducer.value = newScreenAudioProducer;
 
-        screenAudioProducer.value.on('transportclose', () => {
-          screenAudioProducer.value = null;
-        });
+          screenAudioProducer.value.on('transportclose', () => {
+            screenAudioProducer.value = null;
+          });
+        } catch (_audioError) {
+          // Keep sharing video even if Chrome's window/tab audio track cannot be published.
+          screenShareError.value = 'Screen sharing started, but screen audio could not be shared.';
+        }
       }
 
       if (localUserId) {
         setUserScreenStream(localUserId, displayStream);
+      }
+
+      if (usedVideoOnlyFallback && !screenShareError.value) {
+        screenShareError.value = 'Screen sharing started without audio because the browser could not start audio capture for the selected window.';
       }
 
       screenProducer.value.on('transportclose', () => {
@@ -980,7 +1046,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         }
         return;
       }
-      screenShareError.value = 'Failed to start screen share. Please try again.';
+      screenShareError.value = isDisplayAudioStartupFailure(error)
+        ? 'Chrome could not start audio capture for the selected window. Try again with a tab/screen, or share without window audio.'
+        : 'Failed to start screen share. Please try again.';
       console.error('[WebRTC][screen] Failed to start screen share:', error);
       cleanupScreenShareProducer();
     }

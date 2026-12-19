@@ -240,12 +240,12 @@ All variables are optional and have safe code defaults. The defaults below are t
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `MEDIA_VIDEO_START_BITRATE_KBPS` | Initial (start) video bitrate hint, kbps. | `6000` |
-| `MEDIA_VIDEO_MAX_BITRATE_VP8_KBPS` | Max VP8 video bitrate, kbps. | `25000` |
-| `MEDIA_VIDEO_MAX_BITRATE_H264_KBPS` | Max H.264 video bitrate, kbps. | `30000` |
-| `MEDIA_VIDEO_MAX_BITRATE_VP9_KBPS` | Max VP9 video bitrate, kbps. | `35000` |
-| `MEDIA_VIDEO_MAX_BITRATE_AV1_KBPS` | Max AV1 video bitrate, kbps. | `35000` |
-| `MEDIA_VIDEO_MAX_BITRATE_H265_KBPS` | Max H265 video bitrate, kbps (used only if the installed mediasoup worker supports H265). | `35000` |
-| `MEDIA_WEBRTC_MAX_INCOMING_BITRATE_BPS` | Max incoming WebRTC transport bitrate, bps. | `50000000` |
+| `MEDIA_VIDEO_MAX_BITRATE_VP8_KBPS` | Max VP8 video bitrate, kbps. | `50000` |
+| `MEDIA_VIDEO_MAX_BITRATE_H264_KBPS` | Max H.264 video bitrate, kbps. | `50000` |
+| `MEDIA_VIDEO_MAX_BITRATE_VP9_KBPS` | Max VP9 video bitrate, kbps. | `50000` |
+| `MEDIA_VIDEO_MAX_BITRATE_AV1_KBPS` | Max AV1 video bitrate, kbps. | `50000` |
+| `MEDIA_VIDEO_MAX_BITRATE_H265_KBPS` | Max H265 video bitrate, kbps (used only if the installed mediasoup worker supports H265). | `50000` |
+| `MEDIA_WEBRTC_MAX_INCOMING_BITRATE_BPS` | Max incoming WebRTC transport bitrate, bps. | `100000000` |
 | `MEDIA_WEBRTC_INITIAL_OUTGOING_BITRATE_BPS` | Initial outgoing WebRTC transport bitrate, bps. | `100000000` |
 
 **TURN / Coturn (UDP only)** (read in [`turn.ts`](server/src/turn.ts:1) when media transports are created)
