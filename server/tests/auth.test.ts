@@ -58,7 +58,7 @@ after(async () => {
 function connection() {
   const messages: any[] = [];
   const client = { isAlive: true, ipAddress: '127.0.0.1', ws: {
-    readyState: 1, send: (text: string) => messages.push(JSON.parse(text))
+    readyState: 1, send: (text: string) => messages.push(JSON.parse(text)), close() { this.readyState = 3; }
   } } as unknown as ClientConnection;
   async function send(type: string, payload: unknown) {
     messages.length = 0;
@@ -66,7 +66,7 @@ function connection() {
     return messages[0];
   }
   return {
-    client,
+    client, send, messages,
     request: (publicKey: string, previousKeyIds?: string[]) => send('auth:request', { username: 'Bob', publicKey, previousKeyIds }),
     respond: (signature: string, previousSignature?: string) => send('auth:response', { signature, previousSignature })
   };
@@ -87,6 +87,58 @@ test('backfills the exact PEM including trailing newline; legacy login defers pr
   const next = await c.request(original.key);
   assert.equal((await c.respond(original.sign(next.payload.challenge))).type, 'authenticated');
   assert.equal(c.client.userId, 'legacy');
+});
+
+test('private inbox: signed keys, offline ciphertext, recipient ACK, receipts and leave', async () => {
+  const { createMailbox, checkBundle, randomId } = await import('../../client/src/utils/inboxCrypto');
+  async function enroll() {
+    const seed = crypto.randomBytes(32);
+    const pair = ml_dsa87.keygen(seed);
+    const publicKey = 'ml-dsa-87:' + Buffer.from(pair.publicKey).toString('base64');
+    const box = await createMailbox({ algorithm: 'ML-DSA-87', publicKey, seed: seed.toString('base64') });
+    const guild = connection();
+    const { payload } = await guild.request(publicKey);
+    const signature = ml_dsa87.sign(Buffer.from(payload.challenge), pair.secretKey);
+    assert.equal((await guild.respond(Buffer.from(signature).toString('hex'))).type, 'authenticated');
+    assert.equal((await guild.send('dm:register', box.registration)).payload.id, box.id);
+    return box;
+  }
+  async function login(box: Awaited<ReturnType<typeof enroll>>) {
+    const socket = connection();
+    const { payload } = await socket.send('dm:hello', {});
+    const signature = await box.login(payload.nonce);
+    assert.equal((await socket.send('dm:login', { id: box.id, signature })).type, 'dm:directory');
+    return socket;
+  }
+  const alice = await enroll();
+  const bob = await enroll();
+  const a = await login(alice);
+  const peer = bob.id;
+  const bobKey = await checkBundle(peer, (await a.send('dm:key', { peer })).payload.bundle);
+  await assert.rejects(checkBundle(alice.id, bobKey));
+  const id = randomId();
+  const message = { kind: 'text', members: [alice.id, peer], text: 'private text' };
+  const body = await alice.seal(bobKey, id, message);
+  assert.ok(!body.includes(message.text));
+  assert.ok((await a.send('dm:send', { peer, id, body })).payload.expires > Date.now());
+  const b = await login(bob);
+  assert.equal(b.messages[1].payload.body, body);
+  const aliceKey = await checkBundle(alice.id, (await b.send('dm:key', { peer: alice.id })).payload.bundle);
+  assert.deepEqual(await bob.open(aliceKey, id, body), message);
+  await assert.rejects(bob.open(aliceKey, randomId(), body));
+  const queued = () => new Promise<number>((resolve, reject) => database.get<{count: number}>('SELECT count(*) AS count FROM dm_queue WHERE id=?', id, (err, row) => err ? reject(err) : resolve(row.count)));
+  await a.send('dm:ack', { peer, id });
+  assert.equal(await queued(), 1);
+  await b.send('dm:ack', { peer: alice.id, id });
+  assert.equal(await queued(), 0);
+  const ref = randomId();
+  const receipt = { kind: 'Read', ref: id };
+  await b.send('dm:send', { peer: alice.id, id: ref, body: await bob.seal(aliceKey, ref, receipt) });
+  assert.deepEqual(await alice.open(bobKey, ref, a.messages.at(-1).payload.body), receipt);
+  await a.send('dm:send', { peer, id, body });
+  await b.send('dm:leave', {});
+  assert.equal(await queued(), 0);
+  assert.equal((await a.send('dm:send', { peer, id, body })).payload.error, 'No route to user');
 });
 
 test('validates history and key encoding; no creation until ML-DSA proof', async () => {

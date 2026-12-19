@@ -1,4 +1,5 @@
 import { ClientConnection, connectionManager } from './connectionManager';
+import { disconnectInbox, enableInbox, handleInbox, revokeInbox } from './inbox';
 import { driveParticipants, validDriveId } from './drive';
 import { handleDriveNavigation } from './driveNavigation';
 import { abandonDriveRunsForChannel, broadcastActiveRuns, driveTracksStore, endDriveTrackRun, handleDriveTracks, observeDriveLocation } from './driveTracks';
@@ -1919,6 +1920,7 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
   try {
     const message = JSON.parse(messageStr);
     const { type, payload } = message;
+    if (typeof type === 'string' && type.startsWith('dm:')) return await handleInbox(client, type, payload);
     messageType = type;
     requestId = typeof payload?.request_id === 'string' ? payload.request_id : undefined;
     const ownsDriveChannels = driveParticipants.channelsFor(client).length > 0;
@@ -2508,10 +2510,11 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
 
         const server = await getServer();
         const userWithUpdatedIp = await getResolvedUser(user.id);
+        await enableInbox(client, user.id, user.public_key);
         const onlineUserIds = new Set(connectionManager.getOnlineUserIds());
         client.ws.send(JSON.stringify({
           type: 'authenticated',
-          payload: { user: serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), server }
+          payload: { user: serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), server, inbox: 1 }
         }));
 
         // Send full member list to the newly authenticated user
@@ -4143,6 +4146,7 @@ const handleDeleteMessage = async (
 };
 
 export const handleClientDisconnect = (client: ClientConnection) => {
+  disconnectInbox(client);
   if (!client.userId) return;
 
   for (const channel_id of driveParticipants.channelsFor(client)) {
@@ -6479,6 +6483,7 @@ const handleKickMember = async (
     }
   });
 
+  await revokeInbox(targetUser.id);
   if (isOnlineNow) {
     connectionManager.sendToUser(targetUser.id, {
       type: 'moderation_action_enforced',
@@ -6613,6 +6618,7 @@ const handleBanMember = async (
     }
   });
 
+  await revokeInbox(targetUser.id);
   if (isOnlineNow) {
     connectionManager.sendToUser(targetUser.id, {
       type: 'moderation_action_enforced',

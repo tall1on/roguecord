@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Plus } from 'lucide-vue-next'
-import { reactive } from 'vue'
+import { Mail, Plus } from 'lucide-vue-next'
+import { computed, defineAsyncComponent, reactive, ref } from 'vue'
 import { useChatStore } from '../../stores/chat'
 import RougeCordMark from '../branding/RougeCordMark.vue'
 
@@ -13,6 +13,9 @@ const emit = defineEmits<{
 }>()
 
 const chatStore = useChatStore()
+const PrivateInbox = defineAsyncComponent(() => import('./PrivateInbox.vue'))
+const showInbox = ref(false)
+const unread = computed(() => Array.from(chatStore.inbox.letters.values()).filter(item => !item.read).length)
 let lastServerRefreshAt = 0
 const failedServerIcons = reactive<Record<string, boolean>>({})
 
@@ -63,6 +66,11 @@ const handleServerListOpened = () => {
       <RougeCordMark :size="48" class="text-white group-hover:text-indigo-400 transition-colors" />
     </div>
 
+    <button class="relative grid place-items-center w-12 h-12 shrink-0 rounded-2xl bg-zinc-900 text-indigo-300 hover:bg-indigo-600 hover:text-white" title="Private messages" aria-label="Private messages" @click="showInbox = true">
+      <Mail :size="22" />
+      <span v-if="unread" class="absolute -right-1 -top-1 rounded-full bg-indigo-500 text-white text-xs px-1.5">{{ unread }}</span>
+    </button>
+    <PrivateInbox v-if="showInbox" @close="showInbox = false" />
     <div class="w-8 h-[2px] shrink-0 bg-white/10 rounded-full my-1"></div>
 
     <div

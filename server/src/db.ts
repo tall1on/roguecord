@@ -139,6 +139,17 @@ function initializeDatabase() {
   migrateDriveGeocodeCache(db).then(() => markSchemaStepDone('drive_geocode_cache'), failSchemaInitialization);
   migrateDriveTracks(db).then(() => markSchemaStepDone('drive_tracks'), failSchemaInitialization);
   db.serialize(() => {
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS dm_members (
+        uid TEXT PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE, kem TEXT NOT NULL, proof TEXT NOT NULL
+      );
+      CREATE TABLE IF NOT EXISTS dm_queue (
+        sender TEXT NOT NULL, recipient TEXT NOT NULL, id TEXT NOT NULL,
+        body TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY(sender,recipient,id)
+      );
+      CREATE INDEX IF NOT EXISTS dm_inbox ON dm_queue(recipient,expires);
+      CREATE INDEX IF NOT EXISTS dm_expiry ON dm_queue(expires);
+    `, err => { if (err) failSchemaInitialization(err); });
     // Servers Table
     db.run(`
       CREATE TABLE IF NOT EXISTS servers (

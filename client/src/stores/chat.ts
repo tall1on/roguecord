@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import { useIdentityVault } from '../utils/identityVault';
+import { useInbox } from './inbox';
 import { ref, computed } from 'vue';
 import { useWebRtcStore } from './webrtc';
 import { readStoredAvatar, readStoredDriverAvatar, removeLegacyStoredAvatar, saveStoredAvatar, saveStoredDriverAvatar } from '../utils/avatarStorage';
@@ -1327,6 +1328,8 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const removeSavedConnection = (id: string) => {
+    const removed = savedConnections.value.find(c => c.id === id);
+    if (removed) inbox.leave(removed.address);
     savedConnections.value = savedConnections.value.filter(c => c.id !== id);
     localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
     
@@ -1336,7 +1339,8 @@ export const useChatStore = defineStore('chat', () => {
     }
   };
 
-  const { prepareAuthentication, ...identity } = useIdentityVault();
+  const { prepareAuthentication, inboxKey, ...identity } = useIdentityVault();
+  const inbox = useInbox(identity.identityInfo, inboxKey, ws);
   const pendingAuth = new WeakMap<WebSocket, Awaited<ReturnType<typeof prepareAuthentication>>>();
 
   const scheduleReconnect = (url: string) => {
@@ -1681,6 +1685,7 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     const currentConnection = savedConnections.value.find((c) => c.id === removedConnectionId);
+    if (currentConnection) inbox.leave(currentConnection.address);
     removeCachedServerIcon(removedConnectionId);
     savedConnections.value = savedConnections.value.filter((c) => c.id !== removedConnectionId);
     localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
@@ -1894,7 +1899,11 @@ export const useChatStore = defineStore('chat', () => {
         break;
       }
 
+      case 'dm:registered':
+        inbox.registered(payload.id);
+        break;
       case 'authenticated':
+        if (payload.inbox === 1) inbox.register();
         isConnecting.value = false;
         isAuthPending.value = false;
         currentUser.value = normalized ? payload.user as User : normalizeUser(payload.user);
@@ -3055,6 +3064,7 @@ export const useChatStore = defineStore('chat', () => {
     savedConnections,
     activeConnectionId,
     ...identity,
+    inbox: inbox.state,
     localUsername,
     localStatusEmoji,
     localStatusText,

@@ -213,6 +213,7 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
     dataDir: process.cwd(), channelsSchemaReady: Promise.resolve(),
     db: {
       all: (sql: string, params: unknown[], callback: (error: Error | null, rows: unknown[]) => void) => {
+        if (/^DELETE FROM dm_members WHERE uid=/.test(sql)) { callback(null, []); return; }
         if (/FROM drive_tracks\b/.test(sql)) { callback(null, []); return; }
         assert.match(sql, /FROM drive_track_runs/);
         if (!/ROW_NUMBER|ORDER BY duration_ms/.test(sql)) { callback(null, []); return; }
