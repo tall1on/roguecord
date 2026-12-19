@@ -6,6 +6,7 @@ let server
 let buildSimulcastPlan
 let produceVideoWithSimulcast
 let applyVideoProducerEncodingPlan
+let applyVideoProducerActiveLayers
 let getVoiceCameraSimulcastProducerOptions
 let getDriveCameraSimulcastProducerOptions
 let getScreenResolutionOptionsForSource
@@ -18,7 +19,8 @@ before(async () => {
   ;({
     buildSimulcastPlan,
     produceVideoWithSimulcast,
-    applyVideoProducerEncodingPlan
+    applyVideoProducerEncodingPlan,
+    applyVideoProducerActiveLayers
   } = await server.ssrLoadModule('/src/utils/videoSimulcast.ts'))
   ;({
     getVoiceCameraSimulcastProducerOptions,
@@ -51,6 +53,7 @@ test('simulcast plan builds three ordered low/mid/high layers with realistic tar
   assert.deepEqual(plan.encodings.map((encoding) => encoding.scaleResolutionDownBy), [4, 2, 1])
   assert.deepEqual(plan.encodings.map((encoding) => encoding.maxFramerate), [30, 30, 30])
   assert.ok(plan.encodings.every((encoding) => encoding.scalabilityMode === 'L1T3'))
+  assert.deepEqual(plan.encodings.map((encoding) => encoding.active), [false, false, true])
 
   const layers = plan.simulcast.layers
   assert.deepEqual(layers.map((layer) => [layer.width, layer.height]), [[480, 270], [960, 540], [1920, 1080]])
@@ -162,9 +165,9 @@ test('applyVideoProducerEncodingPlan updates each simulcast encoding without los
   const sender = {
     getParameters: () => ({
       encodings: [
-        { rid: 'r0', ssrc: 1001, scaleResolutionDownBy: 4, maxBitrate: 1, maxFramerate: 15, scalabilityMode: 'L1T3' },
-        { rid: 'r1', ssrc: 1002, scaleResolutionDownBy: 2, maxBitrate: 2, maxFramerate: 15, scalabilityMode: 'L1T3' },
-        { rid: 'r2', ssrc: 1003, scaleResolutionDownBy: 1, maxBitrate: 3, maxFramerate: 15, scalabilityMode: 'L1T3' }
+        { rid: 'r0', ssrc: 1001, scaleResolutionDownBy: 4, active: true, maxBitrate: 1, maxFramerate: 15, scalabilityMode: 'L1T3' },
+        { rid: 'r1', ssrc: 1002, scaleResolutionDownBy: 2, active: false, maxBitrate: 2, maxFramerate: 15, scalabilityMode: 'L1T3' },
+        { rid: 'r2', ssrc: 1003, scaleResolutionDownBy: 1, active: false, maxBitrate: 3, maxFramerate: 15, scalabilityMode: 'L1T3' }
       ]
     }),
     setParameters: async (parameters) => {
@@ -178,6 +181,8 @@ test('applyVideoProducerEncodingPlan updates each simulcast encoding without los
   assert.deepEqual(applied.encodings.map((encoding) => encoding.scaleResolutionDownBy), [4, 2, 1])
   assert.deepEqual(applied.encodings.map((encoding) => encoding.maxBitrate), plan.encodings.map((encoding) => encoding.maxBitrate))
   assert.deepEqual(applied.encodings.map((encoding) => encoding.maxFramerate), [30, 30, 30])
+  // Existing on-demand active flags must survive quality preset updates.
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.active), [true, false, false])
 
   const fallbackPlan = getVoiceCameraSimulcastProducerOptions({ fps: 60, resolution: '720p' })
   applied = null
@@ -186,6 +191,51 @@ test('applyVideoProducerEncodingPlan updates each simulcast encoding without los
   assert.equal(applied.encodings[2].maxFramerate, 60)
   assert.equal(applied.encodings[0].maxFramerate, 30)
   assert.equal(applied.encodings[2].maxBitrate, 8_000_000)
+})
+
+test('applyVideoProducerActiveLayers toggles only demanded simulcast layers and leaves single-layer producers active', async () => {
+  let applied = null
+  let setCalls = 0
+  let currentEncodings = [
+    { rid: 'r0', active: false, maxBitrate: 200_000 },
+    { rid: 'r1', active: false, maxBitrate: 1_000_000 },
+    { rid: 'r2', active: true, maxBitrate: 8_000_000 }
+  ]
+  const sender = {
+    getParameters: () => ({ encodings: currentEncodings.map((encoding) => ({ ...encoding })) }),
+    setParameters: async (parameters) => {
+      setCalls += 1
+      applied = parameters
+      currentEncodings = parameters.encodings.map((encoding) => ({ ...encoding }))
+    }
+  }
+  const producer = { rtpSender: sender }
+
+  // A receiver downgraded to the low layer: start low, stop mid/high.
+  assert.equal(await applyVideoProducerActiveLayers(producer, [0]), true)
+  assert.equal(setCalls, 1)
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.active), [true, false, false])
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.rid), ['r0', 'r1', 'r2'])
+
+  // No change -> no setParameters call.
+  assert.equal(await applyVideoProducerActiveLayers(producer, [0]), true)
+  assert.equal(setCalls, 1)
+
+  // Multiple consumers need different layers -> union is active.
+  assert.equal(await applyVideoProducerActiveLayers(producer, [0, 2]), true)
+  assert.equal(setCalls, 2)
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.active), [true, false, true])
+
+  // Nobody consumes -> stop everything (metadata still advertises r0/r1/r2).
+  assert.equal(await applyVideoProducerActiveLayers(producer, []), true)
+  assert.equal(setCalls, 3)
+  assert.deepEqual(applied.encodings.map((encoding) => encoding.active), [false, false, false])
+
+  const singleSender = {
+    getParameters: () => ({ encodings: [{ active: true, maxBitrate: 650_000 }] }),
+    setParameters: async () => assert.fail('single-layer sender must not be modified')
+  }
+  assert.equal(await applyVideoProducerActiveLayers({ rtpSender: singleSender }, []), true)
 })
 
 test('screen resolution menu only offers options below the native share pixels', () => {

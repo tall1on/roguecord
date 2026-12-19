@@ -17,6 +17,7 @@ export type SimulcastVideoEncoding = {
   maxBitrate: number
   maxFramerate: number
   scalabilityMode: string
+  active?: boolean
 }
 
 export type SimulcastVideoInfo = {
@@ -98,12 +99,15 @@ export const buildSimulcastPlan = (params: {
   })
 
   return {
-    encodings: layers.map((layer) => ({
+    encodings: layers.map((layer, index) => ({
       rid: layer.rid,
       scaleResolutionDownBy: layer.scaleResolutionDownBy,
       maxBitrate: layer.maxBitrate,
       maxFramerate: layer.maxFramerate,
-      scalabilityMode
+      scalabilityMode,
+      // Start with only the preferred top layer; the SFU activates/deactivates individual layers
+      // on demand as consumers request them or stop using them.
+      active: index === layers.length - 1
     })),
     simulcast: {
       spatialLayers: layers.length,
@@ -246,6 +250,55 @@ export const applyVideoProducerEncodingPlan = async (
   }
 
   return false
+}
+
+export const normalizeActiveSpatialLayers = (value: unknown): number[] => {
+  if (!Array.isArray(value)) return []
+  const layers = new Set<number>()
+  for (const rawLayer of value.slice(0, 4)) {
+    const layer = Number(rawLayer)
+    if (Number.isInteger(layer) && layer >= 0 && layer < 4) {
+      layers.add(layer)
+    }
+  }
+  return [...layers].sort((a, b) => a - b)
+}
+
+/**
+ * Enables exactly the simulcast encodings requested by the SFU (union of consumer preferred
+ * layers). Disabled layers remain configured and exposed in metadata so they can be started
+ * just-in-time when a receiver downgrades/upgrades to them.
+ */
+export const applyVideoProducerActiveLayers = async (
+  producer: any,
+  activeSpatialLayers: number[]
+): Promise<boolean> => {
+  const sender = producer?.rtpSender
+  if (!sender || typeof sender.getParameters !== 'function' || typeof sender.setParameters !== 'function') {
+    return false
+  }
+  const activeSet = new Set(normalizeActiveSpatialLayers(activeSpatialLayers))
+  const parameters = sender.getParameters()
+  const currentEncodings = Array.isArray(parameters?.encodings) ? parameters.encodings : []
+  if (currentEncodings.length === 0) return false
+  // Single-layer fallback producers have nothing to toggle and must stay active.
+  if (currentEncodings.length === 1) return true
+
+  let changed = false
+  parameters.encodings = currentEncodings.map((encoding: Record<string, unknown>, index: number) => {
+    const isActive = encoding.active !== false
+    const shouldBeActive = activeSet.has(index)
+    if (isActive === shouldBeActive) return encoding
+    changed = true
+    return { ...encoding, active: shouldBeActive }
+  })
+  if (!changed) return true
+  try {
+    await sender.setParameters(parameters)
+    return true
+  } catch (_error) {
+    return false
+  }
 }
 
 export const normalizeSimulcastVideoInfo = (value: unknown): SimulcastVideoInfo | null => {

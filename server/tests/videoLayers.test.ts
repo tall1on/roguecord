@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import {
   clampPreferredVideoLayers,
+  computeRequiredSpatialLayers,
   getProducerSimulcastInfo,
   sanitizeSimulcastVideoInfo
 } from '../src/videoLayers';
@@ -85,6 +86,26 @@ test('getProducerSimulcastInfo synthesizes fallback metadata for simulcast produ
     appData: { simulcast: { layers: [{ width: 1920, height: 1080 }] } }
   });
   assert.deepEqual(simple, { spatialLayers: 1, temporalLayers: 1, layers: [] });
+});
+
+test('computeRequiredSpatialLayers unions active consumers and ignores paused/closed consumers', () => {
+  const consumers = [
+    { producerId: 'p1', kind: 'video', type: 'simulcast', closed: false, paused: false, preferredLayers: { spatialLayer: 2 } },
+    { producerId: 'p1', kind: 'video', type: 'simulcast', closed: false, paused: false, preferredLayers: { spatialLayer: 0 } },
+    { producerId: 'p1', kind: 'video', type: 'simulcast', closed: false, paused: false, preferredLayers: { spatialLayer: 0 } },
+    { producerId: 'p1', kind: 'video', type: 'simulcast', closed: false, paused: true, preferredLayers: { spatialLayer: 1 } },
+    { producerId: 'p1', kind: 'video', type: 'simulcast', closed: true, paused: false, preferredLayers: { spatialLayer: 1 } },
+    { producerId: 'p2', kind: 'video', type: 'simulcast', closed: false, paused: false, preferredLayers: { spatialLayer: 2 } },
+    { producerId: 'p1', kind: 'audio', type: 'simple', closed: false, paused: false, preferredLayers: null }
+  ];
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, consumers), [0, 2]);
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, []), []);
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, [
+    { producerId: 'p1', kind: 'video', type: 'simulcast', closed: false, paused: false, preferredLayers: { spatialLayer: 99 } }
+  ]), [2]);
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, [
+    { producerId: 'p1', kind: 'video', type: 'simulcast', closed: false, paused: false, preferredLayers: null }
+  ]), [2]);
 });
 
 test('clampPreferredVideoLayers keeps layer indexes within the producer capabilities', () => {

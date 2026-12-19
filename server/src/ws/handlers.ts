@@ -93,6 +93,7 @@ import {
 } from '../voiceAnalytics';
 import {
   clampPreferredVideoLayers,
+  computeRequiredSpatialLayers,
   getProducerSimulcastInfo,
   sanitizeSimulcastVideoInfo
 } from '../videoLayers';
@@ -1867,7 +1868,7 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
       return;
     }
 
-    if (['create_webrtc_transport', 'connect_webrtc_transport', 'produce', 'close_producer', 'consume', 'pause_consumer', 'resume_consumer', 'set_preferred_layers', 'update_producer_simulcast', 'get_producers', 'voice_state_update'].includes(type)) {
+    if (['create_webrtc_transport', 'connect_webrtc_transport', 'produce', 'close_producer', 'consume', 'close_consumer', 'pause_consumer', 'resume_consumer', 'set_preferred_layers', 'update_producer_simulcast', 'get_producers', 'voice_state_update'].includes(type)) {
       const room = rooms.get(payload?.channel_id);
       const channel = !room?.type && typeof payload?.channel_id === 'string' ? await getChannelById(payload.channel_id) : undefined;
       if (channel?.type === 'drive' || room?.type === 'drive') {
@@ -2042,6 +2043,9 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
         break;
       case 'consume':
         await handleConsume(client, payload);
+        break;
+      case 'close_consumer':
+        handleCloseConsumer(client, payload);
         break;
       case 'pause_consumer':
         await handlePauseConsumer(client, payload);
@@ -4398,6 +4402,10 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
       });
     }
   }
+
+  // Initially nobody consumes this video yet; let the producer turn its encodings off until a
+  // consumer actually requests a layer.
+  reconcileProducerActiveLayers(room, producer);
 };
 
 const handleCloseProducer = async (client: ClientConnection, payload: { channel_id: string, producer_id: string }) => {
@@ -4615,7 +4623,10 @@ const handleResumeConsumer = async (client: ClientConnection, payload: { channel
       producer_id: consumer.producerId,
       error,
     });
+    return;
   }
+  const producer = findRoomProducer(room, consumer.producerId);
+  if (producer) reconcileProducerActiveLayers(room, producer);
 };
 
 const handlePauseConsumer = async (client: ClientConnection, payload: { channel_id: string, consumer_id: string }) => {
@@ -4650,7 +4661,10 @@ const handlePauseConsumer = async (client: ClientConnection, payload: { channel_
       producer_id: consumer.producerId,
       error,
     });
+    return;
   }
+  const producer = findRoomProducer(room, consumer.producerId);
+  if (producer) reconcileProducerActiveLayers(room, producer);
 };
 
 const findRoomProducer = (room: any, producerId: string) => {
@@ -4659,6 +4673,87 @@ const findRoomProducer = (room: any, producerId: string) => {
     if (producer) return producer;
   }
   return undefined;
+};
+
+const sameSpatialLayerList = (left: unknown, right: number[]): boolean => (
+  Array.isArray(left)
+  && left.length === right.length
+  && left.every((value, index) => value === right[index])
+);
+
+const reconcileProducerActiveLayers = (room: any, producer: any) => {
+  if (!room || !producer || producer.closed) return;
+  if (producer.kind !== 'video' || producer.type !== 'simulcast') return;
+  const info = getProducerSimulcastInfo(producer);
+  if (!info || info.spatialLayers <= 1) return;
+
+  const consumers: any[] = [];
+  for (const roomPeer of room.peers.values()) {
+    for (const consumer of roomPeer.consumers.values()) {
+      consumers.push(consumer);
+    }
+  }
+  const activeSpatialLayers = computeRequiredSpatialLayers(
+    producer.id,
+    info.spatialLayers - 1,
+    consumers
+  );
+  const producerAppData = (producer.appData ?? {}) as Record<string, unknown>;
+  if (sameSpatialLayerList(producerAppData.activeSpatialLayers, activeSpatialLayers)) {
+    return;
+  }
+  producer.appData = {
+    ...producerAppData,
+    activeSpatialLayers
+  };
+  const ownerId = typeof producerAppData.userId === 'string' ? producerAppData.userId : null;
+  if (!ownerId) return;
+  connectionManager.sendToUser(ownerId, {
+    type: 'producer_active_layers',
+    payload: {
+      channel_id: room.id,
+      producer_id: producer.id,
+      spatial_layers: activeSpatialLayers
+    }
+  });
+};
+
+const reconcileAllProducerActiveLayers = (room: any) => {
+  for (const roomPeer of room.peers.values()) {
+    for (const producer of roomPeer.producers.values()) {
+      reconcileProducerActiveLayers(room, producer);
+    }
+  }
+};
+
+const handleCloseConsumer = (
+  client: ClientConnection,
+  payload: { channel_id?: unknown, consumer_id?: unknown }
+) => {
+  if (!client.userId) return;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  const consumer_id = typeof payload?.consumer_id === 'string' ? payload.consumer_id : '';
+  if (!channel_id || !consumer_id) return;
+  const room = rooms.get(channel_id);
+  if (!room) return;
+  const peer = room.peers.get(client.userId);
+  const consumer = peer?.consumers.get(consumer_id);
+  if (!consumer) return;
+  const producerId = consumer.producerId;
+  try {
+    if (!consumer.closed) consumer.close();
+  } catch (error) {
+    console.warn('[WebRTC][server][consumer] consumer.close failed', {
+      userId: client.userId,
+      channel_id,
+      consumer_id,
+      producer_id: producerId,
+      error,
+    });
+  }
+  peer?.consumers.delete(consumer_id);
+  const producer = findRoomProducer(room, producerId);
+  if (producer) reconcileProducerActiveLayers(room, producer);
 };
 
 const handleSetPreferredLayers = async (
@@ -4696,7 +4791,9 @@ const handleSetPreferredLayers = async (
       preferredLayers,
       error,
     });
+    return;
   }
+  if (producer) reconcileProducerActiveLayers(room, producer);
 };
 
 const handleUpdateProducerSimulcast = (
@@ -4774,6 +4871,7 @@ const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { chan
       transport.close();
     }
     room.peers.delete(client.userId);
+    reconcileAllProducerActiveLayers(room);
   }
   removeVoiceClientStats(channel_id, client.userId);
 

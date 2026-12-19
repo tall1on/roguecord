@@ -17,8 +17,10 @@ import {
   type CameraStreamResolution
 } from '../utils/driveCamera';
 import {
+  applyVideoProducerActiveLayers,
   applyVideoProducerEncodingPlan,
   buildSimulcastPlan,
+  normalizeActiveSpatialLayers,
   normalizeSimulcastVideoInfo,
   produceVideoWithSimulcast,
   type SimulcastPlan
@@ -179,6 +181,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const adaptiveVideoControllers = new Map<string, AdaptiveVideoQualityController>();
   const adaptivePlaybackSamples = new Map<HTMLVideoElement, { trackId: string; total: number; dropped: number }>();
   let lastAdaptiveEvaluationAt = 0;
+  const desiredProducerActiveLayers = new Map<string, number[]>();
+  const producerActiveLayerQueues = new Map<string, Promise<void>>();
   const screenNativeResolution = new Map<string, { width: number; height: number }>();
   const userScreenStreams = shallowRef<Map<string, MediaStream>>(new Map());
   const userCameraStreams = shallowRef<Map<string, MediaStream>>(new Map());
@@ -201,6 +205,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     const consumer = consumers.value.get(consumerId);
     if (consumer) {
+      if (activeVoiceChannelId.value) {
+        chatStore.send('close_consumer', {
+          channel_id: activeVoiceChannelId.value,
+          consumer_id: consumerId
+        });
+      }
       try {
         consumer.close();
       } catch (_e) {
@@ -884,6 +894,67 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       });
     }
   };
+
+  const findLocalVideoProducer = (producerId: string) => {
+    if (screenProducer.value?.id === producerId) return screenProducer.value;
+    if (cameraProducer.value?.id === producerId) return cameraProducer.value;
+    return null;
+  };
+
+  const scheduleProducerActiveLayers = (localProducer: any) => {
+    const producerId = typeof localProducer?.id === 'string' ? localProducer.id : '';
+    if (!producerId) return;
+    const queued = producerActiveLayerQueues.get(producerId) ?? Promise.resolve();
+    let next: Promise<void>;
+    next = queued.then(async () => {
+      const desired = desiredProducerActiveLayers.get(producerId);
+      if (!desired) return;
+      if (findLocalVideoProducer(producerId) !== localProducer) return;
+      const applied = await applyVideoProducerActiveLayers(localProducer, desired);
+      if (applied) {
+        webrtcLog('simulcast', 'applied active simulcast layers', {
+          producerId,
+          spatialLayers: desired
+        });
+      } else {
+        webrtcWarn('simulcast', 'Failed to apply active simulcast layers', {
+          producerId,
+          spatialLayers: desired
+        });
+      }
+    }).catch((error) => {
+      webrtcWarn('simulcast', 'Failed to queue active simulcast layer update', { producerId, error });
+    }).finally(() => {
+      if (producerActiveLayerQueues.get(producerId) === next) {
+        producerActiveLayerQueues.delete(producerId);
+      }
+    });
+    producerActiveLayerQueues.set(producerId, next);
+  };
+
+  const handleProducerActiveLayersMessage = (producerId: string, rawSpatialLayers: unknown) => {
+    if (!producerId) return;
+    const activeSpatialLayers = normalizeActiveSpatialLayers(rawSpatialLayers);
+    desiredProducerActiveLayers.set(producerId, activeSpatialLayers);
+    const localProducer = findLocalVideoProducer(producerId);
+    if (localProducer) {
+      scheduleProducerActiveLayers(localProducer);
+    }
+  };
+
+  watch([screenProducer, cameraProducer], (currentProducers, previousProducers) => {
+    for (const previousProducer of previousProducers ?? []) {
+      const previousId = typeof previousProducer?.id === 'string' ? previousProducer.id : '';
+      if (!previousId) continue;
+      if ((currentProducers ?? []).some((currentProducer) => currentProducer?.id === previousId)) continue;
+      desiredProducerActiveLayers.delete(previousId);
+    }
+    for (const localProducer of currentProducers ?? []) {
+      if (localProducer?.id) {
+        scheduleProducerActiveLayers(localProducer);
+      }
+    }
+  });
 
   const setCameraStreamPreference = async (
     userId: string,
@@ -2149,6 +2220,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     adaptiveVideoControllers.clear();
     adaptivePlaybackSamples.clear();
     lastAdaptiveEvaluationAt = 0;
+    desiredProducerActiveLayers.clear();
+    producerActiveLayerQueues.clear();
     screenNativeResolution.clear();
     cameraReceivingEnabled.value = false;
     cameraProducersPendingSubscription.clear();
@@ -2964,6 +3037,20 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           layers: payload.layers ?? null,
           preferredLayers: controller.preferredLayers
         });
+        break;
+      }
+
+      case 'producer_active_layers': {
+        if (payload?.channel_id !== activeVoiceChannelId.value) return;
+        const producerId = typeof payload?.producer_id === 'string' ? payload.producer_id : '';
+        if (!producerId) return;
+        const activeSpatialLayers = normalizeActiveSpatialLayers(payload?.spatial_layers);
+        webrtcLog('simulcast', 'producer active layers updated', {
+          channelId: payload.channel_id,
+          producerId,
+          spatialLayers: activeSpatialLayers
+        });
+        handleProducerActiveLayersMessage(producerId, activeSpatialLayers);
         break;
       }
 

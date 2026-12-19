@@ -132,6 +132,41 @@ export function getProducerSimulcastInfo(producer: any): SimulcastVideoInfo | nu
   }
 }
 
+export type ActiveLayerConsumer = {
+  producerId?: string
+  closed?: boolean
+  paused?: boolean
+  kind?: string
+  type?: string
+  preferredLayers?: { spatialLayer?: number } | null
+}
+
+/**
+ * Spatial layers that actually need to be produced for a producer right now: the union of every
+ * active (non-paused, non-closed) consumer's preferred spatial layer. Consumers may still request
+ * any advertised layer later; the producer will be asked to start it just-in-time.
+ */
+export function computeRequiredSpatialLayers(
+  producerId: string,
+  maxSpatial: number,
+  consumers: Iterable<ActiveLayerConsumer>
+): number[] {
+  const safeMaxSpatial = Math.max(0, Math.round(maxSpatial))
+  const required = new Set<number>()
+  for (const consumer of consumers) {
+    if (!consumer || consumer.closed || consumer.paused) continue
+    if (consumer.producerId !== producerId) continue
+    if (consumer.kind !== undefined && consumer.kind !== 'video') continue
+    if (consumer.type !== undefined && consumer.type !== 'simulcast') continue
+    const pref = consumer.preferredLayers?.spatialLayer
+    const spatialLayer = typeof pref === 'number' && Number.isFinite(pref)
+      ? clampNumber(Math.round(pref), 0, safeMaxSpatial)
+      : safeMaxSpatial
+    required.add(spatialLayer)
+  }
+  return Array.from(required).sort((a, b) => a - b)
+}
+
 export function clampPreferredVideoLayers(
   info: SimulcastVideoInfo | null,
   spatialLayer: number,
