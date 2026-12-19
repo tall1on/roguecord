@@ -18,6 +18,7 @@ import {
   type ScreenStreamResolution
 } from '../utils/screenShare'
 import { registerVideoPlaybackElement } from '../utils/videoPlaybackQuality'
+import { computeVoiceGridLayout } from '../utils/voiceGridLayout'
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
 import { openExternalUrl } from '../utils/openExternalUrl'
 
@@ -162,43 +163,74 @@ const visibleVoiceTiles = computed<VoiceMediaTile[]>(() => {
   return tiles
 })
 
-const voiceParticipantCount = computed(() => visibleVoiceTiles.value.length)
+const voiceGridAreaSize = ref({ width: 0, height: 0 })
+let voiceGridObservedElement: HTMLElement | null = null
+let voiceGridResizeObserver: ResizeObserver | null = null
+let voiceGridFallbackResizeHandler: (() => void) | null = null
 
-const voiceGridClass = computed(() => {
-  const count = voiceParticipantCount.value
+const updateVoiceGridAreaSize = (width: number, height: number) => {
+  const nextWidth = Math.max(0, Math.round(width * 100) / 100)
+  const nextHeight = Math.max(0, Math.round(height * 100) / 100)
+  const current = voiceGridAreaSize.value
+  if (Math.abs(current.width - nextWidth) < 0.5 && Math.abs(current.height - nextHeight) < 0.5) {
+    return
+  }
+  voiceGridAreaSize.value = { width: nextWidth, height: nextHeight }
+}
 
-  if (count <= 1) {
-    return 'grid-cols-1'
+const cleanupVoiceGridObserver = () => {
+  voiceGridResizeObserver?.disconnect()
+  voiceGridResizeObserver = null
+  if (voiceGridFallbackResizeHandler && typeof window !== 'undefined') {
+    window.removeEventListener('resize', voiceGridFallbackResizeHandler)
+  }
+  voiceGridFallbackResizeHandler = null
+}
+
+const setVoiceGridAreaRef = (el: Element | ComponentPublicInstance | null) => {
+  const element = typeof HTMLElement !== 'undefined' && el instanceof HTMLElement ? el : null
+  if (voiceGridObservedElement === element) return
+  cleanupVoiceGridObserver()
+  voiceGridObservedElement = element
+  if (!element) {
+    voiceGridAreaSize.value = { width: 0, height: 0 }
+    return
   }
 
-  if (count === 2) {
-    return 'grid-cols-1 xl:grid-cols-2'
+  updateVoiceGridAreaSize(element.clientWidth, element.clientHeight)
+  if (typeof ResizeObserver !== 'undefined') {
+    voiceGridResizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (!entry) return
+      updateVoiceGridAreaSize(entry.contentRect.width, entry.contentRect.height)
+    })
+    voiceGridResizeObserver.observe(element)
+  } else if (typeof window !== 'undefined') {
+    voiceGridFallbackResizeHandler = () => {
+      updateVoiceGridAreaSize(element.clientWidth, element.clientHeight)
+    }
+    window.addEventListener('resize', voiceGridFallbackResizeHandler)
   }
+}
 
-  if (count <= 4) {
-    return 'grid-cols-1 md:grid-cols-2'
-  }
+const voiceGridLayout = computed(() => computeVoiceGridLayout(
+  visibleVoiceTiles.value.length,
+  voiceGridAreaSize.value.width,
+  voiceGridAreaSize.value.height
+))
 
-  return 'grid-cols-1 md:grid-cols-2 2xl:grid-cols-3'
-})
+const voiceTileGridStyle = computed(() => ({
+  width: voiceGridLayout.value.gridWidth > 0
+    ? `${voiceGridLayout.value.gridWidth + 0.5}px`
+    : '0px',
+  gap: `${voiceGridLayout.value.gap}px`
+}))
 
-const voiceTileClass = computed(() => {
-  const count = voiceParticipantCount.value
-
-  if (count <= 1) {
-    return 'min-h-[26rem]'
-  }
-
-  if (count === 2) {
-    return 'min-h-[22rem]'
-  }
-
-  if (count <= 4) {
-    return 'min-h-[18rem]'
-  }
-
-  return 'min-h-[15rem]'
-})
+const voiceTileStyle = computed(() => ({
+  width: `${voiceGridLayout.value.tileWidth}px`,
+  height: `${voiceGridLayout.value.tileHeight}px`,
+  aspectRatio: '16 / 9'
+}))
 
 const toggleHideVoiceMembersWithoutScreenshare = () => {
   hideVoiceMembersWithoutScreenshare.value = !hideVoiceMembersWithoutScreenshare.value
@@ -648,6 +680,7 @@ watch(
 )
 
 onBeforeUnmount(() => {
+  cleanupVoiceGridObserver()
   window.removeEventListener('mousedown', onGlobalPointerDown)
   window.removeEventListener('contextmenu', onGlobalContextMenu)
   window.removeEventListener('keydown', onGlobalKeyDown)
@@ -1942,13 +1975,19 @@ watch(
 
         <main class="flex min-h-0 flex-1 flex-col overflow-hidden bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-zinc-900/40 via-zinc-950 to-zinc-950">
         <section class="flex min-h-0 flex-1 flex-col px-6 pt-6 pb-24 md:px-8 md:pt-8">
-          <div v-if="visibleVoiceTiles.length > 0" :class="voiceGridClass" class="grid auto-rows-fr gap-4 overflow-y-auto custom-scrollbar pr-1 md:gap-5">
           <div
-            v-for="tile in visibleVoiceTiles"
-            :key="tile.key"
-            class="group relative flex flex-col overflow-hidden rounded-2xl border bg-zinc-900/80 shadow-lg transition-shadow duration-300"
-            :class="[voiceTileClass, getAvatarBadgeType(tile.user.id, false) === 'speaking' ? 'border-green-500 ring-2 ring-inset ring-green-500/60 shadow-[0_0_20px_rgba(34,197,94,0.25)]' : 'border-white/5']"
+            v-if="visibleVoiceTiles.length > 0"
+            :ref="setVoiceGridAreaRef"
+            class="flex min-h-0 min-w-0 flex-1 items-center justify-center overflow-hidden"
           >
+            <div class="flex flex-wrap content-center justify-center" :style="voiceTileGridStyle">
+                <div
+                  v-for="tile in visibleVoiceTiles"
+                  :key="tile.key"
+                  class="group relative flex shrink-0 flex-col overflow-hidden rounded-2xl border bg-zinc-900/80 shadow-lg transition-shadow duration-300"
+                  :class="getAvatarBadgeType(tile.user.id, false) === 'speaking' ? 'border-green-500 ring-2 ring-inset ring-green-500/60 shadow-[0_0_20px_rgba(34,197,94,0.25)]' : 'border-white/5'"
+                  :style="voiceTileStyle"
+                >
             <div
               v-if="tile.kind === 'screen'"
               :ref="(el) => setScreenContainerRef(tile.user.id, el)"
@@ -2016,9 +2055,10 @@ watch(
               />
             </div>
           </div>
-        </div>
+            </div>
+          </div>
 
-        <div v-else class="flex h-full min-h-[16rem] items-center justify-center rounded-2xl border border-dashed border-white/10 bg-zinc-900/35 px-6 text-center text-zinc-500 font-medium">
+        <div v-else class="flex min-h-0 flex-1 items-center justify-center rounded-2xl border border-dashed border-white/10 bg-zinc-900/35 px-6 text-center text-zinc-500 font-medium">
           {{ hideVoiceMembersWithoutScreenshare ? 'No visible members match the current filter.' : 'No participants in this voice channel.' }}
         </div>
         </section>
