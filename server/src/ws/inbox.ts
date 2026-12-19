@@ -16,12 +16,10 @@ const directory = `SELECT fingerprint AS id, username AS name, device FROM ${mem
 const bundle = `SELECT fingerprint AS id, public_key AS publicKey, kem, proof FROM ${members} WHERE fingerprint=?`;
 
 function rows<T>(sql: string, ...args: unknown[]) {
-  return new Promise<T[]>((resolve, reject) => db.all<T>(sql, args, (err, result) => err ? reject(err) : resolve(result)));
+  return db.all<T>(sql, args);
 }
 function run(sql: string, ...args: unknown[]) {
-  return new Promise<number>((resolve, reject) => db.run(sql, args, function(err) {
-    if (err) reject(err); else resolve(this.changes);
-  }));
+  return db.run(sql, args);
 }
 function send(client: ClientConnection, type: string, payload: unknown) {
   if (client.ws.readyState === 1) client.ws.send(JSON.stringify({ type: `dm:${type}`, payload }));

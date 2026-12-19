@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { before, after, test } from 'node:test';
-import sqlite3 from 'sqlite3';
+import { DatabaseSync } from 'node:sqlite';
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import type { ClientConnection } from '../src/ws/connectionManager';
 
@@ -26,32 +26,23 @@ const original = legacy();
 let models: typeof import('../src/models');
 let handleMessage: typeof import('../src/ws/handlers').handleMessage;
 const directory = mkdtempSync(join(tmpdir(), 'roguecord-auth-'));
-const file = join(directory, 'test.db');
-let database: sqlite3.Database;
+const file = join(directory, 'roguecord.db');
+let database: typeof import('../src/db');
 before(async () => {
-  const seed = new sqlite3.Database(file);
-  await new Promise<void>((resolve, reject) => seed.exec(`
+  const seed = new DatabaseSync(file);
+  seed.exec(`
     CREATE TABLE users (id TEXT PRIMARY KEY, username TEXT, public_key TEXT UNIQUE, role TEXT DEFAULT 'user', created_at DATETIME DEFAULT CURRENT_TIMESTAMP);
     INSERT INTO users (id, username, public_key) VALUES ('legacy', 'Alice', '${original.key}');
-  `, err => err ? reject(err) : resolve()));
-  await new Promise<void>(resolve => seed.close(() => resolve()));
-  const Database = sqlite3.Database;
-  // Redirect startup to a pre-migration database without touching server data.
-  sqlite3.Database = function (_path: string, ready: () => void) {
-    return new Database(file, ready);
-  } as unknown as typeof Database;
-  try {
-    const { db, channelsSchemaReady } = require('../src/db');
-    database = db;
-    await channelsSchemaReady;
-  } finally {
-    sqlite3.Database = Database;
-  }
+  `);
+  seed.close();
+  process.env.ROGUECORD_DATA_DIR = directory;
+  database = require('../src/db');
+  await database.databaseReady();
   models = require('../src/models');
   ({ handleMessage } = require('../src/ws/handlers'));
 });
 after(async () => {
-  await new Promise<void>(resolve => database.close(() => resolve()));
+  await database.prisma.$disconnect();
   rmSync(directory, { recursive: true, force: true });
 });
 
@@ -126,7 +117,7 @@ test('private inbox: signed keys, offline ciphertext, recipient ACK, receipts an
   const aliceKey = await checkBundle(alice.id, (await b.send('dm:key', { peer: alice.id })).payload.bundle);
   assert.deepEqual(await bob.open(aliceKey, id, body), message);
   await assert.rejects(bob.open(aliceKey, randomId(), body));
-  const queued = () => new Promise<number>((resolve, reject) => database.get<{count: number}>('SELECT count(*) AS count FROM dm_queue WHERE id=?', id, (err, row) => err ? reject(err) : resolve(row.count)));
+  const queued = () => database.prisma.dm_queue.count({ where: { id } });
   await a.send('dm:ack', { peer, id });
   assert.equal(await queued(), 1);
   await b.send('dm:ack', { peer: alice.id, id });

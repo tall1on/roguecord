@@ -1,4 +1,4 @@
-import { db, normalizeStoredServerRolePositions } from '../db';
+import { db, prisma, normalizeStoredServerRolePositions } from '../db';
 import crypto from 'node:crypto';
 import { keyId } from '../authKeys';
 import { type MessageWithUserAndEmbeds, withMessageEmbeds } from '../messages/embeds';
@@ -30,56 +30,9 @@ const getPersistedS3ConfigForMessageSerialization = async (): Promise<S3StorageC
   return persistedS3ConfigResolver();
 };
 
-// Helper functions to wrap sqlite3 in Promises
-export const dbRun = (sql: string, params: any[] = []): Promise<void> => {
-  return new Promise((resolve, reject) => {
-    db.run(sql, params, function (err) {
-      if (err) reject(err);
-      else resolve();
-    });
-  });
-};
-
-export const dbGet = <T>(sql: string, params: any[] = []): Promise<T | undefined> => {
-  return new Promise((resolve, reject) => {
-    db.get(sql, params, (err, row) => {
-      if (err) reject(err);
-      else resolve(row as T);
-    });
-  });
-};
-
-export const dbAll = <T>(sql: string, params: any[] = []): Promise<T[]> => {
-  return new Promise((resolve, reject) => {
-    db.all(sql, params, (err, rows) => {
-      if (err) reject(err);
-      else resolve(rows as T[]);
-    });
-  });
-};
-
-const isMissingColumnError = (error: unknown, columnName: string): boolean => {
-  if (!error || typeof error !== 'object' || !('message' in error)) return false;
-  const message = String((error as any).message || '').toLowerCase();
-  return message.includes('no such column') && message.includes(columnName.toLowerCase());
-};
-
-const folderFilesLegacySelect = `
-  SELECT
-    id,
-    channel_id,
-    original_name,
-    storage_name,
-    'data_dir' AS storage_provider,
-    NULL AS storage_key,
-    mime_type,
-    size_bytes,
-    uploader_user_id,
-    NULL AS migrated_to_s3_at,
-    created_at,
-    updated_at
-  FROM folder_channel_files
-`;
+export const dbAll = db.all;
+export const dbGet = db.get;
+export const dbRun = async (sql: string, params: unknown[] = []): Promise<void> => { await db.run(sql, params); };
 
 // --- Servers ---
 export interface Server {
@@ -398,34 +351,15 @@ export const setUserServerRoles = async (serverId: string, userId: string, roleI
   const defaultRoleIds = availableRoles.filter((role) => role.key === ALL_USERS_ROLE_KEY).map((role) => role.id);
   const finalRoleIds = Array.from(new Set([...defaultRoleIds, ...normalizedRoleIds]));
 
-  await dbRun('BEGIN TRANSACTION');
-  try {
-    await dbRun(
-      `
-        DELETE FROM user_server_roles
-        WHERE user_id = ?
-          AND server_role_id IN (
-            SELECT id FROM server_roles WHERE server_id = ?
-          )
-      `,
-      [userId, serverId]
-    );
-
-    for (const roleId of finalRoleIds) {
-      await dbRun('INSERT OR IGNORE INTO user_server_roles (user_id, server_role_id) VALUES (?, ?)', [userId, roleId]);
-    }
+  await prisma.$transaction(async tx => {
+    await tx.user_server_roles.deleteMany({ where: { user_id: userId, server_roles: { server_id: serverId } } });
+    await tx.user_server_roles.createMany({
+      data: finalRoleIds.map(server_role_id => ({ user_id: userId, server_role_id }))
+    });
 
     const adminAssigned = finalRoleIds.some((roleId) => roleById.get(roleId)?.key === ADMIN_ROLE_KEY);
-    await updateUserRole(userId, adminAssigned ? 'admin' : 'user');
-    await dbRun('COMMIT');
-  } catch (error) {
-    try {
-      await dbRun('ROLLBACK');
-    } catch {
-      // no-op
-    }
-    throw error;
-  }
+    await tx.users.updateMany({ where: { id: userId }, data: { role: adminAssigned ? 'admin' : 'user' } });
+  });
 
   return getUserServerRoles(serverId, userId);
 };
@@ -516,19 +450,10 @@ export const deleteServerRole = async (serverId: string, roleId: string): Promis
     throw new Error('Role cannot be deleted');
   }
 
-  await dbRun('BEGIN TRANSACTION');
-  try {
-    await dbRun('DELETE FROM user_server_roles WHERE server_role_id = ?', [roleId]);
-    await dbRun('DELETE FROM server_roles WHERE server_id = ? AND id = ?', [serverId, roleId]);
-    await dbRun('COMMIT');
-  } catch (error) {
-    try {
-      await dbRun('ROLLBACK');
-    } catch {
-      // no-op
-    }
-    throw error;
-  }
+  await prisma.$transaction(async tx => {
+    await tx.user_server_roles.deleteMany({ where: { server_role_id: roleId } });
+    await tx.server_roles.deleteMany({ where: { server_id: serverId, id: roleId } });
+  });
 
   await normalizeStoredServerRolePositions(serverId);
 };
@@ -546,8 +471,7 @@ export const reorderServerRoles = async (
   const roleById = new Map(roles.map((role) => [role.id, role]));
   const seenRoleIds = new Set<string>();
 
-  await dbRun('BEGIN TRANSACTION');
-  try {
+  await prisma.$transaction(async tx => {
     for (const update of updates) {
       const role = roleById.get(update.roleId);
       if (!role) {
@@ -562,22 +486,11 @@ export const reorderServerRoles = async (
         throw new Error('Invalid role reorder payload');
       }
 
-      await dbRun(
-        'UPDATE server_roles SET position = ?, updated_at = CURRENT_TIMESTAMP WHERE server_id = ? AND id = ?',
-        [normalizedPosition, serverId, role.id]
-      );
+      await tx.$executeRaw`UPDATE server_roles SET position = ${normalizedPosition}, updated_at = CURRENT_TIMESTAMP
+        WHERE server_id = ${serverId} AND id = ${role.id}`;
       seenRoleIds.add(role.id);
     }
-
-    await dbRun('COMMIT');
-  } catch (error) {
-    try {
-      await dbRun('ROLLBACK');
-    } catch {
-      // no-op
-    }
-    throw error;
-  }
+  });
 
   await normalizeStoredServerRolePositions(serverId);
   return getServerRoles(serverId);
@@ -1045,13 +958,11 @@ export interface Category {
 }
 
 export const createCategory = async (name: string, position: number = 0): Promise<Category> => {
-  const id = crypto.randomUUID();
-  await dbRun('INSERT INTO categories (id, name, position) VALUES (?, ?, ?)', [id, name, position]);
-  return (await dbGet<Category>('SELECT * FROM categories WHERE id = ?', [id]))!;
+  return prisma.categories.create({ data: { id: crypto.randomUUID(), name, position } });
 };
 
 export const getCategories = async (): Promise<Category[]> => {
-  return dbAll<Category>('SELECT * FROM categories ORDER BY position ASC');
+  return prisma.categories.findMany({ orderBy: { position: 'asc' } });
 };
 
 export const reorderCategories = async (
@@ -1061,34 +972,19 @@ export const reorderCategories = async (
     return;
   }
 
-  await dbRun('BEGIN TRANSACTION');
-
-  try {
+  await prisma.$transaction(async tx => {
     for (const update of updates) {
-      await dbRun(
-        'UPDATE categories SET position = ? WHERE id = ?',
-        [update.position, update.id]
-      );
+      await tx.categories.updateMany({ where: { id: update.id }, data: { position: update.position } });
     }
-
-    await dbRun('COMMIT');
-  } catch (error) {
-    try {
-      await dbRun('ROLLBACK');
-    } catch {
-      // no-op
-    }
-    throw error;
-  }
+  });
 };
 
 export const deleteCategory = async (id: string): Promise<void> => {
-  await dbRun('DELETE FROM categories WHERE id = ?', [id]);
+  await prisma.categories.deleteMany({ where: { id } });
 };
 
 export const categoryHasChannels = async (id: string): Promise<boolean> => {
-  const row = await dbGet<{ count: number }>('SELECT COUNT(*) as count FROM channels WHERE category_id = ?', [id]);
-  return Number(row?.count || 0) > 0;
+  return (await prisma.channels.count({ where: { category_id: id } })) > 0;
 };
 
 // --- Channels ---
@@ -1108,22 +1004,12 @@ export const createChannel = async (
   position: number = 0,
   feedUrl: string | null = null
 ): Promise<Channel> => {
-  const id = crypto.randomUUID();
-  await dbRun(
-    'INSERT INTO channels (id, category_id, name, type, position, feed_url) VALUES (?, ?, ?, ?, ?, ?)',
-    [id, category_id, name, type, position, feedUrl]
-  );
-  return (await dbGet<Channel>('SELECT * FROM channels WHERE id = ?', [id]))!;
+  return prisma.channels.create({ data: { id: crypto.randomUUID(), category_id, name, type, position, feed_url: feedUrl } }) as Promise<Channel>;
 };
 
 export const getNextChannelPosition = async (categoryId: string | null): Promise<number> => {
-  const row = await dbGet<{ maxPosition: number | null }>(
-    'SELECT MAX(position) as maxPosition FROM channels WHERE ((category_id IS NULL AND ? IS NULL) OR category_id = ?)',
-    [categoryId, categoryId]
-  );
-
-  const maxPosition = Number(row?.maxPosition ?? -1);
-  return Number.isFinite(maxPosition) ? maxPosition + 1 : 0;
+  const { _max } = await prisma.channels.aggregate({ where: { category_id: categoryId }, _max: { position: true } });
+  return (_max.position ?? -1) + 1;
 };
 
 export const getChannels = async (): Promise<Channel[]> => {
@@ -1131,7 +1017,7 @@ export const getChannels = async (): Promise<Channel[]> => {
 };
 
 export const getChannelById = async (id: string): Promise<Channel | undefined> => {
-  return dbGet<Channel>('SELECT * FROM channels WHERE id = ?', [id]);
+  return (await prisma.channels.findUnique({ where: { id } }) as Channel | null) ?? undefined;
 };
 
 export const getRssChannels = async (): Promise<Channel[]> => {
@@ -1141,10 +1027,12 @@ export const getRssChannels = async (): Promise<Channel[]> => {
 };
 
 export const deleteChannel = async (id: string): Promise<void> => {
-  await dbRun('DELETE FROM messages WHERE channel_id = ?', [id]);
-  await dbRun('DELETE FROM rss_channel_items WHERE channel_id = ?', [id]);
-  await dbRun('DELETE FROM folder_channel_files WHERE channel_id = ?', [id]);
-  await dbRun('DELETE FROM channels WHERE id = ?', [id]);
+  await prisma.$transaction([
+    prisma.rss_channel_items.deleteMany({ where: { channel_id: id } }),
+    prisma.folder_channel_files.deleteMany({ where: { channel_id: id } }),
+    prisma.messages.deleteMany({ where: { channel_id: id } }),
+    prisma.channels.deleteMany({ where: { id } })
+  ]);
 };
 
 export const reorderChannels = async (
@@ -1154,25 +1042,13 @@ export const reorderChannels = async (
     return;
   }
 
-  await dbRun('BEGIN TRANSACTION');
-
-  try {
+  await prisma.$transaction(async tx => {
     for (const update of updates) {
-      await dbRun(
-        'UPDATE channels SET category_id = ?, position = ? WHERE id = ?',
-        [update.category_id, update.position, update.id]
-      );
+      await tx.channels.updateMany({
+        where: { id: update.id }, data: { category_id: update.category_id, position: update.position }
+      });
     }
-
-    await dbRun('COMMIT');
-  } catch (error) {
-    try {
-      await dbRun('ROLLBACK');
-    } catch {
-      // no-op
-    }
-    throw error;
-  }
+  });
 };
 
 export interface FolderChannelFile {
@@ -1205,132 +1081,57 @@ export const createFolderChannelFile = async (input: {
   uploaderUserId: string;
 }): Promise<FolderChannelFile> => {
   const id = crypto.randomUUID();
-  try {
-    await dbRun(
-      `
-        INSERT INTO folder_channel_files (
-          id,
-          channel_id,
-          original_name,
-          storage_name,
-          storage_provider,
-          storage_key,
-          mime_type,
-          size_bytes,
-          uploader_user_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `,
-      [
+  await dbRun(
+    `
+      INSERT INTO folder_channel_files (
         id,
-        input.channelId,
-        input.originalName,
-        input.storageName,
-        input.storageProvider || 'data_dir',
-        input.storageKey || null,
-        input.mimeType || null,
-        input.sizeBytes,
-        input.uploaderUserId
-      ]
-    );
-  } catch (error) {
-    if (!isMissingColumnError(error, 'storage_provider') && !isMissingColumnError(error, 'storage_key')) {
-      throw error;
-    }
-
-    await dbRun(
-      `
-        INSERT INTO folder_channel_files (
-          id,
-          channel_id,
-          original_name,
-          storage_name,
-          mime_type,
-          size_bytes,
-          uploader_user_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?)
-      `,
-      [
-        id,
-        input.channelId,
-        input.originalName,
-        input.storageName,
-        input.mimeType || null,
-        input.sizeBytes,
-        input.uploaderUserId
-      ]
-    );
-  }
+        channel_id,
+        original_name,
+        storage_name,
+        storage_provider,
+        storage_key,
+        mime_type,
+        size_bytes,
+        uploader_user_id
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+    [
+      id,
+      input.channelId,
+      input.originalName,
+      input.storageName,
+      input.storageProvider || 'data_dir',
+      input.storageKey || null,
+      input.mimeType || null,
+      input.sizeBytes,
+      input.uploaderUserId
+    ]
+  );
 
   return (await getFolderChannelFileById(id))!;
 };
 
 export const getFolderChannelFiles = async (channelId: string): Promise<FolderChannelFileWithUploader[]> => {
-  try {
-    return await dbAll<FolderChannelFileWithUploader>(
-      `
-        SELECT
-          f.*,
-          u.username AS uploader_username
-        FROM folder_channel_files f
-        INNER JOIN users u ON u.id = f.uploader_user_id
-        WHERE f.channel_id = ?
-        ORDER BY f.created_at DESC, f.id DESC
-      `,
-      [channelId]
-    );
-  } catch (error) {
-    if (!isMissingColumnError(error, 'storage_provider') && !isMissingColumnError(error, 'storage_key') && !isMissingColumnError(error, 'migrated_to_s3_at')) {
-      throw error;
-    }
-
-    return dbAll<FolderChannelFileWithUploader>(
-      `
-        SELECT
-          f.id,
-          f.channel_id,
-          f.original_name,
-          f.storage_name,
-          'data_dir' AS storage_provider,
-          NULL AS storage_key,
-          f.mime_type,
-          f.size_bytes,
-          f.uploader_user_id,
-          NULL AS migrated_to_s3_at,
-          f.created_at,
-          f.updated_at,
-          u.username AS uploader_username
-        FROM folder_channel_files f
-        INNER JOIN users u ON u.id = f.uploader_user_id
-        WHERE f.channel_id = ?
-        ORDER BY f.created_at DESC, f.id DESC
-      `,
-      [channelId]
-    );
-  }
+  return await dbAll<FolderChannelFileWithUploader>(
+    `
+      SELECT
+        f.*,
+        u.username AS uploader_username
+      FROM folder_channel_files f
+      INNER JOIN users u ON u.id = f.uploader_user_id
+      WHERE f.channel_id = ?
+      ORDER BY f.created_at DESC, f.id DESC
+    `,
+    [channelId]
+  );
 };
 
 export const getFolderChannelFileById = async (fileId: string): Promise<FolderChannelFile | undefined> => {
-  try {
-    return await dbGet<FolderChannelFile>('SELECT * FROM folder_channel_files WHERE id = ?', [fileId]);
-  } catch (error) {
-    if (!isMissingColumnError(error, 'storage_provider') && !isMissingColumnError(error, 'storage_key') && !isMissingColumnError(error, 'migrated_to_s3_at')) {
-      throw error;
-    }
-
-    return dbGet<FolderChannelFile>(`${folderFilesLegacySelect} WHERE id = ?`, [fileId]);
-  }
+  return await dbGet<FolderChannelFile>('SELECT * FROM folder_channel_files WHERE id = ?', [fileId]);
 };
 
 export const getAllFolderChannelFiles = async (): Promise<FolderChannelFile[]> => {
-  try {
-    return await dbAll<FolderChannelFile>('SELECT * FROM folder_channel_files ORDER BY created_at ASC, id ASC');
-  } catch (error) {
-    if (!isMissingColumnError(error, 'storage_provider') && !isMissingColumnError(error, 'storage_key') && !isMissingColumnError(error, 'migrated_to_s3_at')) {
-      throw error;
-    }
-
-    return dbAll<FolderChannelFile>(`${folderFilesLegacySelect} ORDER BY created_at ASC, id ASC`);
-  }
+  return await dbAll<FolderChannelFile>('SELECT * FROM folder_channel_files ORDER BY created_at ASC, id ASC');
 };
 
 export const deleteFolderChannelFileById = async (fileId: string): Promise<void> => {
@@ -1343,32 +1144,17 @@ export const updateFolderChannelFileStorage = async (input: {
   storageKey: string | null;
   migratedToS3At: string | null;
 }): Promise<void> => {
-  try {
-    await dbRun(
-      `
-        UPDATE folder_channel_files
-        SET storage_provider = ?,
-            storage_key = ?,
-            migrated_to_s3_at = ?,
-            updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `,
-      [input.storageProvider, input.storageKey, input.migratedToS3At, input.fileId]
-    );
-  } catch (error) {
-    if (!isMissingColumnError(error, 'storage_provider') && !isMissingColumnError(error, 'storage_key') && !isMissingColumnError(error, 'migrated_to_s3_at')) {
-      throw error;
-    }
-
-    await dbRun(
-      `
-        UPDATE folder_channel_files
-        SET updated_at = CURRENT_TIMESTAMP
-        WHERE id = ?
-      `,
-      [input.fileId]
-    );
-  }
+  await dbRun(
+    `
+      UPDATE folder_channel_files
+      SET storage_provider = ?,
+          storage_key = ?,
+          migrated_to_s3_at = ?,
+          updated_at = CURRENT_TIMESTAMP
+      WHERE id = ?
+    `,
+    [input.storageProvider, input.storageKey, input.migratedToS3At, input.fileId]
+  );
 };
 
 // --- Messages ---
@@ -1666,57 +1452,30 @@ export const createMessageAttachment = async (input: {
   sizeBytes: number;
 }): Promise<MessageAttachment> => {
   const id = crypto.randomUUID();
-  try {
-    await dbRun(
-      `
-        INSERT INTO message_attachments (
-          id,
-          message_id,
-          original_name,
-          storage_name,
-          storage_provider,
-          storage_key,
-          mime_type,
-          size_bytes
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `,
-      [
+  await dbRun(
+    `
+      INSERT INTO message_attachments (
         id,
-        input.messageId,
-        input.originalName,
-        input.storageName,
-        input.storageProvider || 'data_dir',
-        input.storageKey || null,
-        input.mimeType || null,
-        input.sizeBytes
-      ]
-    );
-  } catch (error) {
-    if (!isMissingColumnError(error, 'storage_provider') && !isMissingColumnError(error, 'storage_key')) {
-      throw error;
-    }
-
-    await dbRun(
-      `
-        INSERT INTO message_attachments (
-          id,
-          message_id,
-          original_name,
-          storage_name,
-          mime_type,
-          size_bytes
-        ) VALUES (?, ?, ?, ?, ?, ?)
-      `,
-      [
-        id,
-        input.messageId,
-        input.originalName,
-        input.storageName,
-        input.mimeType || null,
-        input.sizeBytes
-      ]
-    );
-  }
+        message_id,
+        original_name,
+        storage_name,
+        storage_provider,
+        storage_key,
+        mime_type,
+        size_bytes
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `,
+    [
+      id,
+      input.messageId,
+      input.originalName,
+      input.storageName,
+      input.storageProvider || 'data_dir',
+      input.storageKey || null,
+      input.mimeType || null,
+      input.sizeBytes
+    ]
+  );
   return (await dbGet<MessageAttachment>('SELECT * FROM message_attachments WHERE id = ?', [id]))!;
 };
 
@@ -1727,35 +1486,10 @@ export const getMessageAttachments = async (messageIds: string[]): Promise<Recor
 
   const placeholders = messageIds.map(() => '?').join(', ');
   let rows: MessageAttachment[];
-  try {
-    rows = await dbAll<MessageAttachment>(
-      `SELECT * FROM message_attachments WHERE message_id IN (${placeholders}) ORDER BY created_at ASC, id ASC`,
-      messageIds
-    );
-  } catch (error) {
-    if (!isMissingColumnError(error, 'storage_provider') && !isMissingColumnError(error, 'storage_key')) {
-      throw error;
-    }
-
-    rows = await dbAll<MessageAttachment>(
-      `
-        SELECT
-          id,
-          message_id,
-          original_name,
-          storage_name,
-          'data_dir' AS storage_provider,
-          NULL AS storage_key,
-          mime_type,
-          size_bytes,
-          created_at
-        FROM message_attachments
-        WHERE message_id IN (${placeholders})
-        ORDER BY created_at ASC, id ASC
-      `,
-      messageIds
-    );
-  }
+  rows = await dbAll<MessageAttachment>(
+    `SELECT * FROM message_attachments WHERE message_id IN (${placeholders}) ORDER BY created_at ASC, id ASC`,
+    messageIds
+  );
 
   return rows.reduce<Record<string, MessageAttachment[]>>((acc, row) => {
     if (!acc[row.message_id]) {
@@ -1767,39 +1501,14 @@ export const getMessageAttachments = async (messageIds: string[]): Promise<Recor
 };
 
 export const getAllMessageAttachments = async (): Promise<MessageAttachmentWithChannel[]> => {
-  try {
-    return await dbAll<MessageAttachmentWithChannel>(
-      `
-        SELECT a.*, m.channel_id
-        FROM message_attachments a
-        INNER JOIN messages m ON m.id = a.message_id
-        ORDER BY a.created_at ASC, a.id ASC
-      `
-    );
-  } catch (error) {
-    if (!isMissingColumnError(error, 'storage_provider') && !isMissingColumnError(error, 'storage_key')) {
-      throw error;
-    }
-
-    return await dbAll<MessageAttachmentWithChannel>(
-      `
-        SELECT
-          a.id,
-          a.message_id,
-          a.original_name,
-          a.storage_name,
-          'data_dir' AS storage_provider,
-          NULL AS storage_key,
-          a.mime_type,
-          a.size_bytes,
-          a.created_at,
-          m.channel_id
-        FROM message_attachments a
-        INNER JOIN messages m ON m.id = a.message_id
-        ORDER BY a.created_at ASC, a.id ASC
-      `
-    );
-  }
+  return await dbAll<MessageAttachmentWithChannel>(
+    `
+      SELECT a.*, m.channel_id
+      FROM message_attachments a
+      INNER JOIN messages m ON m.id = a.message_id
+      ORDER BY a.created_at ASC, a.id ASC
+    `
+  );
 };
 
 export const getMessageById = async (id: string): Promise<Message | undefined> => {
@@ -1818,21 +1527,15 @@ export const updateMessageAttachmentStorage = async (input: {
   storageProvider: 'data_dir' | 's3';
   storageKey: string | null;
 }): Promise<void> => {
-  try {
-    await dbRun(
-      `
-        UPDATE message_attachments
-        SET storage_provider = ?,
-            storage_key = ?
-        WHERE id = ?
-      `,
-      [input.storageProvider, input.storageKey, input.attachmentId]
-    );
-  } catch (error) {
-    if (!isMissingColumnError(error, 'storage_provider') && !isMissingColumnError(error, 'storage_key')) {
-      throw error;
-    }
-  }
+  await dbRun(
+    `
+      UPDATE message_attachments
+      SET storage_provider = ?,
+          storage_key = ?
+      WHERE id = ?
+    `,
+    [input.storageProvider, input.storageKey, input.attachmentId]
+  );
 };
 
 export const deleteMessageById = async (id: string): Promise<void> => {
@@ -2190,19 +1893,10 @@ export const reserveRssItem = async (
   itemKey: string,
   contentFingerprint: string | null = null
 ): Promise<boolean> => {
-  return new Promise((resolve, reject) => {
-    db.run(
-      'INSERT OR IGNORE INTO rss_channel_items (channel_id, item_key, content_fingerprint, message_id) VALUES (?, ?, ?, NULL)',
-      [channelId, itemKey, contentFingerprint],
-      function (err) {
-        if (err) {
-          reject(err);
-          return;
-        }
-        resolve((this.changes || 0) > 0);
-      }
-    );
-  });
+  return (await db.run(
+    'INSERT OR IGNORE INTO rss_channel_items (channel_id, item_key, content_fingerprint, message_id) VALUES (?, ?, ?, NULL)',
+    [channelId, itemKey, contentFingerprint]
+  )) > 0;
 };
 
 export const completeRssItem = async (channelId: string, itemKey: string, messageId: string): Promise<void> => {

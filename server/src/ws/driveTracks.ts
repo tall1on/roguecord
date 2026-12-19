@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws';
-import { channelsSchemaReady, db } from '../db';
+import { databaseReady, db } from '../db';
 import { getServer, getUserById, getUserServerRoles } from '../models';
 import { rolesIncludeAdmin } from '../permissions';
 import { DriveTrackError, type DriveTrack, type DriveTrackFix, type DriveTrackRun, type DriveTrackVote } from '../driveTracks';
@@ -96,7 +96,7 @@ export const handleDriveTracks = async (client: ClientConnection, type: string, 
     outstanding++;
     admitted = true;
 
-    await channelsSchemaReady;
+    await databaseReady();
     if (!active()) return;
 
     if (type === 'drive_tracks_list') {

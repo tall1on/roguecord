@@ -1,0 +1,358 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+model ban_rules {
+  id                                       String    @id
+  target_user_id                           String?
+  target_public_key                        String?
+  target_ip                                String?
+  blacklist_identity                       Int       @default(1)
+  blacklist_ip                             Int       @default(0)
+  reason                                   String?
+  moderator_user_id                        String
+  active                                   Int       @default(1)
+  created_at                               DateTime? @default(now())
+  revoked_at                               DateTime?
+  users_ban_rules_moderator_user_idTousers users     @relation("ban_rules_moderator_user_idTousers", fields: [moderator_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_ban_rules_target_user_idTousers    users?    @relation("ban_rules_target_user_idTousers", fields: [target_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([target_ip, active], map: "idx_ban_rules_ip")
+  @@index([target_user_id, target_public_key, active], map: "idx_ban_rules_identity")
+}
+
+model categories {
+  id       String     @id
+  name     String
+  position Int        @default(0)
+  channels channels[]
+}
+
+model channel_read_states {
+  user_id                      String
+  channel_id                   String
+  last_read_message_id         String?
+  last_read_message_created_at DateTime?
+  updated_at                   DateTime? @default(now())
+  messages                     messages? @relation(fields: [last_read_message_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  channels                     channels  @relation(fields: [channel_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users                        users     @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([user_id, channel_id])
+  @@index([channel_id], map: "idx_channel_read_states_channel")
+  @@index([user_id], map: "idx_channel_read_states_user")
+}
+
+model channels {
+  id                   String                 @id
+  category_id          String?
+  name                 String
+  type                 String
+  position             Int                    @default(0)
+  feed_url             String?
+  channel_read_states  channel_read_states[]
+  categories           categories?            @relation(fields: [category_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  folder_channel_files folder_channel_files[]
+  messages             messages[]
+  rss_channel_items    rss_channel_items[]
+
+  @@index([position], map: "idx_channels_position")
+  @@index([category_id, position], map: "idx_channels_category_position")
+}
+
+model dm_members {
+  uid         String @id
+  fingerprint String @unique
+  kem         String
+  proof       String
+}
+
+model dm_prekeys {
+  owner     String @id
+  device    String
+  batch     String
+  signature String
+  used      Int    @default(0)
+}
+
+model dm_queue {
+  sender    String
+  recipient String
+  id        String
+  body      String
+  expires   BigInt
+
+  @@id([sender, recipient, id])
+  @@index([expires], map: "dm_expiry")
+  @@index([recipient, expires], map: "dm_inbox")
+}
+
+model drive_geocode_cache {
+  cache_key    String @id
+  results_json String
+  expires_at   BigInt
+  created_at   BigInt
+
+  @@index([expires_at], map: "idx_drive_geocode_cache_expiry")
+}
+
+model drive_track_runs {
+  id                         String       @id
+  track_id                   String
+  user_id                    String
+  channel_id                 String
+  started_at                 BigInt
+  finished_at                BigInt?
+  next_gate                  Int          @default(0)
+  gates_total                Int          @default(0)
+  gate_times_json            String       @default("[]")
+  distance_m                 Int          @default(0)
+  duration_ms                Int?
+  avg_speed_mps              Float?
+  max_speed_mps              Float?
+  recording_storage_provider String?
+  recording_storage_key      String?
+  recording_storage_name     String?
+  recording_mime_type        String?
+  recording_size_bytes       BigInt?
+  recording_duration_ms      Int?
+  recording_created_at       BigInt?
+  status                     String       @default("active")
+  updated_at                 BigInt
+  drive_tracks               drive_tracks @relation(fields: [track_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([channel_id, status], map: "idx_drive_track_runs_active")
+  @@index([track_id], map: "idx_drive_track_runs_track")
+}
+
+model drive_track_votes {
+  track_id     String
+  user_id      String
+  value        Int
+  updated_at   BigInt
+  users        users        @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  drive_tracks drive_tracks @relation(fields: [track_id], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([track_id, user_id])
+  @@index([track_id], map: "idx_drive_track_votes_track")
+}
+
+model drive_tracks {
+  id                String              @id
+  family_id         String
+  name              String
+  version           Int                 @default(1)
+  owner_user_id     String
+  payload_json      String
+  distance_m        Int                 @default(0)
+  created_at        BigInt
+  updated_at        BigInt
+  drive_track_runs  drive_track_runs[]
+  drive_track_votes drive_track_votes[]
+  users             users               @relation(fields: [owner_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([updated_at], map: "idx_drive_tracks_updated")
+  @@index([family_id, version], map: "idx_drive_tracks_family")
+}
+
+model folder_channel_files {
+  id                String    @id
+  channel_id        String
+  original_name     String
+  storage_name      String
+  storage_provider  String    @default("data_dir")
+  storage_key       String?
+  mime_type         String?
+  size_bytes        BigInt
+  uploader_user_id  String
+  migrated_to_s3_at DateTime?
+  created_at        DateTime? @default(now())
+  updated_at        DateTime? @default(now())
+  users             users     @relation(fields: [uploader_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  channels          channels  @relation(fields: [channel_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([storage_provider], map: "idx_folder_channel_files_storage_provider")
+  @@index([uploader_user_id], map: "idx_folder_channel_files_uploader_id")
+  @@index([channel_id], map: "idx_folder_channel_files_channel_id")
+}
+
+model message_attachments {
+  id               String    @id
+  message_id       String
+  original_name    String
+  storage_name     String
+  storage_provider String    @default("data_dir")
+  storage_key      String?
+  mime_type        String?
+  size_bytes       BigInt
+  created_at       DateTime? @default(now())
+  messages         messages  @relation(fields: [message_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([storage_provider], map: "idx_message_attachments_storage_provider")
+  @@index([message_id], map: "idx_message_attachments_message_id")
+}
+
+model message_reactions {
+  message_id String
+  user_id    String
+  emoji      String
+  created_at DateTime? @default(now())
+  users      users     @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  messages   messages  @relation(fields: [message_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([message_id, user_id, emoji])
+  @@index([emoji], map: "idx_message_reactions_emoji")
+  @@index([user_id], map: "idx_message_reactions_user_id")
+  @@index([message_id], map: "idx_message_reactions_message_id")
+}
+
+model messages {
+  id                  String                @id
+  channel_id          String
+  user_id             String
+  content             String
+  reply_to_message_id String?
+  created_at          DateTime?             @default(now())
+  channel_read_states channel_read_states[]
+  message_attachments message_attachments[]
+  message_reactions   message_reactions[]
+  messages            messages?             @relation("messagesTomessages", fields: [reply_to_message_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  other_messages      messages[]            @relation("messagesTomessages")
+  users               users                 @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  channels            channels              @relation(fields: [channel_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  rss_channel_items   rss_channel_items[]
+}
+
+model moderation_actions {
+  id                                                String    @id
+  target_user_id                                    String
+  moderator_user_id                                 String
+  action_type                                       String
+  reason                                            String?
+  delete_mode                                       String    @default("none")
+  delete_hours                                      Int?
+  blacklist_identity                                Int       @default(0)
+  blacklist_ip                                      Int       @default(0)
+  target_ip                                         String?
+  enforced                                          Int       @default(0)
+  created_at                                        DateTime? @default(now())
+  enforced_at                                       DateTime?
+  users_moderation_actions_moderator_user_idTousers users     @relation("moderation_actions_moderator_user_idTousers", fields: [moderator_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users_moderation_actions_target_user_idTousers    users     @relation("moderation_actions_target_user_idTousers", fields: [target_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([target_user_id, enforced], map: "idx_moderation_actions_target_enforced")
+}
+
+model rss_channel_items {
+  channel_id          String
+  item_key            String
+  content_fingerprint String?
+  message_id          String?
+  created_at          DateTime? @default(now())
+  messages            messages? @relation(fields: [message_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  channels            channels  @relation(fields: [channel_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([channel_id, item_key])
+}
+
+model server_roles {
+  id                String              @id
+  server_id         String
+  key               String
+  name              String
+  color             String?
+  is_default        Int                 @default(0)
+  is_deletable      Int                 @default(1)
+  permissions       String              @default("[]")
+  position          Int                 @default(0)
+  created_at        DateTime?           @default(now())
+  updated_at        DateTime?           @default(now())
+  servers           servers             @relation(fields: [server_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  user_server_roles user_server_roles[]
+
+  @@unique([server_id, key], map: "idx_server_roles_server_key")
+  @@index([server_id, position], map: "idx_server_roles_server_position")
+}
+
+model servers {
+  id                           String         @id
+  name                         String
+  title                        String         @default("My Server")
+  icon_path                    String?
+  updated_at                   DateTime?      @default(now())
+  rules_channel_id             String?
+  welcome_channel_id           String?
+  storage_type                 String         @default("data_dir")
+  storage_provider             String         @default("generic_s3")
+  storage_provider_url         String?
+  s3_endpoint                  String?
+  s3_region                    String?
+  s3_bucket                    String?
+  s3_access_key                String?
+  s3_secret_key                String?
+  s3_prefix                    String?
+  storage_last_error           String?
+  storage_updated_at           DateTime?      @default(now())
+  storage_migration_status     String         @default("idle")
+  storage_migration_target     String?
+  storage_migration_total      Int            @default(0)
+  storage_migration_done       Int            @default(0)
+  storage_migration_message    String?
+  storage_migration_started_at DateTime?
+  storage_migration_updated_at DateTime?
+  server_roles                 server_roles[]
+}
+
+model user_server_roles {
+  user_id        String
+  server_role_id String
+  created_at     DateTime?    @default(now())
+  server_roles   server_roles @relation(fields: [server_role_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  users          users        @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([user_id, server_role_id])
+  @@index([server_role_id], map: "idx_user_server_roles_role_id")
+  @@index([user_id], map: "idx_user_server_roles_user_id")
+}
+
+model users {
+  id                                                             String                 @id
+  username                                                       String
+  public_key                                                     String                 @unique
+  avatar_url                                                     String?
+  avatar_mime_type                                               String?
+  avatar_storage_provider                                        String?
+  avatar_storage_key                                             String?
+  avatar_storage_name                                            String?
+  driver_avatar_url                                              String?
+  driver_avatar_mime_type                                        String?
+  driver_avatar_storage_provider                                 String?
+  driver_avatar_storage_key                                      String?
+  driver_avatar_storage_name                                     String?
+  status_emoji                                                   String?
+  status_text                                                    String?
+  last_ip                                                        String?
+  presence_status                                                String                 @default("online")
+  role                                                           String?                @default("user")
+  created_at                                                     DateTime?              @default(now())
+  public_key_id                                                  String?                @unique(map: "idx_users_public_key_id")
+  ban_rules_ban_rules_moderator_user_idTousers                   ban_rules[]            @relation("ban_rules_moderator_user_idTousers")
+  ban_rules_ban_rules_target_user_idTousers                      ban_rules[]            @relation("ban_rules_target_user_idTousers")
+  channel_read_states                                            channel_read_states[]
+  drive_track_votes                                              drive_track_votes[]
+  drive_tracks                                                   drive_tracks[]
+  folder_channel_files                                           folder_channel_files[]
+  message_reactions                                              message_reactions[]
+  messages                                                       messages[]
+  moderation_actions_moderation_actions_moderator_user_idTousers moderation_actions[]   @relation("moderation_actions_moderator_user_idTousers")
+  moderation_actions_moderation_actions_target_user_idTousers    moderation_actions[]   @relation("moderation_actions_target_user_idTousers")
+  user_server_roles                                              user_server_roles[]
+
+  @@index([username], map: "idx_users_username")
+  @@index([public_key], map: "idx_users_public_key")
+}

@@ -1,21 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import sqlite3 from 'sqlite3';
-import { migrateDriveTracks } from '../src/driveTracksMigration';
+import { memoryDb, run, migrate } from './memoryDb';
 import { DriveTracksStore } from '../src/ws/driveTracksStore';
 
-const openDb = () => new Promise<sqlite3.Database>((resolve, reject) => {
-  const db = new sqlite3.Database(':memory:', (error) => (error ? reject(error) : resolve(db)));
-});
-const run = (db: sqlite3.Database, sql: string) => new Promise<void>((resolve, reject) => {
-  db.run(sql, (error) => (error ? reject(error) : resolve()));
-});
-
 const setup = async () => {
-  const db = await openDb();
-  await run(db, 'CREATE TABLE users (id TEXT PRIMARY KEY)');
-  await run(db, 'CREATE TABLE channels (id TEXT PRIMARY KEY)');
-  await migrateDriveTracks(db);
+  const db = memoryDb();
+  await migrate(db);
   let clock = 1000;
   const store = new DriveTracksStore(db, () => clock);
   return { db, store, setClock: (value: number) => { clock = value; } };
@@ -93,10 +83,8 @@ test('deleting a track removes its votes and cached gates', async (t) => {
 });
 
 test('migration adds peak speed to databases created before it existed', async (t) => {
-  const db = await openDb();
+  const db = memoryDb();
   t.after(() => db.close());
-  await run(db, 'CREATE TABLE users (id TEXT PRIMARY KEY)');
-  await run(db, 'CREATE TABLE channels (id TEXT PRIMARY KEY)');
   await run(db, `CREATE TABLE drive_track_runs (
       id TEXT PRIMARY KEY, track_id TEXT NOT NULL, user_id TEXT NOT NULL, channel_id TEXT NOT NULL,
       started_at INTEGER NOT NULL, finished_at INTEGER, next_gate INTEGER NOT NULL DEFAULT 0,
@@ -105,8 +93,8 @@ test('migration adds peak speed to databases created before it existed', async (
       status TEXT NOT NULL DEFAULT 'active' CHECK(status IN ('active', 'finished', 'abandoned')),
       updated_at INTEGER NOT NULL)`);
   await run(db, "INSERT INTO drive_track_runs (id, track_id, user_id, channel_id, started_at, finished_at, next_gate, gates_total, gate_times_json, distance_m, duration_ms, avg_speed_mps, status, updated_at) VALUES ('legacy','t','u','room',1000,5000,3,3,'[1000,2000,5000]',222,4000,55.5,'finished',5000)");
-  await migrateDriveTracks(db);
-  await migrateDriveTracks(db);
+  await migrate(db);
+  await migrate(db);
   const store = new DriveTracksStore(db, () => 9000);
   const board = await store.leaderboard('t', { allTimes: true });
   assert.equal(board.entries.length, 1);
