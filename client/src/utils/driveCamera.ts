@@ -78,6 +78,17 @@ export const getVoiceCameraResolutionShortSide = (resolution: CameraStreamResolu
   return CAMERA_RESOLUTION_SHORT_SIDE[resolution] ?? null
 }
 
+export const getCameraResolutionOptions = (track?: MediaStreamTrack) => {
+  const caps = track?.getCapabilities?.()
+  const settings = track?.getSettings?.()
+  const maxShortSide = caps?.width?.max && caps.height?.max
+    ? Math.min(caps.width.max, caps.height.max)
+    : Math.min(settings?.width || 0, settings?.height || 0)
+  return CAMERA_STREAM_RESOLUTION_OPTIONS.filter(({ value }) =>
+    value === 'source' || CAMERA_RESOLUTION_SHORT_SIDE[value] <= maxShortSide
+  )
+}
+
 export const normalizeCameraStreamPreference = (
   value: Partial<CameraStreamPreference> | null | undefined
 ): CameraStreamPreference => {

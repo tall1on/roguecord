@@ -841,6 +841,17 @@ test('Drive camera keeps its capture across a transport loss and resumes it', as
   assert.equal(streams.has('driver'), false)
 })
 
+test('Camera presets use device limits rather than the current downscaled output', async () => {
+  const { getCameraResolutionOptions } = await server.ssrLoadModule('/src/utils/driveCamera.ts')
+  const values = track => getCameraResolutionOptions(track).map(option => option.value)
+  assert.deepEqual(values({
+    getCapabilities: () => ({ width: { max: 1920 }, height: { max: 1080 } }),
+    getSettings: () => ({ width: 640, height: 360 })
+  }), ['source', '1080p', '720p', '480p', '360p'])
+  assert.deepEqual(values({ getSettings: () => ({ width: 720, height: 1280 }) }), ['source', '720p', '480p', '360p'])
+  assert.deepEqual(values({}), ['source'])
+})
+
 test('Voice camera uses high-quality constraints and adaptive producer bitrates for all typical options', () => {
   const sourceConstraints = getVoiceCameraCaptureConstraints({ fps: 30, resolution: 'source' })
   assert.equal(sourceConstraints.audio, false)

@@ -7,7 +7,7 @@ import {
 import { useWebRtcStore } from '../../stores/webrtc'
 import { useChatStore } from '../../stores/chat'
 import { computeVoiceGridLayout } from '../../utils/voiceGridLayout'
-import { CAMERA_STREAM_FPS_OPTIONS, CAMERA_STREAM_RESOLUTION_OPTIONS } from '../../utils/driveCamera'
+import { CAMERA_STREAM_FPS_OPTIONS } from '../../utils/driveCamera'
 import { getScreenResolutionOptionsForSource, SCREEN_STREAM_FPS_OPTIONS } from '../../utils/screenShare'
 import AppAvatar from '../common/AppAvatar.vue'
 import CallDurationLabel from './CallDurationLabel.vue'
@@ -231,8 +231,8 @@ onBeforeUnmount(() => {
           <label>FPS<select :value="rtc.getCameraStreamFps(selectedId)" @change="rtc.setCameraStreamFps(selectedId, CAMERA_STREAM_FPS_OPTIONS[($event.target as HTMLSelectElement).selectedIndex].value)">
             <option v-for="o in CAMERA_STREAM_FPS_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select></label>
-          <label>Resolution<select :value="rtc.getCameraStreamResolution(selectedId)" @change="rtc.setCameraStreamResolution(selectedId, CAMERA_STREAM_RESOLUTION_OPTIONS[($event.target as HTMLSelectElement).selectedIndex].value)">
-            <option v-for="o in CAMERA_STREAM_RESOLUTION_OPTIONS" :key="o.value" :value="o.value">{{ o.label }}</option>
+          <label>Resolution<select :value="rtc.getCameraStreamResolution(selectedId)" @change="rtc.setCameraStreamResolution(selectedId, rtc.cameraResolutions[($event.target as HTMLSelectElement).selectedIndex].value)">
+            <option v-for="o in rtc.cameraResolutions" :key="o.value" :value="o.value">{{ o.label }}</option>
           </select></label>
         </template>
       </template>
