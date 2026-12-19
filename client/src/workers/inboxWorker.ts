@@ -3,7 +3,10 @@ import { openRatchet, type Changes, type Envelope } from '../utils/inboxRatchet'
 
 export type Contact = { id: string; name: string };
 type Delivery = { state: string; route?: string; expires?: number };
+import { validContent } from '../utils/inboxContent';
+
 export type Letter = {
+  image?: string;
   id: string; sender: string; members: string[]; names: Record<string, string>; text: string;
   time: number; read: boolean; delivery: Record<string, Delivery>; receipt?: string;
 };
@@ -80,7 +83,7 @@ async function dispatch(letter: Letter, peer: string) {
   const receipt = letter.sender !== mailbox.id;
   const id = receipt ? letter.receipt! : letter.id;
   const content = receipt ? { kind: letter.read ? 'Read' : 'Delivered', ref: letter.id }
-    : { kind: 'text', members: letter.members, text: letter.text };
+    : { kind: 'text', members: letter.members, text: letter.text, image: letter.image };
   let error = 'No route to user';
   const name = outbox(peer, id);
   let envelope = await ratchet.load<Envelope>(name);
@@ -134,12 +137,12 @@ async function receive(route: Route, sender: string, id: string, body: string) {
   const { content: data, changes } = result;
   changes.set(seen, true);
   if (data?.kind === 'text') {
-    const { members, text } = data;
+    const { members, text, image } = data;
     if (!Array.isArray(members) || members.length > 10 || !members.every(valid) || !members.includes(sender)
       || !members.includes(mailbox.id) || new Set(members).size !== members.length
-      || typeof text !== 'string' || !text.trim() || text.length > 1500) return ack();
+      || !validContent(text, image)) return ack();
     const existing = history.get(`${sender}:${id}`);
-    const letter = existing ?? makeLetter(sender, id, members, text);
+    const letter = existing ?? makeLetter(sender, id, members, text, image);
     // ACK only after commit. A retry of a saved letter can replace a lost receipt.
     if (!letter.receipt) letter.receipt = randomId();
     await save(letter, changes);
@@ -160,13 +163,13 @@ async function receive(route: Route, sender: string, id: string, body: string) {
   await ratchet.commit(changes);
   ack();
 }
-function makeLetter(sender: string, id: string, members: string[], text: string): Letter {
+function makeLetter(sender: string, id: string, members: string[], text: string, image?: string): Letter {
   const names: Record<string, string> = {};
   for (const peer of members) for (const route of routes.values()) {
     const name = route.members.get(peer);
     if (name) names[peer] = name;
   }
-  return { sender, id, members: members.sort(), names, text, time: Date.now(), read: sender === mailbox.id,
+  return { sender, id, members: members.sort(), names, text, image, time: Date.now(), read: sender === mailbox.id,
     receipt: sender === mailbox.id ? undefined : randomId(), delivery: {} };
 }
 async function status(route: Route, p: any) {
@@ -309,9 +312,9 @@ self.onmessage = ({ data }) => enqueue(async () => {
       break;
     }
     case 'send': {
-      const { members, text } = data;
-      if (members.length > 10 || !members.includes(mailbox.id) || !members.every(valid) || !text.trim() || text.length > 1500) return;
-      const letter = makeLetter(mailbox.id, randomId(), members, text);
+      const { members, text, image } = data;
+      if (members.length > 10 || !members.includes(mailbox.id) || !members.every(valid) || !validContent(text, image)) return;
+      const letter = makeLetter(mailbox.id, randomId(), members, text, image);
       for (const peer of members) if (peer !== mailbox.id) letter.delivery[peer] = { state: 'Pending' };
       await save(letter);
       for (const peer of Object.keys(letter.delivery)) await dispatch(letter, peer);

@@ -319,8 +319,16 @@ const sortCategories = () => {
   })
 }
 
-const handleDragStart = (channel: Channel) => {
+const startMove = (event: DragEvent, id: string) => {
+  resetDragState()
+  if (!event.dataTransfer) return
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('application/x-roguecord-move', id)
+}
+
+const handleDragStart = (event: DragEvent, channel: Channel) => {
   if (!props.canManageChannels) return
+  startMove(event, channel.id)
   draggedChannelId.value = channel.id
   dragOverChannelId.value = channel.id
   dragOverCategoryId.value = channel.category_id ?? null
@@ -452,8 +460,9 @@ const handleDragEnd = () => {
   resetDragState()
 }
 
-const handleCategoryHeaderDragStart = (categoryId: string) => {
+const handleCategoryHeaderDragStart = (event: DragEvent, categoryId: string) => {
   if (!props.canManageChannels) return
+  startMove(event, categoryId)
   draggedCategoryId.value = categoryId
   dragOverCategoryTargetId.value = categoryId
 }
@@ -905,10 +914,10 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
           <div class="pt-2 pb-1.5 px-2 flex items-center justify-between group cursor-pointer"
             :draggable="canManageChannels"
             @click="toggleCategoryCollapsed(category.id)"
-            @dragstart="handleCategoryHeaderDragStart(category.id)"
+            @dragstart="handleCategoryHeaderDragStart($event, category.id)"
             @dragover="draggedChannelId ? handleCategoryDragOver($event, category.id) : handleCategoryHeaderDragOver($event, category.id)"
             @dragenter.prevent="draggedChannelId ? handleCategoryDragOver($event, category.id) : handleCategoryHeaderDragOver($event, category.id)"
-            @drop="handleCategoryHeaderDrop($event, category.id)"
+            @drop.stop.prevent="handleCategoryHeaderDrop($event, category.id)"
             @dragend="handleDragEnd"
             @contextmenu.stop.prevent="openCategoryContextMenu($event, category.id)">
             <div class="flex items-center text-xs font-bold text-zinc-500 group-hover:text-zinc-300 uppercase tracking-widest transition-colors">
@@ -929,9 +938,9 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               :class="channelRowClass(channel)"
               :draggable="canManageChannels"
               @click="handleChannelClick(channel)"
-              @dragstart="handleDragStart(channel)"
+              @dragstart="handleDragStart($event, channel)"
               @dragover="handleDragOver($event, channel)"
-              @drop.prevent="handleDrop(channel)"
+              @drop.stop.prevent="handleDrop(channel)"
               @dragend="handleDragEnd"
               @contextmenu.stop.prevent="openChannelContextMenu($event, channel)"
             >
@@ -983,7 +992,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
         </div>
 
         <div
-          v-if="channelListView.uncategorized.showSection"
+          v-if="channelListView.uncategorized.showSection || draggedChannelId"
           class="mb-4 rounded-lg transition-colors"
           :class="dragOverUncategorized ? 'bg-zinc-900/50 ring-1 ring-indigo-400/60' : ''"
           @dragover="handleCategoryDragOver($event, null)"
@@ -1003,9 +1012,9 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               :class="channelRowClass(channel)"
               :draggable="canManageChannels"
               @click="handleChannelClick(channel)"
-              @dragstart="handleDragStart(channel)"
+              @dragstart="handleDragStart($event, channel)"
               @dragover="handleDragOver($event, channel)"
-              @drop.prevent="handleDrop(channel)"
+              @drop.stop.prevent="handleDrop(channel)"
               @dragend="handleDragEnd"
               @contextmenu.stop.prevent="openChannelContextMenu($event, channel)"
             >

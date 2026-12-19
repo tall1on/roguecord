@@ -1,5 +1,8 @@
 <script setup lang="ts">
-import { ArrowLeft, AtSign, Check, CheckCheck, Clock3, LockKeyhole, MessageSquare, Plus, Search, Send, Users, X } from 'lucide-vue-next'
+import { ArrowLeft, AtSign, Check, CheckCheck, Clock3, ImagePlus, LockKeyhole, MessageSquare, Plus, Search, Send, Smile, Users, X } from 'lucide-vue-next'
+import EmojiPickerPanel from '../common/EmojiPickerPanel.vue'
+import { prepareInboxImage } from '../../utils/imageWorkerClient'
+import { MAX_CAPTION, MAX_TEXT, validContent } from '../../utils/inboxContent'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useChatStore } from '../../stores/chat'
 import type { Letter } from '../../workers/inboxWorker'
@@ -18,6 +21,12 @@ const showList = ref(narrow.value && !inbox.activeThread)
 const showMembers = ref(false)
 const log = ref<HTMLElement>()
 const composer = ref<HTMLTextAreaElement>()
+const pickerOpen = ref(false)
+const fileInput = ref<HTMLInputElement>()
+const image = ref<string>()
+const imageError = ref('')
+const preparing = ref(false)
+let request = 0
 const roster = computed(() => inbox.activeThread ? inbox.activeThread.split(':') : [])
 const group = computed(() => roster.value.length > 2)
 const messages = computed(() => inbox.threads.get(inbox.activeThread)?.items ?? [])
@@ -63,9 +72,50 @@ function start(ids: string[]) {
   if (!me.value || !ids.length || ids.some(id => !names.value.has(id))) return
   selectThread([me.value, ...ids].sort().join(':'))
 }
+function clearImage() {
+  request++
+  image.value = undefined
+  imageError.value = ''
+  preparing.value = false
+}
+watch(() => inbox.activeThread, () => {
+  clearImage()
+  pickerOpen.value = false
+}, { flush: 'sync' })
+async function attach(file?: File) {
+  if (!file) return
+  clearImage()
+  const token = request
+  preparing.value = true
+  try {
+    const url = await prepareInboxImage(file)
+    if (token === request) image.value = url
+  } catch (error) {
+    if (token === request) imageError.value = error instanceof Error ? error.message : 'Could not attach image.'
+  } finally {
+    if (token === request) preparing.value = false
+  }
+}
+function paste(event: ClipboardEvent) {
+  const file = event.clipboardData?.files[0]
+  if (!file?.type.startsWith('image/')) return
+  event.preventDefault()
+  void attach(file)
+}
+function insertEmoji({ i }: { i: string }) {
+  const field = composer.value
+  if (!field || field.value.length - (field.selectionEnd - field.selectionStart) + i.length > field.maxLength) return
+  field.setRangeText(i, field.selectionStart, field.selectionEnd, 'end')
+  draft.value = field.value
+  pickerOpen.value = false
+  field.focus()
+}
+const canSend = computed(() => !preparing.value && validContent(draft.value.trim(), image.value))
 function submit() {
-  if (!draft.value.trim()) return
-  inbox.submit({ type: 'send', members: [...roster.value], text: draft.value.trim() })
+  if (!canSend.value) return
+  inbox.submit({ type: 'send', members: [...roster.value], text: draft.value.trim(), image: image.value })
+  clearImage()
+  pickerOpen.value = false
   draft.value = ''
   composer.value?.focus()
 }
@@ -135,7 +185,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
           <span class="avatar"><Users v-if="row.last.members.length > 2" :size="17" /><template v-else>{{ row.label.charAt(0).toUpperCase() }}</template></span>
           <span class="flex-1 min-w-0">
             <strong class="block truncate" :class="row.unread ? 'text-white' : 'font-medium'">{{ row.label }}</strong>
-            <span class="block truncate text-xs text-zinc-400"><span v-if="inbox.drafts.has(row.key)" class="text-indigo-300">Draft: </span>{{ inbox.drafts.get(row.key) || row.last.text }}</span>
+            <span class="block truncate text-xs text-zinc-400"><span v-if="inbox.drafts.has(row.key)" class="text-indigo-300">Draft: </span>{{ inbox.drafts.get(row.key) || row.last.text || 'Image' }}</span>
           </span>
           <span v-if="row.unread" class="bg-indigo-600 text-white text-xs font-semibold rounded-full px-1.5">{{ row.unread }}</span>
         </button>
@@ -191,7 +241,8 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
                 <span class="avatar" :class="{ 'bg-zinc-700 text-white': letter.sender === me }">{{ name(letter.sender, letter).charAt(0).toUpperCase() }}</span>
                 <div class="flex-1 min-w-0">
                   <div class="flex flex-wrap gap-x-2 items-baseline"><strong class="truncate" :class="{ 'text-indigo-300': letter.sender !== me }">{{ name(letter.sender, letter) }}</strong><time class="text-zinc-500 text-[11px]">{{ date.format(letter.time) }} {{ time.format(letter.time) }}</time></div>
-                  <p class="whitespace-pre-wrap break-words text-[15px] leading-6 text-zinc-200">{{ letter.text }}</p>
+                  <p v-if="letter.text" class="whitespace-pre-wrap break-words text-[15px] leading-6 text-zinc-200">{{ letter.text }}</p>
+                  <img v-if="letter.image" :src="letter.image" alt="Attached image" class="my-1 max-w-full max-h-80 rounded-lg" />
                   <div class="flex flex-wrap gap-x-3 gap-y-1">
                     <span v-for="(delivery, peer) in letter.delivery" :key="peer" class="flex items-center gap-1 text-[11px] break-all" :class="delivery.state === 'Read' ? 'text-indigo-300' : failed(delivery.state) ? 'text-red-300' : 'text-zinc-400'">
                       <component v-if="!failed(delivery.state)" :is="delivery.state === 'Pending' ? Clock3 : delivery.state === 'Accepted' ? Check : CheckCheck" :size="13" />
@@ -203,9 +254,20 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
               </article>
             </div>
           </div>
-          <form class="flex items-end gap-2 mx-3 mb-4 sm:mx-5 bg-zinc-800 border border-white/5 rounded-xl p-2 focus-within:border-indigo-400/50" @submit.prevent="submit">
-            <textarea ref="composer" v-model="draft" aria-label="Private message" rows="1" maxlength="1500" :placeholder="`Message ${heading}`" class="min-w-0 flex-1 resize-none bg-transparent outline-none px-2 py-2 leading-5 max-h-36 [field-sizing:content]" @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), submit())" />
-            <button type="submit" aria-label="Send" class="p-2.5 rounded-lg text-white bg-indigo-600 hover:bg-indigo-500 disabled:bg-transparent disabled:text-zinc-500" :disabled="!draft.trim()"><Send :size="16" /></button>
+          <div v-if="image || preparing || imageError" class="mx-3 sm:mx-5 mb-2 flex items-center gap-3 text-xs text-zinc-400">
+            <img v-if="image" :src="image" alt="Attachment preview" class="max-h-20 max-w-24 rounded-lg" />
+            <span v-if="imageError" role="alert" class="text-red-300">{{ imageError }}</span>
+            <span v-else-if="preparing" role="status">Preparing image...</span>
+            <span v-else :class="{ 'text-red-300': draft.length > MAX_CAPTION }">Caption {{ draft.length }}/{{ MAX_CAPTION }}</span>
+            <button aria-label="Remove image" class="p-2 hover:text-white" @click="clearImage"><X :size="16" /></button>
+          </div>
+          <form class="relative flex items-end gap-1 mx-3 mb-4 sm:mx-5 bg-zinc-800 border border-white/5 rounded-xl p-2 focus-within:border-indigo-400/50" @submit.prevent="submit" @keydown.esc="pickerOpen = false">
+            <input ref="fileInput" hidden type="file" accept="image/png,image/jpeg,image/webp" @change="attach(fileInput?.files?.[0]); fileInput!.value = ''" />
+            <button type="button" title="Attach image" aria-label="Attach image" class="p-2 text-zinc-400 hover:text-white" @click="pickerOpen = false; fileInput?.click()"><ImagePlus :size="19" /></button>
+            <textarea ref="composer" v-model="draft" aria-label="Private message" rows="1" :maxlength="image ? MAX_CAPTION : MAX_TEXT" :placeholder="`Message ${heading}`" class="min-w-0 flex-1 resize-none bg-transparent outline-none px-2 py-2 leading-5 max-h-36 [field-sizing:content]" @paste="paste" @focus="pickerOpen = false" @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), submit())" />
+            <EmojiPickerPanel class="right-0 bottom-full mb-2" :open="pickerOpen" action="Close" @action="pickerOpen = false" @select="insertEmoji" />
+            <button type="button" title="Pick an emoji" aria-label="Pick an emoji" :aria-expanded="pickerOpen" class="p-2 text-zinc-400 hover:text-white" @click="pickerOpen = !pickerOpen"><Smile :size="19" /></button>
+            <button type="submit" aria-label="Send" class="p-2.5 rounded-lg text-white bg-indigo-600 hover:bg-indigo-500 disabled:bg-transparent disabled:text-zinc-500" :disabled="!canSend"><Send :size="16" /></button>
           </form>
         </section>
         <aside v-if="showMembers" class="overflow-y-auto border-l border-white/5 bg-zinc-950/60 p-4" :class="narrow ? 'flex-1' : 'w-56 shrink-0'">

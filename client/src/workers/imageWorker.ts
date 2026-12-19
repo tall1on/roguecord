@@ -1,3 +1,5 @@
+import { MAX_IMAGE_URL } from '../utils/inboxContent'
+
 export type ImageWorkerResult = {
   dataUrl: string
   width?: number
@@ -6,6 +8,7 @@ export type ImageWorkerResult = {
 
 export type ImageWorkerInboundMessage =
   | { type: 'blobToDataUrl'; id: number; blob: Blob }
+  | { type: 'inboxImage'; id: number; blob: Blob }
   | { type: 'imageToDataUrl'; id: number; blob: Blob; maxSide?: number; mimeType?: string }
 
 export type ImageWorkerOutboundMessage =
@@ -118,7 +121,8 @@ const resizeImageBitmap = async (
   bitmap: ImageBitmap,
   width: number,
   height: number,
-  mimeType: string
+  mimeType: string,
+  quality = RESIZE_QUALITY
 ): Promise<Blob | null> => {
   const OffscreenCanvasCtor = scope.OffscreenCanvas
   if (!OffscreenCanvasCtor) return null
@@ -144,7 +148,7 @@ const resizeImageBitmap = async (
     if (mimeType === 'image/png') {
       return await convertToBlob.call(canvas, { type: mimeType })
     }
-    return await convertToBlob.call(canvas, { type: mimeType, quality: RESIZE_QUALITY })
+    return await convertToBlob.call(canvas, { type: mimeType, quality })
   } catch (_error) {
     return null
   }
@@ -198,12 +202,36 @@ const processImageToDataUrl = async (
   }
 }
 
+async function inboxImage(blob: Blob): Promise<ImageWorkerResult> {
+  if (!RESIZABLE_IMAGE_MIME_TYPES.has(blob.type) || blob.size > 20 * 1024 * 1024) {
+    throw new Error('Choose a PNG, JPEG or WebP up to 20 MB.')
+  }
+  const bitmap = await decodeImageBitmap(blob)
+  if (!bitmap) throw new Error('Could not decode this image.')
+  try {
+    for (let side = Math.min(800, Math.max(bitmap.width, bitmap.height)); side > 0; side = Math.floor(side * 0.7)) {
+      const { width, height } = computeTargetDimensions(bitmap.width, bitmap.height, side)
+      const result = await resizeImageBitmap(bitmap, width, height, 'image/webp', 0.75)
+      if (!result) break
+      if (result.size <= (MAX_IMAGE_URL - 24) * 3 / 4) return { dataUrl: await readBlobAsDataUrl(result) }
+      if (side <= 64) break
+    }
+    throw new Error('Could not compress this image. Try a smaller one.')
+  } finally {
+    bitmap.close()
+  }
+}
+
 const handleRequest = async (message: ImageWorkerInboundMessage) => {
   try {
     if (!message.blob) {
       throw new Error('No image blob provided')
     }
 
+    if (message.type === 'inboxImage') {
+      scope.postMessage({ type: 'result', id: message.id, result: await inboxImage(message.blob) })
+      return
+    }
     if (message.type === 'blobToDataUrl') {
       const dataUrl = await readBlobAsDataUrl(message.blob)
       scope.postMessage({ type: 'result', id: message.id, result: { dataUrl } })
