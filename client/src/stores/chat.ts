@@ -430,6 +430,7 @@ export const useChatStore = defineStore('chat', () => {
   const folderFiles = ref<Record<string, FolderChannelFile[]>>({});
   const messagePageState = ref<Record<string, ChannelMessagePageState>>({});
   const unreadChannelIds = ref<Set<string>>(new Set());
+  let inboxOpen = false;
   
   const activeChannelId = ref<string | null>(null);
   const activeMainPanel = ref<ActiveMainPanel>({ type: 'text', channelId: null });
@@ -482,7 +483,7 @@ export const useChatStore = defineStore('chat', () => {
       activeChannelId.value = channel.id;
       activeMainPanel.value = { type: 'text', channelId: channel.id };
       persistActiveChannelId(channel.id);
-      clearChannelUnread(channel.id);
+      if (!inboxOpen) clearChannelUnread(channel.id);
       getMessages(channel.id);
       return;
     }
@@ -1737,7 +1738,7 @@ export const useChatStore = defineStore('chat', () => {
       return;
     }
 
-    if (activeMainPanel.value.type === 'text' && activeMainPanel.value.channelId === channelId) {
+    if (!inboxOpen && activeMainPanel.value.type === 'text' && activeMainPanel.value.channelId === channelId) {
       return;
     }
 
@@ -1817,7 +1818,7 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const markActiveChannelReadFromMessages = (channelId: string) => {
-    if (activeMainPanel.value.type !== 'text' || activeMainPanel.value.channelId !== channelId) {
+    if (inboxOpen || activeMainPanel.value.type !== 'text' || activeMainPanel.value.channelId !== channelId) {
       return;
     }
 
@@ -2369,7 +2370,7 @@ export const useChatStore = defineStore('chat', () => {
         if (!pageState.initialized) {
           pageState.initialized = true;
         }
-        if (activeMainPanel.value.type === 'text' && activeMainPanel.value.channelId === msg.channel_id) {
+        if (!inboxOpen && activeMainPanel.value.type === 'text' && activeMainPanel.value.channelId === msg.channel_id) {
           markChannelReadOnServer(msg.channel_id, msg);
           clearChannelUnread(msg.channel_id);
         } else {
@@ -3065,6 +3066,11 @@ export const useChatStore = defineStore('chat', () => {
     activeConnectionId,
     ...identity,
     inbox: inbox.state,
+    setInboxOpen(open: boolean) {
+      const returning = inboxOpen && !open;
+      inboxOpen = open;
+      if (returning && activeChannelId.value) markActiveChannelReadFromMessages(activeChannelId.value);
+    },
     localUsername,
     localStatusEmoji,
     localStatusText,

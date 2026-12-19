@@ -7,8 +7,11 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: 
   let registering: WebSocket | null = null;
   let subscriptions = new Map<string, 'joined' | 'leaving'>();
   const letters = reactive(new Map<string, Letter>());
+  const threads = reactive(new Map<string, { items: Letter[]; unread: number }>());
+  const positions = new Map<string, number>();
   const state = reactive({
-    letters, contacts: [] as Contact[], error: '',
+    letters, threads, contacts: [] as Contact[], error: '', unread: 0,
+    activeThread: '', drafts: new Map<string, string>(),
     submit(command: object) {
       state.error = '';
       worker?.postMessage(command);
@@ -23,6 +26,11 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: 
     worker = undefined;
     registering = null;
     letters.clear();
+    threads.clear();
+    positions.clear();
+    state.unread = 0;
+    state.activeThread = '';
+    state.drafts.clear();
     state.contacts = [];
     state.error = '';
     if (!fingerprint) return;
@@ -44,7 +52,21 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: 
           case 'error': state.error = value; break;
           case 'history':
           case 'letter':
-            for (const item of type === 'history' ? value : [value]) letters.set(`${item.sender}:${item.id}`, item);
+            for (const item of type === 'history' ? value : [value]) {
+              const id = `${item.sender}:${item.id}`;
+              const key = item.members.join(':');
+              const thread = threads.get(key) ?? { items: [], unread: 0 };
+              const delta = Number(!item.read) - Number(letters.get(id)?.read === false);
+              state.unread += delta;
+              thread.unread += delta;
+              const index = positions.get(id);
+              if (index === undefined) {
+                positions.set(id, thread.items.push(item) - 1);
+                threads.delete(key);
+                threads.set(key, thread);
+              } else thread.items[index] = item;
+              letters.set(id, item);
+            }
             break;
         }
       };

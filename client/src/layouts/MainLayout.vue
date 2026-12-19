@@ -63,6 +63,8 @@ watch(isPhone, (phone) => {
 })
 watch(() => chatStore.activeConnectionId, () => { phoneDriveChannelId.value = null })
 const router = useRouter()
+const inMessages = computed(() => router.currentRoute.value.name === 'messages')
+watch(inMessages, open => chatStore.setInboxOpen(open), { immediate: true })
 const isTauriApp = isTauri()
 const cachyOSBuild = isCachyOS()
 const tauriWindow = shallowRef<Awaited<ReturnType<typeof import('@tauri-apps/api/window')['getCurrentWindow']>> | null>(null)
@@ -1078,12 +1080,12 @@ onUnmounted(() => {
     <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden relative">
       <ServerListSidebar :phone-layout="isPhone" :inert="phoneDriveChannel ? true : undefined" :aria-hidden="phoneDriveChannel ? true : undefined" @open-create-server="showCreateServerModal = true" />
 
-      <div v-if="chatStore.isConnecting || chatStore.isAuthPending || chatStore.isInitialSyncPending" class="absolute inset-y-0 right-0 left-[72px] z-50 flex flex-col items-center justify-center bg-zinc-900/80 backdrop-blur-xs">
+      <div v-if="!inMessages && (chatStore.isConnecting || chatStore.isAuthPending || chatStore.isInitialSyncPending)" class="absolute inset-y-0 right-0 left-[72px] z-50 flex flex-col items-center justify-center bg-zinc-900/80 backdrop-blur-xs">
         <div class="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin mb-4"></div>
         <p class="text-zinc-300 font-medium animate-pulse">Connecting to server...</p>
       </div>
 
-      <div v-if="chatStore.activeConnectionId && !chatStore.isConnected && !chatStore.isConnecting && !chatStore.isAuthPending && !chatStore.isInitialSyncPending" class="absolute top-0 left-[72px] right-0 z-50 flex items-center justify-center bg-red-500/90 text-white px-4 py-2 shadow-md">
+      <div v-if="!inMessages && chatStore.activeConnectionId && !chatStore.isConnected && !chatStore.isConnecting && !chatStore.isAuthPending && !chatStore.isInitialSyncPending" class="absolute top-0 left-[72px] right-0 z-50 flex items-center justify-center bg-red-500/90 text-white px-4 py-2 shadow-md">
         <AlertCircle class="w-4 h-4 mr-2" />
         <p class="text-sm font-medium">
           {{ chatStore.connectionError || 'Disconnected from server. Trying to reconnect...' }}
@@ -1105,7 +1107,8 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <ChannelListSidebar
+      <RouterView v-if="inMessages" @open-settings="openSettings('general')" />
+      <ChannelListSidebar v-else
         :phone-layout="isPhone"
         :inert="phoneDriveChannel ? true : undefined"
         :aria-hidden="phoneDriveChannel ? true : undefined"
@@ -1120,7 +1123,7 @@ onUnmounted(() => {
         @open-drive-channel="openPhoneDriveChannel"
       />
 
-      <main v-if="!isPhone" class="flex min-w-0 flex-1 bg-zinc-900 border-l border-white/5">
+      <main v-if="!inMessages && !isPhone" class="flex min-w-0 flex-1 bg-zinc-900 border-l border-white/5">
         <div class="flex flex-1 flex-col min-w-0">
           <RouterView />
         </div>

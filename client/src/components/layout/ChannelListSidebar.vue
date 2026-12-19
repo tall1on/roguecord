@@ -875,7 +875,8 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
 
 <template>
   <aside class="bg-zinc-950 flex flex-col min-h-0" :class="phoneLayout ? 'phone-layout flex-1 min-w-0 w-auto' : 'w-60 shrink-0'">
-    <template v-if="chatStore.activeConnectionId">
+    <slot v-if="$slots.default" />
+    <template v-else-if="chatStore.activeConnectionId">
       <header class="h-14 px-4 flex items-center justify-between border-b border-white/5 hover:bg-zinc-900/80 cursor-pointer transition-colors shrink-0">
         <h1 class="min-w-0 font-bold text-white truncate drop-shadow-xs">{{ activeServer.name }}</h1>
         <div class="flex items-center gap-2 shrink-0">
