@@ -904,29 +904,29 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
 
     let requestedDisplayStream: MediaStream | null = null;
-    let usedVideoOnlyFallback = false;
     try {
-      const displayOptions: DisplayMediaStreamOptions & { systemAudio?: 'include' | 'exclude' } = {
+      const displayOptions: DisplayMediaStreamOptions & {
+        systemAudio?: 'include' | 'exclude';
+        windowAudio?: 'system' | 'window' | 'exclude';
+      } = {
         video: true,
         audio: true
       };
       if (isChromiumEngine()) {
+        // Request both system audio (for whole-screen shares) and explicit per-window audio (for
+        // window/game shares). Chrome 160 uses windowAudio: 'window' for process/window loopback
+        // capture; without it Chrome may try the wrong audio path and fail to start the source.
         displayOptions.systemAudio = 'include';
+        displayOptions.windowAudio = 'window';
       }
 
       let displayStream: MediaStream;
       try {
         displayStream = await navigator.mediaDevices.getDisplayMedia(displayOptions);
       } catch (captureError) {
-        const userActivation = (navigator as Navigator & { userActivation?: { isActive?: boolean } }).userActivation;
         if (captureError instanceof TypeError) {
           // Browser rejected an option before showing a picker; safe to retry with minimal options.
           displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: true });
-        } else if (isDisplayAudioStartupFailure(captureError) && userActivation?.isActive !== false) {
-          // Chrome can fail starting audio for some window captures. Fall back to video-only while
-          // the original user gesture is still active instead of failing the whole share.
-          displayStream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
-          usedVideoOnlyFallback = true;
         } else {
           throw captureError;
         }
@@ -1031,10 +1031,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         setUserScreenStream(localUserId, displayStream);
       }
 
-      if (usedVideoOnlyFallback && !screenShareError.value) {
-        screenShareError.value = 'Screen sharing started without audio because the browser could not start audio capture for the selected window.';
-      }
-
       screenProducer.value.on('transportclose', () => {
         cleanupScreenShareProducer(false);
       });
@@ -1047,7 +1043,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         return;
       }
       screenShareError.value = isDisplayAudioStartupFailure(error)
-        ? 'Chrome could not start audio capture for the selected window. Try again with a tab/screen, or share without window audio.'
+        ? 'Chrome could not start window audio capture. Make sure the selected window is playing audio and try again.'
         : 'Failed to start screen share. Please try again.';
       console.error('[WebRTC][screen] Failed to start screen share:', error);
       cleanupScreenShareProducer();
