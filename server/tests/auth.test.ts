@@ -111,7 +111,7 @@ test('private inbox: signed keys, offline ciphertext, recipient ACK, receipts an
   const message = { kind: 'text', members: [alice.id, peer], text: 'private text' };
   const body = await alice.seal(bobKey, id, message);
   assert.ok(!body.includes(message.text));
-  assert.ok((await a.send('dm:send', { peer, id, body })).payload.expires > Date.now());
+  assert.equal((await a.send('dm:send', { peer, id, body })).payload.accepted, true);
   const b = await login(bob);
   assert.equal(b.messages[1].payload.body, body);
   const aliceKey = await checkBundle(alice.id, (await b.send('dm:key', { peer: alice.id })).payload.bundle);
@@ -184,7 +184,7 @@ test('v2 inbox: relay claims distinct signed prekeys, retries survive restart an
   b.state.close();
   b.state = await openRatchet(b.id);
   const accepted = await a.socket.send('dm:send', { ...target, id: packet, body });
-  assert.ok(accepted.payload.expires > Date.now());
+  assert.equal(accepted.payload.accepted, true);
   const frame = await b.box.open(source, packet, b.socket.messages.at(-1).payload.body);
   const delayed = await b.state.incoming(a.id, packet, frame);
   assert.equal(delayed.content, 'first');
@@ -198,6 +198,37 @@ test('v2 inbox: relay claims distinct signed prekeys, retries survive restart an
   const next = await a.state.outgoing(b.id, b.device, packet, 'third', noClaim);
   assert.equal(next.frame.type, 1);
   assert.equal((await b.state.incoming(a.id, packet, next.frame)).content, 'third');
+  const secondDevice = crypto.randomBytes(32).toString('base64url').replace(/-/g, '+').replace(/_/g, '/');
+  async function loginSecond() {
+    const socket = connection();
+    const hello = await socket.send('dm:hello', {});
+    const signature = await b.box.login(hello.payload.nonce, secondDevice);
+    await socket.send('dm:login', { id: b.id, device: secondDevice, signature });
+    return socket;
+  }
+  const other = await loginSecond();
+  assert.ok(other.messages.some(m => m.type === 'dm:refill'));
+  assert.ok(!other.messages.some(m => m.type === 'dm:packet'));
+  const keys = Array.from({ length: 16 }, () => crypto.randomBytes(32).toString('base64').slice(0, 43));
+  await other.send('dm:publish', await b.box.publish(secondDevice, keys));
+  assert.equal(b.socket.client.ws.readyState, 1);
+  const sibling = { peer: b.id, device: secondDevice };
+  assert.equal((await b.socket.send('dm:claim', sibling)).payload.stock.used, 1);
+  const { disconnectInbox } = await import('../src/ws/inbox');
+  disconnectInbox(other.client);
+  const shared = randomId();
+  const sentCopy = randomId();
+  assert.equal((await a.socket.send('dm:send', { ...target, id: shared, body: 'AAAA' })).payload.accepted, true);
+  assert.equal((await a.socket.send('dm:send', { ...sibling, id: shared, body: 'BBBB' })).payload.accepted, true);
+  assert.equal((await b.socket.send('dm:send', { ...sibling, id: sentCopy, body: 'CCCC' })).payload.accepted, true);
+  assert.equal(await database.prisma.dm_queue.count({ where: { id: shared } }), 2);
+  await b.socket.send('dm:ack', { peer: a.id, id: shared });
+  assert.equal(await database.prisma.dm_queue.count({ where: { id: shared } }), 1);
+  const resumed = await loginSecond();
+  assert.deepEqual(resumed.messages.filter(m => m.type === 'dm:packet').map(m => m.payload.body), ['BBBB', 'CCCC']);
+  await resumed.send('dm:ack', { peer: a.id, id: shared });
+  await resumed.send('dm:ack', { peer: b.id, id: sentCopy });
+  assert.equal(await database.prisma.dm_queue.count({ where: { id: { in: [shared, sentCopy] } } }), 0);
   await b.socket.send('dm:leave', {});
   assert.equal((await a.socket.send('dm:claim', target)).payload.stock, undefined);
   a.state.close();
