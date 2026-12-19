@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { Car } from 'lucide-vue-next'
-import { EmojiPicker } from 'vue3-twemoji-picker-final'
+import EmojiPickerPanel, { preloadEmojiPicker } from '../../common/EmojiPickerPanel.vue'
 import { useChatStore } from '../../../stores/chat'
 import { useWebRtcStore } from '../../../stores/webrtc'
 import { useDriveTracksStore } from '../../../stores/driveTracks'
@@ -71,16 +71,6 @@ let avatarSelectionToken = 0
 let driverAvatarSelectionToken = 0
 const statusEmojiPickerOpen = ref(false)
 const statusEmojiPickerRef = ref<HTMLElement | null>(null)
-const sharedEmojiPickerOptions = {
-    locals: 'en',
-    native: true,
-    hasGroupIcons: true,
-    hasSearch: false,
-    hasGroupNames: false,
-    stickyGroupNames: false,
-    hasSkinTones: true,
-    recentRecords: true
-} as const
 
 const rotating = ref(false)
 const confirmRotation = ref(false)
@@ -540,6 +530,8 @@ onBeforeUnmount(() => {
                       <button
                         type="button"
                         @click="toggleStatusEmojiPicker"
+                        @pointerenter="preloadEmojiPicker"
+                        @focus="preloadEmojiPicker"
                         class="w-14 h-[46px] bg-zinc-950 text-white rounded-lg border border-white/10 hover:border-indigo-500/40 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all text-xl flex items-center justify-center"
                         :aria-expanded="statusEmojiPickerOpen"
                         aria-haspopup="dialog"
@@ -550,24 +542,13 @@ onBeforeUnmount(() => {
                       <input v-model="editedStatusEmoji" @keyup.enter="saveStatusPreference" type="hidden" maxlength="16" class="w-24 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all text-center text-lg" placeholder="😀" />
                     </div>
 
-                    <div v-if="statusEmojiPickerOpen" class="absolute left-0 top-full mt-2 w-[22rem] overflow-hidden rounded-xl border border-white/10 bg-zinc-900 shadow-2xl z-20">
-                      <div class="flex items-center justify-between mb-3">
-                        <span class="px-3 pt-3 text-xs font-bold uppercase tracking-widest text-zinc-400">Pick an emoji</span>
-                        <button
-                          type="button"
-                          @click="clearStatusEmoji"
-                          class="mr-3 mt-3 text-xs font-medium text-zinc-400 hover:text-white transition-colors"
-                        >
-                          Clear
-                        </button>
-                      </div>
-                      <div class="px-3 pb-3">
-                        <p class="mb-3 text-xs text-zinc-500">Browse the full emoji set by category or keep typing manually in the input.</p>
-                        <div class="emoji-picker-panel">
-                          <EmojiPicker :options="sharedEmojiPickerOptions" @select="handleStatusEmojiSelection" />
-                        </div>
-                      </div>
-                    </div>
+                    <EmojiPickerPanel
+                      :open="statusEmojiPickerOpen"
+                      class="left-0 top-full mt-2"
+                      action="Clear"
+                      @action="clearStatusEmoji"
+                      @select="handleStatusEmojiSelection"
+                    />
                   </div>
                   <input v-model="editedStatusText" @keyup.enter="saveStatusPreference" type="text" maxlength="120" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium" placeholder="Set a short status message" />
                   <button @click="saveStatusPreference" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-xs">Save</button>
