@@ -1341,7 +1341,7 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const { prepareAuthentication, inboxKey, ...identity } = useIdentityVault();
-  const inbox = useInbox(identity.identityInfo, inboxKey, ws);
+  const inbox = useInbox(identity.identityInfo, inboxKey, ws, () => playNewMessageNotificationSound());
   const pendingAuth = new WeakMap<WebSocket, Awaited<ReturnType<typeof prepareAuthentication>>>();
 
   const scheduleReconnect = (url: string) => {
