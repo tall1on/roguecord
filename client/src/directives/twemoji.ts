@@ -1,4 +1,5 @@
 import type { App, DirectiveBinding, ObjectDirective, Plugin } from 'vue'
+import { parseTwemojiTextAsync } from '../utils/twemojiWorkerClient'
 
 type TwemojiParser = {
   parse(node: Node, options?: Record<string, unknown>): void
@@ -23,6 +24,9 @@ type TwemojiElement = HTMLElement & {
   __roguecordTwemojiSource?: string
   __roguecordTwemojiHtml?: string
   __roguecordTwemojiOptions?: TwemojiDirectiveOptions
+  __roguecordTwemojiRenderToken?: number
+  __roguecordTwemojiRenderKey?: string | null
+  __roguecordTwemojiRenderPromise?: Promise<void> | null
 }
 
 type TwemojiRootElement = HTMLElement & {
@@ -175,17 +179,53 @@ export const parseTwemojiTextIntoElement = async (
   await renderTwemoji(element as TwemojiElement, text, normalizedOptions)
 }
 
-const renderTwemoji = async (element: TwemojiElement, text: string, options: Required<TwemojiDirectiveOptions>) => {
-  const twemoji = await loadTwemoji()
-  if (!twemoji) {
-    element.textContent = text
-    element.__roguecordTwemojiSource = text
-    element.__roguecordTwemojiOptions = options
-    element.__roguecordTwemojiHtml = element.innerHTML
-    return
+const getRenderKey = (text: string, options: Required<TwemojiDirectiveOptions>): string => {
+  return JSON.stringify([
+    text,
+    options.className,
+    options.tag,
+    options.base,
+    options.folder,
+    options.ext
+  ])
+}
+
+const renderTwemojiInternal = async (
+  element: TwemojiElement,
+  text: string,
+  options: Required<TwemojiDirectiveOptions>,
+  token: number
+): Promise<void> => {
+  const wasConnected = element.isConnected
+  const isCurrent = () => (
+    element.__roguecordTwemojiRenderToken === token &&
+    (!wasConnected || element.isConnected)
+  )
+  const parseOptions = getParseOptions(options)
+
+  let nextHtml: string | null = null
+  try {
+    nextHtml = await parseTwemojiTextAsync(text, parseOptions)
+  } catch (_error) {
+    nextHtml = null
   }
 
-  const nextHtml = twemoji.parse(text, getParseOptions(options))
+  if (nextHtml === null) {
+    if (!isCurrent()) return
+    const twemoji = await loadTwemoji()
+    if (!isCurrent()) return
+    if (!twemoji) {
+      element.textContent = text
+      element.__roguecordTwemojiSource = text
+      element.__roguecordTwemojiOptions = options
+      element.__roguecordTwemojiHtml = element.innerHTML
+      return
+    }
+
+    nextHtml = twemoji.parse(text, parseOptions)
+  }
+
+  if (!isCurrent()) return
 
   if (
     element.__roguecordTwemojiSource === text &&
@@ -200,6 +240,35 @@ const renderTwemoji = async (element: TwemojiElement, text: string, options: Req
   element.__roguecordTwemojiSource = text
   element.__roguecordTwemojiHtml = nextHtml
   element.__roguecordTwemojiOptions = options
+}
+
+const renderTwemoji = (
+  element: TwemojiElement,
+  text: string,
+  options: Required<TwemojiDirectiveOptions>
+): Promise<void> => {
+  const renderKey = getRenderKey(text, options)
+
+  if (
+    element.__roguecordTwemojiRenderPromise &&
+    element.__roguecordTwemojiRenderKey === renderKey
+  ) {
+    return element.__roguecordTwemojiRenderPromise
+  }
+
+  const token = (element.__roguecordTwemojiRenderToken || 0) + 1
+  element.__roguecordTwemojiRenderToken = token
+  element.__roguecordTwemojiRenderKey = renderKey
+
+  let promise: Promise<void> | null = null
+  promise = renderTwemojiInternal(element, text, options, token).finally(() => {
+    if (element.__roguecordTwemojiRenderPromise === promise) {
+      element.__roguecordTwemojiRenderPromise = null
+      element.__roguecordTwemojiRenderKey = null
+    }
+  })
+  element.__roguecordTwemojiRenderPromise = promise
+  return promise
 }
 
 const updateElement = (element: TwemojiElement, binding: DirectiveBinding<string | TwemojiDirectiveOptions | undefined>) => {
@@ -217,6 +286,11 @@ const twemojiDirective: ObjectDirective<TwemojiElement, string | TwemojiDirectiv
   },
   updated(element, binding) {
     updateElement(element, binding)
+  },
+  unmounted(element) {
+    element.__roguecordTwemojiRenderToken = (element.__roguecordTwemojiRenderToken || 0) + 1
+    element.__roguecordTwemojiRenderKey = null
+    element.__roguecordTwemojiRenderPromise = null
   }
 }
 

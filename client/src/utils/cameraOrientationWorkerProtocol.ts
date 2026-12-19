@@ -11,9 +11,13 @@ export type CameraWorkerConfig = {
   maxOutputShortSide: number
 }
 
+export type CameraWorkerCanvasFrame = ImageBitmap | VideoFrame
+
 export type CameraWorkerInboundMessage =
   | { type: 'configure'; config: CameraWorkerConfig }
   | { type: 'attach'; stream: ReadableStream<VideoFrame> }
+  | { type: 'attachCanvas'; canvas: OffscreenCanvas; config: CameraWorkerConfig }
+  | { type: 'canvasFrame'; frame: CameraWorkerCanvasFrame }
   | { type: 'setRotation'; rotation: number }
   | { type: 'setQuality'; quality: CameraWorkerQuality }
   | { type: 'refresh' }
@@ -22,4 +26,6 @@ export type CameraWorkerInboundMessage =
 
 export type CameraWorkerOutboundMessage =
   | { type: 'frame'; frame: VideoFrame }
-  | { type: 'error'; message?: string }
+  | { type: 'ack' }
+  | { type: 'ready' }
+  | { type: 'error'; message?: string; fatal?: boolean }

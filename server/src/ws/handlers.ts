@@ -83,6 +83,7 @@ import {
   registerPersistedS3ConfigResolver
 } from '../models';
 import { getOrCreateRoom, getPeer, createWebRtcTransport, rooms } from '../mediasoup';
+import type { Peer, Room } from '../mediasoup';
 import { getClientIceConfig } from '../turn';
 import { logVoiceCallEnded } from '../voice/callTimer';
 import {
@@ -109,6 +110,60 @@ const normalizeMediaSource = (source: unknown, kind?: unknown): MediaSource => {
     return source;
   }
   return kind === 'audio' ? 'mic' : 'camera';
+};
+
+const closeRouterSafely = (room: Room) => {
+  try {
+    room.router.close();
+  } catch (error) {
+    console.warn('[WebRTC][server] Failed to close room router', { roomId: room.id, error });
+  }
+};
+
+const isRoomPeerOwned = (room: Room, client: ClientConnection, peer: Peer): boolean => {
+  if (!client.userId || client.ws.readyState !== 1) return false;
+  if (rooms.get(room.id) !== room) return false;
+  if (room.peers.get(client.userId) !== peer) return false;
+  if (peer.ownerClient && peer.ownerClient !== client) return false;
+  if (room.type === 'drive' && !driveParticipants.owns(room.id, client)) return false;
+  return true;
+};
+
+const clientOwnsAnyRoom = (client: ClientConnection): boolean => {
+  if (!client.userId) return false;
+  for (const room of rooms.values()) {
+    const peer = room.peers.get(client.userId);
+    if (peer && (!peer.ownerClient || peer.ownerClient === client)) return true;
+  }
+  return false;
+};
+
+const pendingRoomJoins = new Map<string, number>();
+
+const beginPendingRoomJoin = (channelId: string) => {
+  pendingRoomJoins.set(channelId, (pendingRoomJoins.get(channelId) || 0) + 1);
+};
+
+const endPendingRoomJoin = (channelId: string) => {
+  const next = (pendingRoomJoins.get(channelId) || 0) - 1;
+  if (next > 0) pendingRoomJoins.set(channelId, next);
+  else pendingRoomJoins.delete(channelId);
+};
+
+const getPendingRoomJoinCount = (channelId: string): number => pendingRoomJoins.get(channelId) || 0;
+
+const cleanupRoomIfEmpty = (channelId: string, room: Room): boolean => {
+  if (rooms.get(channelId) !== room) return false;
+  if (room.peers.size !== 0 || getPendingRoomJoinCount(channelId) !== 0) return false;
+  logVoiceCallEnded(channelId, room);
+  closeRouterSafely(room);
+  if (rooms.get(channelId) === room) rooms.delete(channelId);
+  clearVoiceChannelStats(channelId);
+  connectionManager.broadcastToAuthenticated({
+    type: 'voice_call_ended',
+    payload: { channel_id: channelId }
+  });
+  return true;
 };
 import crypto from 'node:crypto';
 import { consumeAdminKey, setAdminKeyEnabled } from '../admin';
@@ -1863,23 +1918,83 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
     const { type, payload } = message;
     messageType = type;
     requestId = typeof payload?.request_id === 'string' ? payload.request_id : undefined;
-    if ((type === 'auth:request' || type === 'auth:response') && driveParticipants.channelsFor(client).length) {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Leave drive channels before changing identity' } }));
+    const ownsDriveChannels = driveParticipants.channelsFor(client).length > 0;
+    if ((type === 'auth:request' || type === 'auth:response')
+      && (ownsDriveChannels || clientOwnsAnyRoom(client))) {
+      client.ws.send(JSON.stringify({
+        type: 'error',
+        payload: {
+          message: ownsDriveChannels
+            ? 'Leave drive channels before changing identity'
+            : 'Leave voice channels before changing identity'
+        }
+      }));
       return;
     }
 
-    if (['create_webrtc_transport', 'connect_webrtc_transport', 'produce', 'close_producer', 'consume', 'close_consumer', 'pause_consumer', 'resume_consumer', 'set_preferred_layers', 'update_producer_simulcast', 'get_producers', 'voice_state_update'].includes(type)) {
-      const room = rooms.get(payload?.channel_id);
-      const channel = !room?.type && typeof payload?.channel_id === 'string' ? await getChannelById(payload.channel_id) : undefined;
-      if (channel?.type === 'drive' || room?.type === 'drive') {
-        if (!client.userId || client.ws.readyState !== 1 || !driveParticipants.owns(payload.channel_id, client) || !room?.peers.has(client.userId)) {
-          client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Join the drive channel before media signaling', request_id: requestId || null } }));
+    if (['create_webrtc_transport', 'connect_webrtc_transport', 'produce', 'close_producer', 'consume', 'close_consumer', 'pause_consumer', 'resume_consumer', 'set_preferred_layers', 'update_producer_simulcast', 'get_producers'].includes(type)) {
+      const channelId = payload?.channel_id;
+      const room = rooms.get(channelId);
+      const channel = !room?.type && typeof channelId === 'string' ? await getChannelById(channelId) : undefined;
+      const isDrive = room?.type === 'drive' || channel?.type === 'drive';
+      if (isDrive || room || channel?.type === 'voice') {
+        const userId = client.userId;
+        const peer = userId ? room?.peers.get(userId) : undefined;
+        const active = !!userId
+          && client.ws.readyState === 1
+          && !!room
+          && !!peer
+          && (!peer.ownerClient || peer.ownerClient === client)
+          && (!isDrive || (typeof channelId === 'string' && driveParticipants.owns(channelId, client)));
+        if (!active) {
+          const message = isDrive ? 'Join the drive channel before media signaling' : 'Join the voice channel before media signaling';
+          if (type === 'produce' || type === 'consume') {
+            client.ws.send(JSON.stringify({
+              type: 'webrtc_error',
+              payload: {
+                channel_id: channelId ?? null,
+                stage: type === 'consume' ? 'consume' : 'produce',
+                producer_id: payload?.producer_id ?? null,
+                source: payload?.source ?? null,
+                kind: payload?.kind ?? null,
+                request_id: payload?.request_id ?? null,
+                message
+              }
+            }));
+            if (isDrive) {
+              client.ws.send(JSON.stringify({
+                type: 'error',
+                payload: { message, request_id: requestId || null }
+              }));
+            }
+          } else {
+            client.ws.send(JSON.stringify({
+              type: 'error',
+              payload: {
+                message,
+                request_id: requestId || null
+              }
+            }));
+          }
           return;
         }
-        if (type === 'produce') {
-          const requestedSource = normalizeMediaSource(payload.source, payload.kind);
+        if (isDrive && type === 'produce') {
+          const requestedSource = normalizeMediaSource(payload?.source, payload?.kind);
           if (requestedSource === 'screen' || requestedSource === 'screen-audio') {
-            client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Screen sharing is not allowed in drive channels', request_id: requestId || null } }));
+            const message = 'Screen sharing is not allowed in drive channels';
+            client.ws.send(JSON.stringify({
+              type: 'webrtc_error',
+              payload: {
+                channel_id: channelId ?? null,
+                stage: 'produce',
+                producer_id: payload?.producer_id ?? null,
+                source: payload?.source ?? null,
+                kind: payload?.kind ?? null,
+                request_id: payload?.request_id ?? null,
+                message
+              }
+            }));
+            client.ws.send(JSON.stringify({ type: 'error', payload: { message, request_id: requestId || null } }));
             return;
           }
         }
@@ -1908,7 +2023,8 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
         try {
           if (!identifiers.request_id || !identifiers.channel_id) throw new Error('Invalid request identifiers');
           const room = rooms.get(identifiers.channel_id);
-          if (!client.userId || room?.type !== 'drive' || !room.peers.has(client.userId)
+          const peer = client.userId && room ? room.peers.get(client.userId) : undefined;
+          if (!client.userId || room?.type !== 'drive' || !peer || !isRoomPeerOwned(room, client, peer)
             || !driveParticipants.owns(identifiers.channel_id, client)) throw new Error('Join the drive channel before selecting a destination');
           result = { destination: driveParticipants.setDestination(identifiers.channel_id, client, payload.destination) };
         } catch (error) {
@@ -2010,8 +2126,10 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
       case 'join_voice_channel':
         await handleJoinVoiceChannel(client, payload);
         break;
-      case 'drive_location_update':
-        if (!client.userId || rooms.get(payload?.channel_id)?.type !== 'drive' || !rooms.get(payload?.channel_id)?.peers.has(client.userId)) {
+      case 'drive_location_update': {
+        const driveRoom = rooms.get(payload?.channel_id);
+        const drivePeer = client.userId && driveRoom ? driveRoom.peers.get(client.userId) : undefined;
+        if (!client.userId || driveRoom?.type !== 'drive' || !drivePeer || !isRoomPeerOwned(driveRoom, client, drivePeer)) {
           client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Join the drive channel before sharing location' } }));
           break;
         }
@@ -2029,6 +2147,7 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
           }
         }
         break;
+      }
       case 'create_webrtc_transport':
         await handleCreateWebRtcTransport(client, payload);
         break;
@@ -2847,12 +2966,16 @@ const handleDeleteChannel = async (client: ClientConnection, payload: { channel_
       if (room) {
         for (const peer of room.peers.values()) {
           for (const transport of peer.transports.values()) {
-            transport.close();
+            try {
+              if (typeof transport.close === 'function') transport.close();
+            } catch (error) {
+              console.warn('[WebRTC][server] Failed to close transport during channel deletion', { channel_id, error });
+            }
           }
         }
         logVoiceCallEnded(channel_id, room);
-        if (channel.type === 'drive') room.router.close();
-        rooms.delete(channel_id);
+        closeRouterSafely(room);
+        if (rooms.get(channel_id) === room) rooms.delete(channel_id);
       }
       clearVoiceChannelStats(channel_id);
     }
@@ -4032,7 +4155,9 @@ export const handleClientDisconnect = (client: ClientConnection) => {
   // so the driver can keep recording through a short outage and upload once reconnected.
 
   for (const [channel_id, room] of rooms.entries()) {
-    if (room.type !== 'drive' && room.peers.has(client.userId)) {
+    if (room.type === 'drive') continue;
+    const peer = room.peers.get(client.userId);
+    if (peer && (!peer.ownerClient || peer.ownerClient === client)) {
       handleLeaveVoiceChannel(client, { channel_id }).catch(console.error);
     }
   }
@@ -4043,112 +4168,306 @@ export const handleClientDisconnect = (client: ClientConnection) => {
   }
 };
 
-const handleJoinVoiceChannel = async (client: ClientConnection, payload: { channel_id: string, isMuted?: boolean, isDeafened?: boolean }) => {
+const handleJoinVoiceChannel = async (
+  client: ClientConnection,
+  payload: { channel_id: string, isMuted?: boolean, isDeafened?: boolean, takeover?: boolean }
+) => {
   const userId = client.userId;
   if (!userId) return;
-  const { channel_id, isMuted = false, isDeafened = false } = payload;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
   if (!channel_id) return;
+  if (client.pendingVoiceJoinChannelId === channel_id) return;
+  client.pendingVoiceJoinChannelId = channel_id;
+  const isMuted = payload?.isMuted ?? false;
+  const isDeafened = payload?.isDeafened ?? false;
+  const takeover = payload?.takeover ?? false;
 
-
-  const user = await getUserById(userId);
-  if (!user || client.ws.readyState !== 1) return;
-  const resolvedJoiner = await getResolvedUser(user.id);
-  const avatarUrl = resolvedJoiner?.avatar_url || user.avatar_url;
-  const driverAvatarUrl = resolvedJoiner?.driver_avatar_url || user.driver_avatar_url;
-  // Validate immediately before admission so deletion or identity changes during lookups cannot create a stale room.
-  const channel = await getChannelById(channel_id);
-  if (client.ws.readyState !== 1 || client.userId !== userId) return;
-  if (!channel || (channel.type !== 'voice' && channel.type !== 'drive')) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Voice or drive channel not found' } }));
-    return;
-  }
-  if (channel.type === 'drive') {
-    try {
-      driveParticipants.admit(channel_id, client);
-    } catch (error) {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: (error as Error).message } }));
+  try {
+    const user = await getUserById(userId);
+    if (!user || client.ws.readyState !== 1) return;
+    const resolvedJoiner = await getResolvedUser(user.id);
+    const avatarUrl = resolvedJoiner?.avatar_url || user.avatar_url;
+    const driverAvatarUrl = resolvedJoiner?.driver_avatar_url || user.driver_avatar_url;
+    // Validate immediately before admission so deletion or identity changes during lookups cannot create a stale room.
+    const channel = await getChannelById(channel_id);
+    if (client.ws.readyState !== 1 || client.userId !== userId) return;
+    if (!channel || (channel.type !== 'voice' && channel.type !== 'drive')) {
+      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Voice or drive channel not found' } }));
       return;
     }
-  }
-  let room;
-  try {
-    room = await getOrCreateRoom(channel_id);
-  } catch (error) {
-    if (channel.type === 'drive') driveParticipants.leave(channel_id, client);
-    throw error;
-  }
-  room.type = channel.type;
-  if (channel.type === 'drive' && !driveParticipants.owns(channel_id, client)) {
-    if (!driveParticipants.hasChannel(channel_id) && room.peers.size === 0) {
-      room.router.close();
-      rooms.delete(channel_id);
-    }
-    return;
-  }
-  const peer = getPeer(room, userId);
-  
-  peer.isMuted = isMuted;
-  peer.isDeafened = isDeafened;
 
+    // Keep the room alive while a join is still acquiring it, so a concurrent leave/abort
+    // cannot close the router out from under this join.
+    beginPendingRoomJoin(channel_id);
+    let pendingRoomJoinReserved = true;
+    const releasePendingRoomJoin = () => {
+      if (!pendingRoomJoinReserved) return;
+      pendingRoomJoinReserved = false;
+      endPendingRoomJoin(channel_id);
+    };
 
-  // Call-start detection (idempotent): callStartedAt is null ONLY when this is the first member of an empty channel.
-  // Re-joins by an existing member, or additional members joining an active call, leave it untouched (timer persists).
-  let callJustStarted = false;
-  if (room.callStartedAt == null) {
-    room.callStartedAt = Date.now();
-    callJustStarted = true;
-  }
+    let room: Room | undefined;
+    let driveOwnedBeforeJoin = false;
+    let driveAdmittedByThisJoin = false;
+    let activePeer: Peer | undefined;
 
-  // Notify all authenticated users
-  connectionManager.broadcastToAuthenticated({
-    type: 'user_joined_voice',
-    payload: {
-      channel_id,
-      user: { id: user.id, username: user.username, avatar_url: avatarUrl, driver_avatar_url: driverAvatarUrl, isMuted: peer.isMuted, isDeafened: peer.isDeafened }
-    }
-  });
+    const abortJoin = (peerToRemove?: Peer) => {
+      releasePendingRoomJoin();
+      if (channel.type === 'drive' && driveAdmittedByThisJoin && driveParticipants.owns(channel_id, client)) {
+        driveParticipants.leave(channel_id, client);
+      }
+      driveAdmittedByThisJoin = false;
+      if (room && peerToRemove
+        && room.peers.get(userId) === peerToRemove
+        && (!peerToRemove.ownerClient || peerToRemove.ownerClient === client)) {
+        for (const transport of Array.from(peerToRemove.transports.values())) {
+          try {
+            if (typeof transport.close === 'function') transport.close();
+          } catch (error) {
+            console.warn('[WebRTC][server] Failed to close transport during aborted join', { channel_id, userId, error });
+          }
+        }
+        room.peers.delete(userId);
+        reconcileAllProducerActiveLayers(room);
+        removeVoiceClientStats(channel_id, userId);
+        connectionManager.broadcastToAuthenticated({
+          type: 'user_left_voice',
+          payload: { channel_id, user_id: userId }
+        });
+      }
+      if (room) cleanupRoomIfEmpty(channel_id, room);
+    };
 
-  if (callJustStarted) {
-    connectionManager.broadcastToAuthenticated({
-      type: 'voice_call_started',
-      payload: { channel_id, started_at: room.callStartedAt }
-    });
-  }
+    try {
+      room = await getOrCreateRoom(channel_id);
+      room.type = channel.type;
 
-  const users = [];
-  for (const [userId, p] of room.peers.entries()) {
-    const u = await getUserById(userId);
-    if (u) {
-      const resolvedPeerUser = await getResolvedUser(u.id);
-      users.push({
-        id: u.id,
-        username: u.username,
-        avatar_url: resolvedPeerUser?.avatar_url || u.avatar_url,
-        driver_avatar_url: resolvedPeerUser?.driver_avatar_url || u.driver_avatar_url,
-        isMuted: p.isMuted,
-        isDeafened: p.isDeafened
+      // Re-validate after room acquisition in case the channel was deleted or changed while creating the router.
+      const currentChannel = await getChannelById(channel_id);
+      if (client.ws.readyState !== 1 || client.userId !== userId) {
+        abortJoin();
+        return;
+      }
+      if (!currentChannel || (currentChannel.type !== 'voice' && currentChannel.type !== 'drive') || currentChannel.type !== channel.type) {
+        client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Voice or drive channel not found' } }));
+        abortJoin();
+        return;
+      }
+      if (client.ws.readyState !== 1 || client.userId !== userId) {
+        abortJoin();
+        return;
+      }
+
+      driveOwnedBeforeJoin = channel.type === 'drive' ? driveParticipants.owns(channel_id, client) : false;
+      if (channel.type === 'drive') {
+        try {
+          driveParticipants.admit(channel_id, client, { takeover: takeover === true });
+          driveAdmittedByThisJoin = true;
+        } catch (error) {
+          if (client.ws.readyState === 1) {
+            client.ws.send(JSON.stringify({ type: 'error', payload: { message: (error as Error).message } }));
+          }
+          abortJoin();
+          return;
+        }
+      }
+      if (client.ws.readyState !== 1 || client.userId !== userId) {
+        abortJoin();
+        return;
+      }
+
+      const existingPeer = room.peers.get(userId);
+      if (existingPeer) {
+        if (existingPeer.ownerClient && existingPeer.ownerClient !== client) {
+          if (takeover === true) {
+            const oldOwner = existingPeer.ownerClient;
+            const oldProducers = Array.from(existingPeer.producers.entries()).map(([producerId, producer]) => {
+              const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
+              return {
+                producer_id: producer.id || producerId,
+                kind: producer.kind,
+                source: normalizeMediaSource(producerSource, producer.kind)
+              };
+            });
+            for (const transport of Array.from(existingPeer.transports.values())) {
+              try {
+                if (typeof transport.close === 'function') transport.close();
+              } catch (error) {
+                console.warn('[WebRTC][server] Failed to close taken-over transport', { channel_id, userId, error });
+              }
+            }
+            existingPeer.transports.clear();
+            existingPeer.transportDirections.clear();
+            existingPeer.producers.clear();
+            existingPeer.consumers.clear();
+            existingPeer.ownerClient = client;
+            if (oldOwner) {
+              try {
+                if (oldOwner.ws && oldOwner.ws.readyState === 1 && typeof oldOwner.ws.send === 'function') {
+                  oldOwner.ws.send(JSON.stringify({
+                    type: 'voice_session_taken_over',
+                    payload: { channel_id }
+                  }));
+                }
+              } catch (error) {
+                console.warn('[WebRTC][server] Failed to notify previous voice owner about takeover', { channel_id, userId, error });
+              }
+            }
+            for (const oldProducer of oldProducers) {
+              connectionManager.broadcastToAuthenticated({
+                type: 'producer_closed',
+                payload: {
+                  channel_id,
+                  producer_id: oldProducer.producer_id,
+                  user_id: userId,
+                  kind: oldProducer.kind,
+                  source: oldProducer.source
+                }
+              });
+            }
+          } else {
+            if (channel.type === 'drive' && driveAdmittedByThisJoin) {
+              if (!driveOwnedBeforeJoin && driveParticipants.owns(channel_id, client)) {
+                driveParticipants.leave(channel_id, client);
+              }
+              driveAdmittedByThisJoin = false;
+            }
+            client.ws.send(JSON.stringify({
+              type: 'error',
+              payload: {
+                message: channel.type === 'drive'
+                  ? 'Drive channel already joined on another connection'
+                  : 'Voice channel already joined on another connection'
+              }
+            }));
+            abortJoin();
+            return;
+          }
+        } else if (!existingPeer.ownerClient) {
+          existingPeer.ownerClient = client;
+        }
+      }
+      const peer = getPeer(room, userId);
+      activePeer = peer;
+      peer.ownerClient = client;
+      peer.isMuted = isMuted;
+      peer.isDeafened = isDeafened;
+
+      const isJoinStillCurrent = () => client.ws.readyState === 1
+        && client.userId === userId
+        && isRoomPeerOwned(room as Room, client, peer)
+        && room?.peers.get(userId) === peer
+        && rooms.get(channel_id) === room
+        && (channel.type !== 'drive' || driveParticipants.owns(channel_id, client));
+
+      type VoiceJoinedUser = {
+        id: string;
+        username: string;
+        avatar_url: string | null | undefined;
+        driver_avatar_url?: string | null;
+        isMuted: boolean | undefined;
+        isDeafened: boolean | undefined;
+      };
+      let users: VoiceJoinedUser[] = [];
+      let snapshotStable = false;
+      for (let attempt = 0; attempt < 3; attempt += 1) {
+        if (!isJoinStillCurrent()) break;
+        const peerSnapshot = Array.from(room.peers.entries()).map(([peerUserId, roomPeer]) => ({
+          userId: peerUserId,
+          peer: roomPeer,
+          isMuted: roomPeer.isMuted,
+          isDeafened: roomPeer.isDeafened,
+          ownerClient: roomPeer.ownerClient
+        }));
+        const fetchedUsers: VoiceJoinedUser[] = [];
+        for (const entry of peerSnapshot) {
+          const u = await getUserById(entry.userId);
+          if (u) {
+            const resolvedPeerUser = await getResolvedUser(u.id);
+            fetchedUsers.push({
+              id: u.id,
+              username: u.username,
+              avatar_url: resolvedPeerUser?.avatar_url || u.avatar_url,
+              driver_avatar_url: resolvedPeerUser?.driver_avatar_url || u.driver_avatar_url,
+              isMuted: entry.isMuted,
+              isDeafened: entry.isDeafened
+            });
+          }
+        }
+        const unchanged = room.peers.size === peerSnapshot.length && peerSnapshot.every((entry) => {
+          const currentPeer = (room as Room).peers.get(entry.userId);
+          if (!currentPeer || currentPeer !== entry.peer) return false;
+          return currentPeer.isMuted === entry.isMuted
+            && currentPeer.isDeafened === entry.isDeafened
+            && currentPeer.ownerClient === entry.ownerClient;
+        });
+        if (unchanged) {
+          users = fetchedUsers;
+          snapshotStable = true;
+          break;
+        }
+      }
+
+      if (!snapshotStable || !isJoinStillCurrent()) {
+        abortJoin(peer);
+        return;
+      }
+
+      // Call-start detection (idempotent): callStartedAt is null ONLY when this is the first member of an empty channel.
+      // Re-joins by an existing member, or additional members joining an active call, leave it untouched (timer persists).
+      let callJustStarted = false;
+      if (room.callStartedAt == null) {
+        room.callStartedAt = Date.now();
+        callJustStarted = true;
+      }
+
+      // Notify all authenticated users
+      connectionManager.broadcastToAuthenticated({
+        type: 'user_joined_voice',
+        payload: {
+          channel_id,
+          user: { id: user.id, username: user.username, avatar_url: avatarUrl, driver_avatar_url: driverAvatarUrl, isMuted: peer.isMuted, isDeafened: peer.isDeafened }
+        }
       });
-    }
-  }
 
-  if (channel.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) return;
-  client.ws.send(JSON.stringify({
-    type: 'voice_channel_joined',
-    payload: {
-      channel_id,
-      rtpCapabilities: room.router.rtpCapabilities,
-      users,
-      started_at: room.callStartedAt
+      if (callJustStarted) {
+        connectionManager.broadcastToAuthenticated({
+          type: 'voice_call_started',
+          payload: { channel_id, started_at: room.callStartedAt }
+        });
+      }
+
+      client.ws.send(JSON.stringify({
+        type: 'voice_channel_joined',
+        payload: {
+          channel_id,
+          rtpCapabilities: room.router.rtpCapabilities,
+          users,
+          started_at: room.callStartedAt
+        }
+      }));
+      if (channel.type === 'drive') driveParticipants.snapshot(channel_id, client);
+      if (channel.type === 'drive') {
+        void broadcastActiveRuns(channel_id).catch(console.error);
+        // Rejoining after an outage re-syncs the recording session: an expired run stops it, an active
+        // run keeps the session (and its three-minute cap) running.
+        void driveTracksStore.getActiveRuns(channel_id, client.userId)
+          .then((runs) => trackRecordings.reconcile(channel_id, client.userId as string, runs))
+          .catch(console.error);
+      }
+    } catch (error) {
+      if (room) abortJoin(activePeer);
+      throw error;
+    } finally {
+      releasePendingRoomJoin();
+      if (room && room.peers.size === 0 && getPendingRoomJoinCount(channel_id) === 0) {
+        cleanupRoomIfEmpty(channel_id, room);
+      }
     }
-  }));
-  if (channel.type === 'drive') driveParticipants.snapshot(channel_id, client);
-  if (channel.type === 'drive') {
-    void broadcastActiveRuns(channel_id).catch(console.error);
-    // Rejoining after an outage re-syncs the recording session: an expired run stops it, an active
-    // run keeps the session (and its three-minute cap) running.
-    void driveTracksStore.getActiveRuns(channel_id, client.userId)
-      .then((runs) => trackRecordings.reconcile(channel_id, client.userId as string, runs))
-      .catch(console.error);
+  } finally {
+    if (client.pendingVoiceJoinChannelId === channel_id) {
+      client.pendingVoiceJoinChannelId = null;
+    }
   }
 };
 
@@ -4166,7 +4485,15 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
     return;
   }
   
-  const peer = getPeer(room, client.userId);
+  const peer = room.peers.get(client.userId);
+  if (!peer || !isRoomPeerOwned(room, client, peer)) {
+    console.warn('[WebRTC][server][transport] create_webrtc_transport ignored: peer not owned', {
+      userId: client.userId,
+      channel_id,
+      direction,
+    });
+    return;
+  }
   const iceConfig = getClientIceConfig();
   let transport;
   try {
@@ -4188,14 +4515,18 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
     }));
     return;
   }
-  if (room.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) {
-    console.warn('[WebRTC][server][transport] closing transport after drive admission changed', {
+  if (!isRoomPeerOwned(room, client, peer)) {
+    console.warn('[WebRTC][server][transport] closing transport after peer admission changed', {
       userId: client.userId,
       channel_id,
       direction,
       transportId: transport.id,
     });
-    transport.close();
+    try {
+      if (typeof transport.close === 'function') transport.close();
+    } catch (error) {
+      console.warn('[WebRTC][server][transport] Failed to close stale transport', { channel_id, transportId: transport.id, error });
+    }
     return;
   }
   
@@ -4232,9 +4563,10 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
     return;
   }
   
-  const peer = getPeer(room, client.userId);
+  const peer = room.peers.get(client.userId);
+  if (!peer || !isRoomPeerOwned(room, client, peer)) return;
   const transport = peer.transports.get(transport_id);
-  if (!transport) {
+  if (!transport || typeof transport.connect !== 'function') {
     console.warn('[WebRTC][server][transport] connect ignored: transport not found', {
       userId: client.userId,
       channel_id,
@@ -4264,7 +4596,7 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
     return;
   }
 
-  
+  if (!isRoomPeerOwned(room, client, peer) || peer.transports.get(transport_id) !== transport) return;
   client.ws.send(JSON.stringify({
     type: 'webrtc_transport_connected',
     payload: { channel_id, transport_id }
@@ -4289,9 +4621,10 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     return;
   }
   
-  const peer = getPeer(room, client.userId);
+  const peer = room.peers.get(client.userId);
+  if (!peer || !isRoomPeerOwned(room, client, peer)) return;
   const transport = peer.transports.get(transport_id);
-  if (!transport) {
+  if (!transport || typeof transport.produce !== 'function') {
     console.warn('[WebRTC][server][producer] produce ignored: transport not found', {
       userId: client.userId,
       channel_id,
@@ -4332,16 +4665,28 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     }));
     return;
   }
-  if (room.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) {
-    console.warn('[WebRTC][server][producer] closing producer after drive admission changed', {
+  if (!isRoomPeerOwned(room, client, peer)) {
+    console.warn('[WebRTC][server][producer] closing producer after peer admission changed', {
       userId: client.userId,
       channel_id,
       producerId: producer.id,
     });
-    producer.close();
+    try {
+      if (typeof producer.close === 'function') producer.close();
+    } catch (error) {
+      console.warn('[WebRTC][server][producer] Failed to close stale producer', { channel_id, producerId: producer.id, error });
+    }
     return;
   }
   peer.producers.set(producer.id, producer);
+  const cleanupProduced = () => {
+    if (peer.producers.get(producer.id) === producer) peer.producers.delete(producer.id);
+    try {
+      if (typeof producer.close === 'function') producer.close();
+    } catch (error) {
+      console.warn('[WebRTC][server][producer] Failed to close stale producer', { channel_id, producerId: producer.id, error });
+    }
+  };
 
   const producerContext = {
     userId: client.userId,
@@ -4371,13 +4716,47 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
   // Voice mute/deafen flags should only gate microphone producers.
   // Screen-share audio must continue to flow so viewers can hear shared system audio,
   // and screen/camera video must not be paused by voice-state flags.
-  if (normalizedSource === 'mic' && (peer.isMuted || peer.isDeafened)) {
-    await producer.pause();
+  if (normalizedSource === 'mic' && (peer.isMuted || peer.isDeafened) && typeof producer.pause === 'function') {
+    try {
+      await producer.pause();
+    } catch (error) {
+      console.error('[WebRTC][server][producer] producer.pause failed', {
+        userId: client.userId,
+        channel_id,
+        producerId: producer.id,
+        source: normalizedSource,
+        error,
+      });
+      cleanupProduced();
+      if (client.ws.readyState === 1) {
+        client.ws.send(JSON.stringify({
+          type: 'webrtc_error',
+          payload: {
+            channel_id,
+            stage: 'produce',
+            producer_id: producer.id,
+            source: normalizedSource,
+            kind: producer.kind ?? kind,
+            request_id: request_id ?? null,
+            message: error instanceof Error ? error.message : 'Failed to pause producer'
+          }
+        }));
+      }
+      return;
+    }
+  }
+  if (!isRoomPeerOwned(room, client, peer)) {
+    cleanupProduced();
+    return;
   }
 
   if (normalizedSource === 'camera' && room.type === 'drive') {
     // A camera turned on mid-run should begin recording for the driver's timed run.
     const runs = await driveTracksStore.getActiveRuns(channel_id, client.userId).catch(() => []);
+    if (!isRoomPeerOwned(room, client, peer)) {
+      cleanupProduced();
+      return;
+    }
     trackRecordings.sync(channel_id, client.userId, runs);
   }
 
@@ -4417,7 +4796,7 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
   if (!room) return;
 
   const peer = room.peers.get(client.userId);
-  if (!peer) return;
+  if (!peer || !isRoomPeerOwned(room, client, peer)) return;
 
   const producer = peer.producers.get(producer_id);
   if (!producer) return;
@@ -4426,7 +4805,11 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
   const source: MediaSource = normalizeMediaSource(producerSource, producer.kind);
 
 
-  producer.close();
+  try {
+    if (typeof producer.close === 'function') producer.close();
+  } catch (error) {
+    console.warn('[WebRTC][server][producer] producer.close failed', { channel_id, producer_id, error });
+  }
   peer.producers.delete(producer_id);
 
   connectionManager.broadcastToAuthenticated({
@@ -4443,13 +4826,14 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
   if (source === 'camera' && room.type === 'drive') {
     // Turning the camera off ends any in-progress recording for this driver's active run.
     const runs = await driveTracksStore.getActiveRuns(channel_id, client.userId).catch(() => []);
+    if (!isRoomPeerOwned(room, client, peer)) return;
     trackRecordings.sync(channel_id, client.userId, runs);
   }
 };
 
-const handleConsume = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, producer_id: string, rtpCapabilities: any }) => {
+const handleConsume = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, producer_id: string, rtpCapabilities: any, request_id?: string }) => {
   if (!client.userId) return;
-  const { channel_id, transport_id, producer_id, rtpCapabilities } = payload;
+  const { channel_id, transport_id, producer_id, rtpCapabilities, request_id } = payload;
   
   const room = rooms.get(channel_id);
   if (!room) {
@@ -4462,9 +4846,10 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     return;
   }
   
-  const peer = getPeer(room, client.userId);
+  const peer = room.peers.get(client.userId);
+  if (!peer || !isRoomPeerOwned(room, client, peer)) return;
   const transport = peer.transports.get(transport_id);
-  if (!transport) {
+  if (!transport || typeof transport.consume !== 'function') {
     console.warn('[WebRTC][server][consumer] consume ignored: transport not found', {
       userId: client.userId,
       channel_id,
@@ -4486,6 +4871,16 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
       transportIceState: transport.iceState,
       transportDtlsState: transport.dtlsState,
     });
+    client.ws.send(JSON.stringify({
+      type: 'webrtc_error',
+      payload: {
+        channel_id,
+        producer_id,
+        stage: 'consume',
+        request_id: request_id || null,
+        message: 'Cannot consume producer with current RTP capabilities'
+      }
+    }));
     return;
   }
 
@@ -4515,13 +4910,17 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     }));
     return;
   }
-  if (room.type === 'drive' && (!driveParticipants.owns(channel_id, client) || rooms.get(channel_id) !== room || room.peers.get(client.userId) !== peer)) {
-    console.warn('[WebRTC][server][consumer] closing consumer after drive admission changed', {
+  if (!isRoomPeerOwned(room, client, peer)) {
+    console.warn('[WebRTC][server][consumer] closing consumer after peer admission changed', {
       userId: client.userId,
       channel_id,
       consumerId: consumer.id,
     });
-    consumer.close();
+    try {
+      if (typeof consumer.close === 'function') consumer.close();
+    } catch (error) {
+      console.warn('[WebRTC][server][consumer] Failed to close stale consumer', { channel_id, consumerId: consumer.id, error });
+    }
     return;
   }
 
@@ -4530,6 +4929,12 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
   const simulcast = getProducerSimulcastInfo(producer);
 
   peer.consumers.set(consumer.id, consumer);
+  const consumedProducerId = consumer.producerId || producer_id;
+  const removeConsumer = () => {
+    if (peer.consumers.get(consumer.id) === consumer) peer.consumers.delete(consumer.id);
+    const currentProducer = findRoomProducer(room, consumedProducerId);
+    if (currentProducer) reconcileProducerActiveLayers(room, currentProducer);
+  };
 
   const consumerContext = {
     userId: client.userId,
@@ -4559,8 +4964,10 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     consumer.on('producerresume', () => {
     });
     consumer.on('producerclose', () => {
+      removeConsumer();
     });
     consumer.on('transportclose', () => {
+      removeConsumer();
     });
   }
   if (typeof consumer.observer?.on === 'function') {
@@ -4569,6 +4976,7 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     consumer.observer.on('resume', () => {
     });
     consumer.observer.on('close', () => {
+      removeConsumer();
     });
   }
 
@@ -4601,7 +5009,11 @@ const handleResumeConsumer = async (client: ClientConnection, payload: { channel
     return;
   }
   
-  const peer = getPeer(room, client.userId);
+  const peer = room.peers.get(client.userId);
+  if (!peer || !isRoomPeerOwned(room, client, peer)) {
+    console.warn('[WebRTC][server][consumer] resume ignored: peer not owned', { userId: client.userId, channel_id, consumer_id });
+    return;
+  }
   const consumer = peer.consumers.get(consumer_id);
   if (!consumer) {
     console.warn('[WebRTC][server][consumer] resume ignored: consumer not found', {
@@ -4612,6 +5024,7 @@ const handleResumeConsumer = async (client: ClientConnection, payload: { channel
     });
     return;
   }
+  if (typeof consumer.resume !== 'function') return;
 
   try {
     await consumer.resume();
@@ -4625,6 +5038,7 @@ const handleResumeConsumer = async (client: ClientConnection, payload: { channel
     });
     return;
   }
+  if (!isRoomPeerOwned(room, client, peer) || peer.consumers.get(consumer_id) !== consumer) return;
   const producer = findRoomProducer(room, consumer.producerId);
   if (producer) reconcileProducerActiveLayers(room, producer);
 };
@@ -4640,16 +5054,21 @@ const handlePauseConsumer = async (client: ClientConnection, payload: { channel_
   }
 
   const peer = room.peers.get(client.userId);
-  const consumer = peer?.consumers.get(consumer_id);
+  if (!peer || !isRoomPeerOwned(room, client, peer)) {
+    console.warn('[WebRTC][server][consumer] pause ignored: peer not owned', { userId: client.userId, channel_id, consumer_id });
+    return;
+  }
+  const consumer = peer.consumers.get(consumer_id);
   if (!consumer) {
     console.warn('[WebRTC][server][consumer] pause ignored: consumer not found', {
       userId: client.userId,
       channel_id,
       consumer_id,
-      peerConsumers: peer ? Array.from(peer.consumers.keys()) : [],
+      peerConsumers: Array.from(peer.consumers.keys()),
     });
     return;
   }
+  if (typeof consumer.pause !== 'function') return;
 
   try {
     await consumer.pause();
@@ -4663,6 +5082,7 @@ const handlePauseConsumer = async (client: ClientConnection, payload: { channel_
     });
     return;
   }
+  if (!isRoomPeerOwned(room, client, peer) || peer.consumers.get(consumer_id) !== consumer) return;
   const producer = findRoomProducer(room, consumer.producerId);
   if (producer) reconcileProducerActiveLayers(room, producer);
 };
@@ -4737,11 +5157,12 @@ const handleCloseConsumer = (
   const room = rooms.get(channel_id);
   if (!room) return;
   const peer = room.peers.get(client.userId);
-  const consumer = peer?.consumers.get(consumer_id);
+  if (!peer || !isRoomPeerOwned(room, client, peer)) return;
+  const consumer = peer.consumers.get(consumer_id);
   if (!consumer) return;
   const producerId = consumer.producerId;
   try {
-    if (!consumer.closed) consumer.close();
+    if (!consumer.closed && typeof consumer.close === 'function') consumer.close();
   } catch (error) {
     console.warn('[WebRTC][server][consumer] consumer.close failed', {
       userId: client.userId,
@@ -4769,7 +5190,8 @@ const handleSetPreferredLayers = async (
   const room = rooms.get(channel_id);
   if (!room) return;
   const peer = room.peers.get(client.userId);
-  const consumer = peer?.consumers.get(consumer_id);
+  if (!peer || !isRoomPeerOwned(room, client, peer)) return;
+  const consumer = peer.consumers.get(consumer_id);
   if (!consumer || consumer.kind !== 'video' || consumer.type !== 'simulcast') return;
 
   const producer = findRoomProducer(room, consumer.producerId);
@@ -4779,6 +5201,7 @@ const handleSetPreferredLayers = async (
     ? rawTemporalLayer
     : undefined;
   const preferredLayers = clampPreferredVideoLayers(simulcast, spatialLayer, temporalLayer);
+  if (typeof consumer.setPreferredLayers !== 'function') return;
 
   try {
     await consumer.setPreferredLayers(preferredLayers);
@@ -4793,6 +5216,7 @@ const handleSetPreferredLayers = async (
     });
     return;
   }
+  if (!isRoomPeerOwned(room, client, peer) || peer.consumers.get(consumer_id) !== consumer) return;
   if (producer) reconcileProducerActiveLayers(room, producer);
 };
 
@@ -4808,6 +5232,7 @@ const handleUpdateProducerSimulcast = (
   const room = rooms.get(channel_id);
   if (!room) return;
   const peer = room.peers.get(client.userId);
+  if (!peer || !isRoomPeerOwned(room, client, peer)) return;
   const producer = peer?.producers.get(producer_id);
   if (!producer || producer.kind !== 'video') return;
 
@@ -4863,12 +5288,20 @@ const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { chan
       trackRecordings.shutdownDriver(channel_id, client.userId);
       void endDriveTrackRun(channel_id, client.userId).catch(console.error);
     }
+  } else {
+    const existingPeer = room.peers.get(client.userId);
+    if (!existingPeer) return;
+    if (existingPeer.ownerClient && existingPeer.ownerClient !== client) return;
   }
   
   const peer = room.peers.get(client.userId);
   if (peer) {
-    for (const transport of peer.transports.values()) {
-      transport.close();
+    for (const transport of Array.from(peer.transports.values())) {
+      try {
+        if (typeof transport.close === 'function') transport.close();
+      } catch (error) {
+        console.warn('[WebRTC][server] Failed to close transport on leave', { channel_id, userId: client.userId, error });
+      }
     }
     room.peers.delete(client.userId);
     reconcileAllProducerActiveLayers(room);
@@ -4881,15 +5314,8 @@ const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { chan
     payload: { channel_id, user_id: client.userId }
   });
 
-  if (room.peers.size === 0) {
-    logVoiceCallEnded(channel_id, room);
-    if (room.type === 'drive') room.router.close();
-    rooms.delete(channel_id);
-    clearVoiceChannelStats(channel_id);
-    connectionManager.broadcastToAuthenticated({
-      type: 'voice_call_ended',
-      payload: { channel_id }
-    });
+  if (room.peers.size === 0 && getPendingRoomJoinCount(channel_id) === 0) {
+    cleanupRoomIfEmpty(channel_id, room);
   }
 };
 
@@ -4905,6 +5331,8 @@ const handleGetProducers = async (client: ClientConnection, payload: { channel_i
     });
     return;
   }
+  const clientPeer = room.peers.get(client.userId);
+  if (!clientPeer || !isRoomPeerOwned(room, client, clientPeer)) return;
   
   let sentCount = 0;
   for (const [peerId, peer] of room.peers) {
@@ -4930,7 +5358,8 @@ const handleVoiceClientStats = (client: ClientConnection, payload: any) => {
   if (!client.userId) return;
   const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
   const room = rooms.get(channel_id);
-  if (!channel_id || !room || !room.peers.has(client.userId)) {
+  const peer = room?.peers.get(client.userId);
+  if (!channel_id || !room || !peer || !isRoomPeerOwned(room, client, peer)) {
     console.warn('[WebRTC][server][analytics] voice_client_stats ignored', {
       userId: client.userId,
       channel_id,
@@ -4956,7 +5385,8 @@ const handleGetVoiceRoomAnalytics = async (client: ClientConnection, payload: { 
   const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
 
   const room = rooms.get(channel_id);
-  if (!channel_id || !room || !room.peers.has(client.userId)) {
+  const peer = room?.peers.get(client.userId);
+  if (!channel_id || !room || !peer || !isRoomPeerOwned(room, client, peer)) {
     console.warn('[WebRTC][server][analytics] get_voice_room_analytics rejected', {
       userId: client.userId,
       channel_id,
@@ -5833,35 +6263,53 @@ const handleGetServer = async (client: ClientConnection) => {
   }
 };
 
-const handleVoiceStateUpdate = async (client: ClientConnection, payload: { channel_id: string, isMuted: boolean, isDeafened: boolean }) => {
+const handleVoiceStateUpdate = async (client: ClientConnection, payload: { channel_id: string, isMuted: boolean, isDeafened: boolean, request_id?: string }) => {
   if (!client.userId) return;
-  const { channel_id, isMuted, isDeafened } = payload;
+  const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
+  if (!channel_id) return;
+  const { isMuted, isDeafened } = payload;
 
   const room = rooms.get(channel_id);
   if (!room) return;
 
   const peer = room.peers.get(client.userId);
-  if (peer) {
-    peer.isMuted = isMuted;
-    peer.isDeafened = isDeafened;
-
-    for (const producer of peer.producers.values()) {
-      const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
-      const source: MediaSource = normalizeMediaSource(producerSource, producer.kind);
-
-      // Mute/deafen state must only gate microphone producers.
-      // Pausing screen/camera producers causes remote video frame freeze/black screen.
-      if (source !== 'mic') {
-        continue;
-      }
-
-      if (isMuted || isDeafened) {
-        await producer.pause();
-      } else {
-        await producer.resume();
-      }
-
+  if (!peer) return;
+  if (!isRoomPeerOwned(room, client, peer)) {
+    if (client.ws.readyState === 1) {
+      client.ws.send(JSON.stringify({
+        type: 'error',
+        payload: {
+          message: room.type === 'drive'
+            ? 'Join the drive channel before media signaling'
+            : 'Join the voice channel before media signaling',
+          request_id: payload?.request_id ?? null
+        }
+      }));
     }
+    return;
+  }
+
+  peer.isMuted = isMuted;
+  peer.isDeafened = isDeafened;
+
+  for (const producer of peer.producers.values()) {
+    const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
+    const source: MediaSource = normalizeMediaSource(producerSource, producer.kind);
+
+    // Mute/deafen state must only gate microphone producers.
+    // Pausing screen/camera producers causes remote video frame freeze/black screen.
+    if (source !== 'mic') {
+      continue;
+    }
+
+    if (isMuted || isDeafened) {
+      if (typeof producer.pause !== 'function') continue;
+      await producer.pause();
+    } else {
+      if (typeof producer.resume !== 'function') continue;
+      await producer.resume();
+    }
+    if (!isRoomPeerOwned(room, client, peer)) return;
   }
 
   // Broadcast to all authenticated users

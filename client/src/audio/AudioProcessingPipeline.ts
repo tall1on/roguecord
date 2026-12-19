@@ -248,7 +248,11 @@ export class AudioProcessingPipeline {
     this.outputStream = this.destinationNode.stream;
     this.outputTrack = outputTrack;
     this.levelSamples = new Float32Array(this.analyserNode.fftSize);
-    this.startMeterLoop();
+    if (this.gateNode) {
+      this.gateNode.port.onmessage = (event: MessageEvent) => this.handleGateLevelMessage(event);
+    } else {
+      this.startMeterLoop();
+    }
   }
 
   get contextState(): AudioContextState {
@@ -305,6 +309,10 @@ export class AudioProcessingPipeline {
     if (this.meterInterval !== null) {
       window.clearInterval(this.meterInterval);
       this.meterInterval = null;
+    }
+
+    if (this.gateNode) {
+      this.gateNode.port.onmessage = null;
     }
 
     this.onLevel?.(0);
@@ -376,12 +384,16 @@ export class AudioProcessingPipeline {
 
     if (this.denoiserNode && this.neuralNoiseSuppressionEnabled) {
       this.highPassNode.connect(this.denoiserNode);
-      this.denoiserNode.connect(this.analyserNode);
+      if (!this.gateNode) {
+        this.denoiserNode.connect(this.analyserNode);
+      }
       this.denoiserNode.connect(pathTarget);
       return;
     }
 
-    this.highPassNode.connect(this.analyserNode);
+    if (!this.gateNode) {
+      this.highPassNode.connect(this.analyserNode);
+    }
     this.highPassNode.connect(pathTarget);
   }
 
@@ -395,6 +407,23 @@ export class AudioProcessingPipeline {
     this.gateNode.parameters.get('openThreshold')?.setValueAtTime(openThreshold, now);
     this.gateNode.parameters.get('closeThreshold')?.setValueAtTime(closeThreshold, now);
     this.gateNode.parameters.get('floorGain')?.setValueAtTime(GATE_FLOOR_GAIN, now);
+  }
+
+  private handleGateLevelMessage(event: MessageEvent) {
+    if (this.destroyed) return;
+
+    const data = event.data as { type?: unknown; rms?: unknown } | null;
+    if (!data || data.type !== 'level' || typeof data.rms !== 'number' || !Number.isFinite(data.rms)) return;
+
+    this.reportLevel(Math.max(0, data.rms));
+  }
+
+  private reportLevel(rms: number) {
+    const rmsDb = 20 * Math.log10(Math.max(rms, 1e-7));
+    const meterPosition = (rmsDb - LEVEL_METER_FLOOR_DB) / (LEVEL_METER_CEIL_DB - LEVEL_METER_FLOOR_DB);
+    const level = Math.round(clamp(meterPosition, 0, 1) * 100);
+    this.onLevel?.(level);
+    this.updateAutoGain(rms);
   }
 
   private startMeterLoop() {
@@ -412,11 +441,7 @@ export class AudioProcessingPipeline {
       }
 
       const rms = Math.sqrt(sumSquares / this.levelSamples.length);
-      const rmsDb = 20 * Math.log10(Math.max(rms, 1e-7));
-      const meterPosition = (rmsDb - LEVEL_METER_FLOOR_DB) / (LEVEL_METER_CEIL_DB - LEVEL_METER_FLOOR_DB);
-      const level = Math.round(clamp(meterPosition, 0, 1) * 100);
-      this.onLevel?.(level);
-      this.updateAutoGain(rms);
+      this.reportLevel(rms);
     }, LEVEL_METER_INTERVAL_MS);
   }
 

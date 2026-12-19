@@ -37,9 +37,11 @@ import {
 } from '../utils/screenShare';
 import { useWakeLock } from '../composables/useWakeLock';
 import type { AudioProcessingPipeline } from '../audio/AudioProcessingPipeline';
+import speakingDetectorProcessorSource from '../audio/speakingDetectorProcessor.js?raw';
 import {
   attachTransportDebugLogging,
   collectTransportAnalytics,
+  isWebrtcDebugEnabled,
   maskIceServersForLog,
   transportDebugStates,
   webrtcError,
@@ -47,6 +49,10 @@ import {
   webrtcWarn,
   type StatsPreviousSamples
 } from '../utils/webrtcDiagnostics';
+import {
+  collectTransportAnalyticsAsync,
+  resetTransportAnalyticsWorker
+} from '../utils/webrtcStatsWorkerClient';
 
 type AudioElementWithSinkId = HTMLAudioElement & {
   setSinkId?: (sinkId: string) => Promise<void>;
@@ -117,6 +123,73 @@ const DEFAULT_VOICE_PARTICIPANT_VOLUME_PREFERENCE: VoiceParticipantVolumePrefere
 };
 
 const SCREENSHARE_NOTIFICATION_SOUND_DEBOUNCE_MS = 1000;
+const VOICE_RECOVERY_COOLDOWN_MS = 15000;
+
+const scheduleVoiceTimer = (callback: () => void, delay: number): ReturnType<typeof setTimeout> =>
+  typeof window !== 'undefined' && typeof window.setTimeout === 'function'
+    ? window.setTimeout(callback, delay)
+    : globalThis.setTimeout(callback, delay);
+
+const cancelVoiceTimer = (timer: ReturnType<typeof setTimeout>) => {
+  if (typeof window !== 'undefined' && typeof window.clearTimeout === 'function') {
+    window.clearTimeout(timer);
+  } else {
+    globalThis.clearTimeout(timer);
+  }
+};
+
+const speakingWorkletLoadCache = new WeakMap<AudioContext, Promise<boolean>>();
+
+const isAudioContextClosed = (context: AudioContext) => context.state === 'closed';
+
+const loadSpeakingDetectorWorklet = (context: AudioContext): Promise<boolean> => {
+  const cached = speakingWorkletLoadCache.get(context);
+  if (cached) return cached;
+
+  const loadPromise = (async () => {
+    try {
+      if (
+        typeof AudioWorkletNode === 'undefined'
+        || !context.audioWorklet
+        || typeof context.audioWorklet.addModule !== 'function'
+      ) {
+        return false;
+      }
+      const blob = new Blob([speakingDetectorProcessorSource], { type: 'application/javascript' });
+      const url = URL.createObjectURL(blob);
+      try {
+        await context.audioWorklet.addModule(url);
+        return true;
+      } finally {
+        try {
+          URL.revokeObjectURL(url);
+        } catch (_revokeError) {
+          // no-op
+        }
+      }
+    } catch (_error) {
+      return false;
+    }
+  })();
+
+  speakingWorkletLoadCache.set(context, loadPromise);
+  return loadPromise;
+};
+
+type SpeakingDetectorMode = 'pending' | 'worklet' | 'analyser';
+
+type SpeakingDetectorEntry = {
+  userId: string;
+  isLocal: boolean;
+  mode: SpeakingDetectorMode;
+  source: MediaStreamAudioSourceNode;
+  analyser: AnalyserNode | null;
+  dataArray: Uint8Array<ArrayBuffer> | null;
+  workletNode: AudioWorkletNode | null;
+  gainNode: GainNode | null;
+  lastAboveThresholdAt: number;
+  isSpeaking: boolean;
+};
 
 export const useWebRtcStore = defineStore('webrtc', () => {
   const chatStore = useChatStore();
@@ -164,6 +237,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     (channel) => channel.id === activeVoiceChannelId.value && channel.type === 'drive'
   ));
   const lastActiveVoiceChannelId = ref<string | null>(null);
+  let voiceRejoinTimer: ReturnType<typeof setTimeout> | null = null;
+  let voiceRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
+  let lastVoiceRecoveryAt: number | null = null;
+  const voiceTransportStates = new Map<any, string>();
   const voiceParticipants = ref<any[]>([]);
   const channelParticipants = ref<Map<string, any[]>>(new Map());
   const callStartedAt = ref<Map<string, number>>(new Map());
@@ -1179,14 +1256,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const speakingUserIds = ref<Set<string>>(new Set());
-  const speakingDetectors = new Map<string, {
-    userId: string;
-    analyser: AnalyserNode;
-    source: MediaStreamAudioSourceNode;
-    dataArray: Uint8Array<ArrayBuffer>;
-    lastAboveThresholdAt: number;
-    isLocal: boolean;
-  }>();
+  const speakingDetectors = new Map<string, SpeakingDetectorEntry>();
   const speakingContext = shallowRef<AudioContext | null>(null);
   let speakingInterval: number | null = null;
 
@@ -1221,6 +1291,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   );
 
   let statsInterval: number | null = null;
+  let statsCollectionEpoch = 0;
   let lastBytesSent = 0;
   let lastBytesReceived = 0;
   let lastStatsTime = 0;
@@ -1543,7 +1614,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const ensureSpeakingContext = () => {
-    if (!speakingContext.value) {
+    if (!speakingContext.value || speakingContext.value.state === 'closed') {
       speakingContext.value = new AudioContext();
       webrtcLog('speaking', 'AudioContext created', {
         state: speakingContext.value.state,
@@ -1553,14 +1624,63 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     return speakingContext.value;
   };
 
+  const hasAnalyserSpeakingDetector = () => {
+    for (const detector of speakingDetectors.values()) {
+      if (detector.mode === 'analyser') return true;
+    }
+    return false;
+  };
+
+  const stopSpeakingInterval = () => {
+    if (speakingInterval !== null) {
+      clearInterval(speakingInterval);
+      speakingInterval = null;
+    }
+  };
+
+  const recomputeSpeakingUsers = () => {
+    const nextSpeakingUsers = new Set<string>();
+
+    speakingDetectors.forEach((detector) => {
+      let isSpeaking = detector.isSpeaking;
+      if (detector.isLocal && (isMuted.value || isDeafened.value)) {
+        isSpeaking = false;
+      }
+      if (isSpeaking) {
+        nextSpeakingUsers.add(detector.userId);
+      }
+    });
+
+    const previousSpeakingUsers = speakingUserIds.value;
+    const speakingChanged = nextSpeakingUsers.size !== previousSpeakingUsers.size
+      || [...nextSpeakingUsers].some((userId) => !previousSpeakingUsers.has(userId));
+    // Only touch reactive state when the speaker set actually changes. Assigning every 120ms
+    // forced HomeView (including all video tiles) to re-render continuously during calls.
+    if (speakingChanged) {
+      speakingUserIds.value = nextSpeakingUsers;
+      webrtcLog('speaking', 'speaking users changed', {
+        speakingUserIds: [...nextSpeakingUsers],
+        detectorCount: speakingDetectors.size,
+        audioContextState: speakingContext.value?.state ?? null,
+      });
+    }
+  };
+
   const startSpeakingDetection = () => {
-    if (speakingInterval) return;
+    if (!hasAnalyserSpeakingDetector()) {
+      stopSpeakingInterval();
+      return;
+    }
+    if (speakingInterval !== null) return;
 
     speakingInterval = window.setInterval(() => {
       const now = Date.now();
-      const nextSpeakingUsers = new Set<string>();
+      let hasAnalyserDetector = false;
 
       speakingDetectors.forEach((detector) => {
+        if (detector.mode !== 'analyser' || !detector.analyser || !detector.dataArray) return;
+        hasAnalyserDetector = true;
+
         detector.analyser.getByteTimeDomainData(detector.dataArray);
 
         let sumSquares = 0;
@@ -1570,36 +1690,17 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         }
 
         const rms = Math.sqrt(sumSquares / detector.dataArray.length);
-        const overThreshold = rms > SPEAKING_THRESHOLD;
-
-        if (overThreshold) {
+        if (rms > SPEAKING_THRESHOLD) {
           detector.lastAboveThresholdAt = now;
         }
 
-        let isSpeaking = now - detector.lastAboveThresholdAt <= SPEAKING_HOLD_MS;
-
-        if (detector.isLocal && (isMuted.value || isDeafened.value)) {
-          isSpeaking = false;
-        }
-
-        if (isSpeaking) {
-          nextSpeakingUsers.add(detector.userId);
-        }
+        detector.isSpeaking = now - detector.lastAboveThresholdAt <= SPEAKING_HOLD_MS;
       });
 
-      const previousSpeakingUsers = speakingUserIds.value;
-      const speakingChanged = nextSpeakingUsers.size !== previousSpeakingUsers.size
-        || [...nextSpeakingUsers].some((userId) => !previousSpeakingUsers.has(userId));
-      // Only touch reactive state when the speaker set actually changes. Assigning every 120ms
-      // forced HomeView (including all video tiles) to re-render continuously during calls.
-      if (speakingChanged) {
-        speakingUserIds.value = nextSpeakingUsers;
-        webrtcLog('speaking', 'speaking users changed', {
-          speakingUserIds: [...nextSpeakingUsers],
-          detectorCount: speakingDetectors.size,
-          audioContextState: speakingContext.value?.state ?? null,
-        });
+      if (!hasAnalyserDetector) {
+        stopSpeakingInterval();
       }
+      recomputeSpeakingUsers();
     }, 120);
   };
 
@@ -1607,6 +1708,32 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     const detector = speakingDetectors.get(detectorKey);
     if (!detector) return;
 
+    if (detector.workletNode) {
+      try {
+        detector.workletNode.port.onmessage = null;
+      } catch (_e) {
+        // no-op
+      }
+      try {
+        detector.workletNode.disconnect();
+      } catch (_e) {
+        // no-op
+      }
+    }
+    if (detector.gainNode) {
+      try {
+        detector.gainNode.disconnect();
+      } catch (_e) {
+        // no-op
+      }
+    }
+    if (detector.analyser) {
+      try {
+        detector.analyser.disconnect();
+      } catch (_e) {
+        // no-op
+      }
+    }
     try {
       detector.source.disconnect();
     } catch (_e) {
@@ -1621,9 +1748,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       remainingDetectors: speakingDetectors.size,
     });
 
-    if (speakingDetectors.size === 0) {
-      speakingUserIds.value = new Set();
+    if (!hasAnalyserSpeakingDetector()) {
+      stopSpeakingInterval();
     }
+    recomputeSpeakingUsers();
   };
 
   const addSpeakingDetector = (detectorKey: string, userId: string, stream: MediaStream, isLocal: boolean = false) => {
@@ -1632,21 +1760,32 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
 
     const context = ensureSpeakingContext();
-    const source = context.createMediaStreamSource(stream);
-    const analyser = context.createAnalyser();
-    analyser.fftSize = 1024;
-    analyser.smoothingTimeConstant = 0.45;
-
-    source.connect(analyser);
-
-    speakingDetectors.set(detectorKey, {
+    let source: MediaStreamAudioSourceNode;
+    try {
+      source = context.createMediaStreamSource(stream);
+    } catch (error) {
+      webrtcWarn('speaking', 'Failed to create speaking detector source', {
+        detectorKey,
+        userId,
+        isLocal,
+        error,
+      });
+      return;
+    }
+    const entry: SpeakingDetectorEntry = {
       userId,
-      analyser,
-      source,
-      dataArray: new Uint8Array(new ArrayBuffer(analyser.fftSize)),
-      lastAboveThresholdAt: 0,
       isLocal,
-    });
+      mode: 'pending',
+      source,
+      analyser: null,
+      dataArray: null,
+      workletNode: null,
+      gainNode: null,
+      lastAboveThresholdAt: Number.NEGATIVE_INFINITY,
+      isSpeaking: false,
+    };
+    speakingDetectors.set(detectorKey, entry);
+
     webrtcLog('speaking', 'speaking detector added', {
       detectorKey,
       userId,
@@ -1662,16 +1801,122 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       detectorCount: speakingDetectors.size,
     });
 
-    startSpeakingDetection();
+    void loadSpeakingDetectorWorklet(context).then((workletSupported) => {
+      if (speakingDetectors.get(detectorKey) !== entry) return;
+      if (speakingContext.value !== context) return;
+      if (isAudioContextClosed(context)) return;
+
+      if (workletSupported) {
+        try {
+          const workletNode = new AudioWorkletNode(context, 'roguecord-speaking-detector', {
+            numberOfInputs: 1,
+            numberOfOutputs: 1,
+            outputChannelCount: [1],
+            channelCount: 1,
+            channelCountMode: 'explicit',
+          });
+          const gainNode = context.createGain();
+          gainNode.gain.value = 0;
+
+          entry.workletNode = workletNode;
+          entry.gainNode = gainNode;
+          entry.mode = 'worklet';
+
+          workletNode.port.onmessage = (event: MessageEvent) => {
+            if (speakingDetectors.get(detectorKey) !== entry) return;
+            const data = event.data;
+            if (!data || data.type !== 'speaking') return;
+            entry.isSpeaking = data.speaking === true;
+            recomputeSpeakingUsers();
+          };
+
+          source.connect(workletNode);
+          workletNode.connect(gainNode);
+          gainNode.connect(context.destination);
+          return;
+        } catch (_workletError) {
+          if (entry.workletNode) {
+            try {
+              entry.workletNode.port.onmessage = null;
+            } catch (_e) {
+              // no-op
+            }
+            try {
+              entry.workletNode.disconnect();
+            } catch (_e) {
+              // no-op
+            }
+            entry.workletNode = null;
+          }
+          if (entry.gainNode) {
+            try {
+              entry.gainNode.disconnect();
+            } catch (_e) {
+              // no-op
+            }
+            entry.gainNode = null;
+          }
+          try {
+            source.disconnect();
+          } catch (_e) {
+            // no-op
+          }
+          entry.mode = 'pending';
+        }
+      }
+
+      if (speakingDetectors.get(detectorKey) !== entry) return;
+      if (speakingContext.value !== context) return;
+      if (isAudioContextClosed(context)) return;
+
+      try {
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 1024;
+        analyser.smoothingTimeConstant = 0.45;
+
+        source.connect(analyser);
+        entry.analyser = analyser;
+        entry.dataArray = new Uint8Array(new ArrayBuffer(analyser.fftSize));
+        entry.lastAboveThresholdAt = Number.NEGATIVE_INFINITY;
+        entry.isSpeaking = false;
+        entry.mode = 'analyser';
+        startSpeakingDetection();
+      } catch (_analyserError) {
+        removeSpeakingDetector(detectorKey);
+      }
+    });
   };
 
   const stopSpeakingDetection = async () => {
-    if (speakingInterval) {
-      clearInterval(speakingInterval);
-      speakingInterval = null;
-    }
+    stopSpeakingInterval();
 
     speakingDetectors.forEach((detector) => {
+      if (detector.workletNode) {
+        try {
+          detector.workletNode.port.onmessage = null;
+        } catch (_e) {
+          // no-op
+        }
+        try {
+          detector.workletNode.disconnect();
+        } catch (_e) {
+          // no-op
+        }
+      }
+      if (detector.gainNode) {
+        try {
+          detector.gainNode.disconnect();
+        } catch (_e) {
+          // no-op
+        }
+      }
+      if (detector.analyser) {
+        try {
+          detector.analyser.disconnect();
+        } catch (_e) {
+          // no-op
+        }
+      }
       try {
         detector.source.disconnect();
       } catch (_e) {
@@ -1682,13 +1927,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     speakingDetectors.clear();
     speakingUserIds.value = new Set();
 
-    if (speakingContext.value) {
+    const context = speakingContext.value;
+    speakingContext.value = null;
+    if (context) {
       try {
-        await speakingContext.value.close();
+        await context.close();
       } catch (_e) {
         // no-op
       }
-      speakingContext.value = null;
     }
   };
 
@@ -1856,17 +2102,30 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
   };
 
+  const collectTransportAnalyticsWithFallback = async (transport: any, direction: 'send' | 'recv') => {
+    try {
+      return await collectTransportAnalyticsAsync(transport, direction);
+    } catch (_workerError) {
+      return await collectTransportAnalytics(transport, direction, analyticsPreviousSamples);
+    }
+  };
+
   const startStatsCollection = () => {
     if (statsInterval) clearInterval(statsInterval);
+    statsCollectionEpoch += 1;
+    const collectionEpoch = statsCollectionEpoch;
     
     lastBytesSent = 0;
     lastBytesReceived = 0;
     lastStatsTime = Date.now();
     pingHistory.value = [];
     analyticsPreviousSamples.clear();
+    resetTransportAnalyticsWorker();
     let collecting = false;
 
     const collectStatsTick = async () => {
+      const tickEpoch = collectionEpoch;
+      if (tickEpoch !== statsCollectionEpoch) return;
       if (collecting) return;
       if (!sendTransport.value && !recvTransport.value) return;
       collecting = true;
@@ -1879,10 +2138,13 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
       try {
         if (sendTransport.value) {
-          const sendResult = await collectTransportAnalytics(sendTransport.value, 'send', analyticsPreviousSamples);
+          const sendResult = await collectTransportAnalyticsWithFallback(sendTransport.value, 'send');
+          if (tickEpoch !== statsCollectionEpoch) return;
           if (sendResult) {
             transportsPayload.push(sendResult.payload);
-            webrtcLog('stats', 'send transport stats', sendResult.logSummary);
+            if (isWebrtcDebugEnabled()) {
+              webrtcLog('stats', 'send transport stats', sendResult.logSummary);
+            }
             if (sendResult.payload.selected_candidate_pair?.current_round_trip_time_ms != null) {
               currentPing = sendResult.payload.selected_candidate_pair.current_round_trip_time_ms;
             }
@@ -1890,18 +2152,25 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           }
         }
 
+        if (tickEpoch !== statsCollectionEpoch) return;
+
         if (recvTransport.value) {
-          const recvResult = await collectTransportAnalytics(recvTransport.value, 'recv', analyticsPreviousSamples);
+          const recvResult = await collectTransportAnalyticsWithFallback(recvTransport.value, 'recv');
+          if (tickEpoch !== statsCollectionEpoch) return;
           if (recvResult) {
             recvStatsPayload = recvResult.payload;
             transportsPayload.push(recvResult.payload);
-            webrtcLog('stats', 'recv transport stats', recvResult.logSummary);
+            if (isWebrtcDebugEnabled()) {
+              webrtcLog('stats', 'recv transport stats', recvResult.logSummary);
+            }
             if (recvResult.payload.selected_candidate_pair?.current_round_trip_time_ms != null && currentPing === 0) {
               currentPing = recvResult.payload.selected_candidate_pair.current_round_trip_time_ms;
             }
             currentBytesReceived += recvResult.payload.bytes_received || 0;
           }
         }
+
+        if (tickEpoch !== statsCollectionEpoch) return;
 
         ping.value = Math.round(currentPing);
         pingHistory.value.push(ping.value);
@@ -1940,41 +2209,43 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               transports: transportsPayload
             }
           });
-          webrtcLog('analytics', 'sent voice_client_stats', {
-            channelId: activeVoiceChannelId.value,
-            timestamp: now,
-            pingMs: ping.value,
-            bandwidthKbps: bandwidth.value,
-            connectionQuality: connectionQuality.value,
-            transports: transportsPayload.map((transport) => ({
-              direction: transport.direction,
-              transportId: transport.transport_id,
-              connectionState: transport.connection_state,
-              iceGatheringState: transport.ice_gathering_state,
-              outBitrateKbps: transport.out_bitrate_kbps,
-              inBitrateKbps: transport.in_bitrate_kbps,
-              selectedPair: transport.selected_candidate_pair ? {
-                state: transport.selected_candidate_pair.state,
-                nominated: transport.selected_candidate_pair.nominated,
-                protocol: transport.selected_candidate_pair.protocol,
-                localType: transport.selected_candidate_pair.local_candidate?.candidate_type,
-                localAddress: transport.selected_candidate_pair.local_candidate?.address,
-                remoteType: transport.selected_candidate_pair.remote_candidate?.candidate_type,
-                remoteAddress: transport.selected_candidate_pair.remote_candidate?.address,
-                rttMs: transport.selected_candidate_pair.current_round_trip_time_ms,
-              } : null,
-              streams: transport.streams.map((stream: any) => ({
-                kind: stream.kind,
-                direction: stream.direction,
-                codec: stream.codec,
-                bitrateKbps: stream.bitrate_kbps,
-                packetsLost: stream.packets_lost,
-                frameWidth: stream.frame_width,
-                frameHeight: stream.frame_height,
-                framesPerSecond: stream.frames_per_second,
+          if (isWebrtcDebugEnabled()) {
+            webrtcLog('analytics', 'sent voice_client_stats', {
+              channelId: activeVoiceChannelId.value,
+              timestamp: now,
+              pingMs: ping.value,
+              bandwidthKbps: bandwidth.value,
+              connectionQuality: connectionQuality.value,
+              transports: transportsPayload.map((transport) => ({
+                direction: transport.direction,
+                transportId: transport.transport_id,
+                connectionState: transport.connection_state,
+                iceGatheringState: transport.ice_gathering_state,
+                outBitrateKbps: transport.out_bitrate_kbps,
+                inBitrateKbps: transport.in_bitrate_kbps,
+                selectedPair: transport.selected_candidate_pair ? {
+                  state: transport.selected_candidate_pair.state,
+                  nominated: transport.selected_candidate_pair.nominated,
+                  protocol: transport.selected_candidate_pair.protocol,
+                  localType: transport.selected_candidate_pair.local_candidate?.candidate_type,
+                  localAddress: transport.selected_candidate_pair.local_candidate?.address,
+                  remoteType: transport.selected_candidate_pair.remote_candidate?.candidate_type,
+                  remoteAddress: transport.selected_candidate_pair.remote_candidate?.address,
+                  rttMs: transport.selected_candidate_pair.current_round_trip_time_ms,
+                } : null,
+                streams: transport.streams.map((stream: any) => ({
+                  kind: stream.kind,
+                  direction: stream.direction,
+                  codec: stream.codec,
+                  bitrateKbps: stream.bitrate_kbps,
+                  packetsLost: stream.packets_lost,
+                  frameWidth: stream.frame_width,
+                  frameHeight: stream.frame_height,
+                  framesPerSecond: stream.frames_per_second,
+                }))
               }))
-            }))
-          });
+            });
+          }
         }
 
         evaluateAdaptiveVideoQuality(recvStatsPayload, now);
@@ -1992,6 +2263,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const stopStatsCollection = () => {
+    statsCollectionEpoch += 1;
     if (statsInterval) {
       clearInterval(statsInterval);
       statsInterval = null;
@@ -2001,6 +2273,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     pingHistory.value = [];
     connectionQuality.value = 'good';
     analyticsPreviousSamples.clear();
+    resetTransportAnalyticsWorker();
     adaptivePlaybackSamples.clear();
     lastAdaptiveEvaluationAt = 0;
     roomAnalytics.value = null;
@@ -2133,31 +2406,73 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     return transportOptions;
   };
 
-  const joinVoiceChannel = (channelId: string) => {
+  const clearVoiceRejoinTimer = () => {
+    if (voiceRejoinTimer !== null) {
+      cancelVoiceTimer(voiceRejoinTimer);
+      voiceRejoinTimer = null;
+    }
+  };
+
+  const clearVoiceRecoveryTimer = () => {
+    if (voiceRecoveryTimer !== null) {
+      cancelVoiceTimer(voiceRecoveryTimer);
+      voiceRecoveryTimer = null;
+    }
+  };
+
+  const clearVoiceTimers = () => {
+    clearVoiceRejoinTimer();
+    clearVoiceRecoveryTimer();
+  };
+
+  const joinVoiceChannel = (channelId: string, options: { takeover?: boolean } = {}) => {
     if (activeVoiceChannelId.value === channelId) {
+      lastActiveVoiceChannelId.value = null;
+      clearVoiceTimers();
       return;
     }
+
+    clearVoiceTimers();
 
     if (activeVoiceChannelId.value) {
       leaveVoiceChannel();
     }
+
+    lastActiveVoiceChannelId.value = null;
 
     webrtcLog('voice', 'joinVoiceChannel', {
       channelId,
       isMuted: isMuted.value,
       isDeafened: isDeafened.value,
       connected: chatStore.isConnected,
+      takeover: options.takeover === true,
     });
     activeVoiceChannelId.value = channelId;
-    chatStore.send('join_voice_channel', { 
+    const payload: Record<string, any> = {
       channel_id: channelId,
       isMuted: isMuted.value,
       isDeafened: isDeafened.value
-    });
+    };
+    if (options.takeover === true) {
+      payload.takeover = true;
+    }
+    chatStore.send('join_voice_channel', payload);
   };
 
   const leaveVoiceChannel = (options: { preserveCameraCapture?: boolean } = {}) => {
-    if (!activeVoiceChannelId.value) return;
+    if (options.preserveCameraCapture !== true) {
+      lastActiveVoiceChannelId.value = null;
+      lastVoiceRecoveryAt = null;
+      clearVoiceTimers();
+    }
+    if (!activeVoiceChannelId.value) {
+      if (options.preserveCameraCapture !== true) {
+        cleanupScreenShareProducer();
+        cleanupCameraShareProducer();
+        cameraShareError.value = null;
+      }
+      return;
+    }
     const leavingChannelId = activeVoiceChannelId.value;
 
     webrtcLog('voice', 'leaveVoiceChannel', {
@@ -2279,6 +2594,80 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     });
   };
 
+  const scheduleVoiceRejoin = (channelId: string, delayMs: number) => {
+    clearVoiceTimers();
+    voiceRejoinTimer = scheduleVoiceTimer(() => {
+      voiceRejoinTimer = null;
+      if (!chatStore.isConnected) return;
+      if (activeVoiceChannelId.value === channelId) return;
+      if (lastActiveVoiceChannelId.value !== channelId) return;
+      joinVoiceChannel(channelId, { takeover: true });
+    }, delayMs);
+  };
+
+  const recoverVoiceCall = (channelId: string, reason: string) => {
+    if (!channelId) return;
+    if (activeVoiceChannelId.value !== channelId) return;
+    if (!chatStore.isConnected) return;
+    const now = Date.now();
+    const elapsedMs = lastVoiceRecoveryAt !== null ? now - lastVoiceRecoveryAt : 0;
+    if (lastVoiceRecoveryAt !== null && elapsedMs < VOICE_RECOVERY_COOLDOWN_MS) {
+      const retryDelayMs = Math.max(250, VOICE_RECOVERY_COOLDOWN_MS - elapsedMs + 100);
+      webrtcLog('voice', 'deferring voice recovery during cooldown', {
+        channelId,
+        reason,
+        elapsedMs,
+        retryDelayMs,
+      });
+      scheduleVoiceRecovery(channelId, retryDelayMs, reason);
+      return;
+    }
+    lastVoiceRecoveryAt = now;
+    webrtcLog('voice', 'recovering voice call', { channelId, reason });
+    lastActiveVoiceChannelId.value = channelId;
+    leaveVoiceChannel({ preserveCameraCapture: true });
+    scheduleVoiceRejoin(channelId, 200);
+  };
+
+  const scheduleVoiceRecovery = (channelId: string, delayMs: number, reason: string) => {
+    if (!channelId || activeVoiceChannelId.value !== channelId) return;
+    clearVoiceRecoveryTimer();
+    voiceRecoveryTimer = scheduleVoiceTimer(() => {
+      voiceRecoveryTimer = null;
+      recoverVoiceCall(channelId, reason);
+    }, delayMs);
+  };
+
+  const refreshVoiceTransportRecovery = (channelId: string) => {
+    if (!channelId || activeVoiceChannelId.value !== channelId) return;
+    const activeStates = [sendTransport.value, recvTransport.value]
+      .map((transport) => transport ? voiceTransportStates.get(transport) : undefined);
+    if (activeStates.includes('failed')) {
+      scheduleVoiceRecovery(channelId, 150, 'transport failed');
+      return;
+    }
+    if (activeStates.includes('disconnected')) {
+      scheduleVoiceRecovery(channelId, 8000, 'transport disconnected');
+      return;
+    }
+    clearVoiceRecoveryTimer();
+  };
+
+  const attachVoiceTransportRecovery = (transport: any, channelId: string, direction: 'send' | 'recv') => {
+    if (!transport || typeof transport.on !== 'function') return;
+    transport.on('connectionstatechange', (state: string) => {
+      voiceTransportStates.set(transport, state);
+      if (state === 'failed' || state === 'disconnected') {
+        webrtcLog('transport', 'transport unhealthy; evaluating voice recovery', {
+          channelId,
+          direction,
+          state,
+        });
+      }
+      refreshVoiceTransportRecovery(channelId);
+    });
+  };
+
   const handleMessage = async (message: any) => {
     const { type, payload } = message;
     
@@ -2286,18 +2675,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       case 'authenticated':
         if (activeVoiceChannelId.value) {
           const id = activeVoiceChannelId.value;
+          lastActiveVoiceChannelId.value = id;
           // Preserve the camera capture across the re-auth/rejoin so a recording is not interrupted.
           leaveVoiceChannel({ preserveCameraCapture: true });
           // Rejoin after a short delay to ensure state is clean
-          setTimeout(() => {
-            joinVoiceChannel(id);
-          }, 100);
+          scheduleVoiceRejoin(id, 100);
         } else if (lastActiveVoiceChannelId.value) {
           const id = lastActiveVoiceChannelId.value;
-          lastActiveVoiceChannelId.value = null;
-          setTimeout(() => {
-            joinVoiceChannel(id);
-          }, 100);
+          scheduleVoiceRejoin(id, 100);
         }
         break;
 
@@ -2321,6 +2706,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           callStartedAt.value = new Map(callStartedAt.value);
         }
         if (payload.channel_id !== activeVoiceChannelId.value) return;
+        chatStore.send('voice_state_update', {
+          channel_id: payload.channel_id,
+          isMuted: isMuted.value,
+          isDeafened: isDeafened.value
+        });
         webrtcLog('voice', 'voice_channel_joined received', {
           channelId: payload.channel_id,
           users: (payload.users || []).map((user: any) => ({ id: user?.id ?? null, username: user?.username ?? null })),
@@ -2331,6 +2721,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           },
         });
         await initDevice(payload.rtpCapabilities);
+        if (payload.channel_id !== activeVoiceChannelId.value) return;
         voiceParticipants.value = normalizeParticipants(payload.users);
 
         speakingUserIds.value = new Set();
@@ -2342,6 +2733,16 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         
         startStatsCollection();
         break;
+
+      case 'voice_session_taken_over': {
+        if (payload?.channel_id && payload.channel_id === activeVoiceChannelId.value) {
+          webrtcLog('voice', 'voice session taken over; leaving channel', {
+            channelId: payload.channel_id,
+          });
+          leaveVoiceChannel();
+        }
+        break;
+      }
 
       case 'voice_call_started':
         callStartedAt.value.set(payload.channel_id, payload.started_at);
@@ -2473,6 +2874,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             channelId: payload.channel_id,
             direction: 'send',
           });
+          attachVoiceTransportRecovery(sendTransport.value, payload.channel_id, 'send');
           webrtcLog('sendTransport', 'send transport created', {
             channelId: payload.channel_id,
             transportId: sendTransport.value.id,
@@ -2639,6 +3041,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             channelId: payload.channel_id,
             direction: 'recv',
           });
+          attachVoiceTransportRecovery(recvTransport.value, payload.channel_id, 'recv');
           webrtcLog('recvTransport', 'recv transport created', {
             channelId: payload.channel_id,
             transportId: recvTransport.value.id,
@@ -2673,14 +3076,36 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         });
         break;
 
-      case 'webrtc_error':
+      case 'webrtc_error': {
         webrtcError('transport', 'received webrtc_error from server', payload);
-        if (payload?.stage === 'produce' && (payload?.source === 'screen' || payload?.source === 'screen-audio')) {
+        const errorStage = payload?.stage;
+        const errorChannelId = typeof payload?.channel_id === 'string' ? payload.channel_id : null;
+
+        if (errorStage === 'consume' && payload?.producer_id) {
+          pendingConsumerProducerIds.delete(payload.producer_id);
+          cameraProducersPendingSubscription.delete(payload.producer_id);
+          webrtcWarn('consume', 'consume request failed on server', {
+            channelId: errorChannelId,
+            producerId: payload.producer_id,
+            requestId: payload?.request_id ?? null,
+            message: payload?.message ?? null,
+          });
+        }
+
+        if (errorStage === 'create_transport' || errorStage === 'connect_transport') {
+          recoverVoiceCall(
+            errorChannelId || activeVoiceChannelId.value || '',
+            `webrtc_error:${errorStage}`
+          );
+        }
+
+        if (errorStage === 'produce' && (payload?.source === 'screen' || payload?.source === 'screen-audio')) {
           screenShareError.value = `Screen share failed: ${payload?.message || 'unknown error'}`;
-        } else if (payload?.stage === 'produce' && payload?.source === 'camera') {
+        } else if (errorStage === 'produce' && payload?.source === 'camera') {
           cameraShareError.value = `Camera share failed: ${payload?.message || 'unknown error'}`;
         }
         break;
+      }
 
       case 'voice_room_analytics':
         if (!payload || (activeVoiceChannelId.value && payload.channel_id !== activeVoiceChannelId.value)) {
@@ -3126,20 +3551,26 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   // Register listener
   chatStore.addMessageListener(handleMessage);
 
-  // Keep the screen awake while connected to a voice or drive channel
+  // Keep the screen awake while in a call or waiting to reconnect to one
   const { enable: enableWakeLock, disable: disableWakeLock } = useWakeLock();
-  watch(activeVoiceChannelId, (channelId) => {
-    if (channelId) {
+  watch([activeVoiceChannelId, lastActiveVoiceChannelId], ([activeId, lastActiveId]) => {
+    if (activeId || lastActiveId) {
       enableWakeLock();
     } else {
       disableWakeLock();
     }
   });
 
+  watch([isMuted, isDeafened], () => {
+    recomputeSpeakingUsers();
+  });
+
   // Watch for websocket disconnects to clean up voice state
   watch(() => chatStore.isConnected, (isConnected) => {
     if (!isConnected) {
-      if (activeVoiceChannelId.value) {
+      if (chatStore.lastDisconnectWasIntentional) {
+        leaveVoiceChannel();
+      } else if (activeVoiceChannelId.value) {
         lastActiveVoiceChannelId.value = activeVoiceChannelId.value;
         // Preserve the camera capture so an in-progress track recording keeps running.
         leaveVoiceChannel({ preserveCameraCapture: true });
@@ -3147,7 +3578,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       channelParticipants.value = new Map();
       callStartedAt.value = new Map();
     }
-  });
+  }, { flush: 'sync' });
 
   watch(() => chatStore.users, () => {
     voiceParticipants.value = normalizeParticipants(voiceParticipants.value);

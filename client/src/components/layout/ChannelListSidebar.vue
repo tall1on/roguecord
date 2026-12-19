@@ -1,10 +1,19 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { Car, LocateFixed, Hash, Volume2, Settings, Link, Trash2, Plus, MicOff, Headphones, PhoneOff, Mic, Rss, MonitorUp, Camera, CameraOff, RotateCw, Folder, ChevronDown, ChevronRight, Moon, MinusCircle, Circle, EyeOff, Activity } from 'lucide-vue-next'
 import AppAvatar from '../common/AppAvatar.vue'
-import { useChatStore, type Channel, type PresenceStatus, type User } from '../../stores/chat'
+import { useChatStore, type Channel, type PresenceStatus, type ServerRole, type User } from '../../stores/chat'
 import { useWebRtcStore } from '../../stores/webrtc'
 import { useDriveStore } from '../../stores/drive'
+import {
+  buildChannelListView,
+  sortChannels,
+  type ChannelListChannelInput,
+  type ChannelListView,
+  type ChannelListViewChannel,
+  type ChannelListViewInput
+} from '../../utils/channelListCore'
+import { computeChannelListViewInWorker, isChannelListWorkerAvailable } from '../../utils/channelListWorkerClient'
 
 const props = withDefaults(defineProps<{
   isAdmin: boolean
@@ -140,73 +149,6 @@ const persistCollapsedCategories = (serverId: string | null | undefined, categor
 
 const isCategoryCollapsed = (categoryId: string) => collapsedCategoryIds.value.includes(categoryId)
 
-const visibleCategoryIds = computed(() => {
-  const activeCategoryIds = new Set<string>()
-
-  if (chatStore.activeMainPanel.channelId) {
-    const activePanelChannel = chatStore.activeServerChannels.find((channel) => channel.id === chatStore.activeMainPanel.channelId)
-    if (activePanelChannel?.category_id) {
-      activeCategoryIds.add(activePanelChannel.category_id)
-    }
-  }
-
-  if (webrtcStore.activeVoiceChannelId) {
-    const activeVoiceChannel = chatStore.activeServerChannels.find((channel) => channel.id === webrtcStore.activeVoiceChannelId)
-    if (activeVoiceChannel?.category_id) {
-      activeCategoryIds.add(activeVoiceChannel.category_id)
-    }
-  }
-
-  return activeCategoryIds
-})
-
-const visibleCollapsedChannelIds = computed(() => {
-  const activeChannelIds = new Set<string>()
-
-  if (chatStore.activeMainPanel.channelId) {
-    activeChannelIds.add(chatStore.activeMainPanel.channelId)
-  }
-
-  if (webrtcStore.activeVoiceChannelId) {
-    activeChannelIds.add(webrtcStore.activeVoiceChannelId)
-  }
-
-  return activeChannelIds
-})
-
-const shouldShowCategoryChannels = (categoryId: string) => {
-  if (!isCategoryCollapsed(categoryId)) {
-    return true
-  }
-
-  return visibleCategoryIds.value.has(categoryId)
-}
-
-const shouldRenderChannelInCategory = (categoryId: string, channelId: string) => {
-  if (!isCategoryCollapsed(categoryId)) {
-    return true
-  }
-
-  return visibleCollapsedChannelIds.value.has(channelId)
-}
-
-const shouldShowVoiceParticipants = (channel: Channel) => {
-  if (channel.type !== 'voice' && channel.type !== 'drive') {
-    return false
-  }
-
-  const hasParticipants = !!webrtcStore.channelParticipants.get(channel.id)?.length
-  if (!hasParticipants) {
-    return false
-  }
-
-  if (!channel.category_id || !isCategoryCollapsed(channel.category_id)) {
-    return true
-  }
-
-  return visibleCollapsedChannelIds.value.has(channel.id)
-}
-
 const toggleCategoryCollapsed = (categoryId: string) => {
   const activeServerId = chatStore.activeConnectionId
   const nextCollapsedCategoryIds = isCategoryCollapsed(categoryId)
@@ -217,35 +159,147 @@ const toggleCategoryCollapsed = (categoryId: string) => {
   persistCollapsedCategories(activeServerId, nextCollapsedCategoryIds)
 }
 
-const sortChannels = (channelList: Channel[]) => {
-  return [...channelList].sort((a, b) => {
-    if (a.position !== b.position) {
-      return a.position - b.position
-    }
-    return a.name.localeCompare(b.name)
-  })
+type ChannelPermissionFields = {
+  allowed_role_ids?: unknown
+  required_permissions?: unknown
 }
 
-const channelsByCategory = computed(() => {
-  const groups = new Map<string | null, Channel[]>()
+const readChannelStringList = (value: unknown): string[] | undefined => {
+  if (!Array.isArray(value)) return undefined
+  const entries = value.filter((entry): entry is string => typeof entry === 'string' && entry.length > 0)
+  return entries.length > 0 ? entries : undefined
+}
 
-  for (const channel of chatStore.activeServerChannels) {
-    const key = channel.category_id ?? null
-    const existing = groups.get(key) || []
-    existing.push(channel)
-    groups.set(key, existing)
+const toChannelListChannel = (channel: Channel): ChannelListChannelInput => {
+  const channelWithPermissions = channel as Channel & ChannelPermissionFields
+  const allowedRoleIds = readChannelStringList(channelWithPermissions.allowed_role_ids)
+  const requiredPermissions = readChannelStringList(channelWithPermissions.required_permissions)
+  return {
+    id: channel.id,
+    category_id: channel.category_id ?? null,
+    name: channel.name,
+    type: channel.type,
+    position: Number.isFinite(channel.position) ? channel.position : 0,
+    feed_url: channel.feed_url ?? null,
+    ...(allowedRoleIds ? { allowed_role_ids: allowedRoleIds } : {}),
+    ...(requiredPermissions ? { required_permissions: requiredPermissions } : {})
   }
+}
 
-  for (const [key, channelList] of groups.entries()) {
-    groups.set(key, sortChannels(channelList))
+const voiceParticipantChannelIds = computed<string[]>(() => {
+  const channelIds: string[] = []
+  for (const [channelId, participants] of webrtcStore.channelParticipants.entries()) {
+    if (Array.isArray(participants) && participants.length > 0) {
+      channelIds.push(channelId)
+    }
   }
-
-  return groups
+  return channelIds.sort()
 })
 
-const uncategorizedChannels = computed(() => channelsByCategory.value.get(null) || [])
+const channelListViewInput = computed<ChannelListViewInput>(() => {
+  const currentUser = chatStore.currentUser
+  const currentUserRoles = currentUser ? chatStore.resolveUserServerRoles(currentUser) : []
 
-const getCategoryChannels = (categoryId: string) => channelsByCategory.value.get(categoryId) || []
+  return {
+    categories: chatStore.activeServerCategories.map((category) => ({
+      id: category.id,
+      name: category.name,
+      position: category.position
+    })),
+    channels: chatStore.activeServerChannels.map(toChannelListChannel),
+    roles: chatStore.serverRoles.map((role: ServerRole) => ({
+      id: role.id,
+      key: role.key,
+      name: role.name,
+      permissions: [...role.permissions],
+      position: role.position,
+      isDefault: role.isDefault
+    })),
+    userRoleIds: currentUserRoles.map((role) => role.id),
+    userRoleKeys: currentUserRoles.map((role) => role.key),
+    userPermissions: [...chatStore.currentUserPermissions],
+    isAdmin: chatStore.currentUserIsAdmin,
+    canManageChannels: props.canManageChannels,
+    collapsedCategoryIds: [...collapsedCategoryIds.value],
+    unreadChannelIds: Array.from(chatStore.unreadChannelIds),
+    mentionedChannelIds: [],
+    activeMainPanel: {
+      type: chatStore.activeMainPanel.type,
+      channelId: chatStore.activeMainPanel.channelId
+    },
+    activeVoiceChannelId: webrtcStore.activeVoiceChannelId,
+    voiceParticipantChannelIds: voiceParticipantChannelIds.value,
+    uncategorizedCategoryDeleted: chatStore.uncategorizedCategoryDeleted,
+    connectionId: chatStore.activeConnectionId
+  }
+})
+
+const syncChannelListView = computed<ChannelListView>(() => buildChannelListView(channelListViewInput.value))
+type WorkerChannelListState = {
+  generation: number
+  connectionId: string | null
+  view: ChannelListView
+}
+const workerChannelListView = shallowRef<WorkerChannelListState | null>(null)
+const isWorkerChannelListAvailable = ref(isChannelListWorkerAvailable())
+const channelListWorkerRequestGeneration = ref(0)
+let isChannelListSidebarUnmounted = false
+let workerChannelListConnectionId: string | null = null
+
+watch(
+  channelListViewInput,
+  (input) => {
+    const requestGeneration = ++channelListWorkerRequestGeneration.value
+    const connectionId = input.connectionId ?? null
+    if (workerChannelListConnectionId !== connectionId) {
+      workerChannelListConnectionId = connectionId
+      workerChannelListView.value = null
+    }
+    if (!isWorkerChannelListAvailable.value) {
+      return
+    }
+    void computeChannelListViewInWorker(input)
+      .then((view) => {
+        if (isChannelListSidebarUnmounted || requestGeneration !== channelListWorkerRequestGeneration.value) {
+          return
+        }
+        workerChannelListView.value = {
+          generation: requestGeneration,
+          connectionId,
+          view
+        }
+      })
+      .catch(() => {
+        if (isChannelListSidebarUnmounted || requestGeneration !== channelListWorkerRequestGeneration.value) {
+          return
+        }
+        isWorkerChannelListAvailable.value = false
+        workerChannelListView.value = null
+      })
+  },
+  { immediate: true }
+)
+
+const channelListView = computed<ChannelListView>(() => {
+  const currentConnectionId = chatStore.activeConnectionId ?? null
+  const workerState = workerChannelListView.value
+  if (
+    isWorkerChannelListAvailable.value
+    && workerState
+    && workerState.generation === channelListWorkerRequestGeneration.value
+    && workerState.connectionId === currentConnectionId
+  ) {
+    return workerState.view
+  }
+  return syncChannelListView.value
+})
+
+const getCategoryChannelCount = (categoryId: string | null) => {
+  if (!categoryId) {
+    return channelListView.value.uncategorized.totalChannelCount
+  }
+  return channelListView.value.categories.find((category) => category.id === categoryId)?.totalChannelCount ?? 0
+}
 
 const resetDragState = () => {
   draggedChannelId.value = null
@@ -322,7 +376,8 @@ const handleDrop = (targetChannel: Channel) => {
     return
   }
 
-  const targetGroup = sortChannels(chatStore.activeServerChannels.filter((channel) => channel.category_id === targetChannel.category_id))
+  const targetCategoryId = targetChannel.category_id ?? null
+  const targetGroup = sortChannels(chatStore.activeServerChannels.filter((channel) => (channel.category_id ?? null) === targetCategoryId))
   const targetIndex = targetGroup.findIndex((channel) => channel.id === targetChannel.id)
 
   if (targetIndex === -1) {
@@ -330,7 +385,7 @@ const handleDrop = (targetChannel: Channel) => {
     return
   }
 
-  const updates = buildReorderPayload(sourceChannel, targetChannel.category_id ?? null, targetIndex)
+  const updates = buildReorderPayload(sourceChannel, targetCategoryId, targetIndex)
   chatStore.reorderChannels(updates)
   resetDragState()
 }
@@ -412,15 +467,9 @@ const handleCategoryHeaderDragOver = (event: DragEvent, categoryId: string) => {
 
 const isDragTarget = (channelId: string) => dragOverChannelId.value === channelId
 
-const channelRowClass = (channel: Channel) => {
-  const baseClass = isChannelActive(channel)
-    ? 'bg-zinc-800/80 text-white shadow-xs'
-    : isChannelUnread(channel)
-      ? 'text-white hover:bg-zinc-900/80'
-      : 'hover:bg-zinc-900/60 text-zinc-400 hover:text-zinc-300'
-
+const channelRowClass = (channel: ChannelListViewChannel) => {
   return [
-    baseClass,
+    channel.baseRowClass,
     props.canManageChannels ? 'admin-draggable-channel' : '',
     draggedChannelId.value === channel.id ? 'opacity-60' : '',
     isDragTarget(channel.id) ? 'ring-1 ring-indigo-400/70 bg-zinc-900/90' : ''
@@ -663,34 +712,13 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  isChannelListSidebarUnmounted = true
+  channelListWorkerRequestGeneration.value += 1
+  workerChannelListView.value = null
   document.removeEventListener('click', handleClickOutside)
   window.removeEventListener('resize', updateUserStatusMenuPosition)
   window.removeEventListener('resize', updateVoiceMemberMenuPosition)
 })
-
-const isChannelActive = (channel: Channel) => {
-  if (channel.type === 'text' || channel.type === 'rss') {
-    return chatStore.activeMainPanel.type === 'text' && chatStore.activeMainPanel.channelId === channel.id
-  }
-
-  if (channel.type === 'folder') {
-    return chatStore.activeMainPanel.type === 'folder' && chatStore.activeMainPanel.channelId === channel.id
-  }
-
-  if (channel.type === 'voice' || channel.type === 'drive') {
-    return chatStore.activeMainPanel.type === 'voice' && chatStore.activeMainPanel.channelId === channel.id
-  }
-
-  return false
-}
-
-const isChannelUnread = (channel: Channel) => {
-  if (channel.type !== 'text' && channel.type !== 'rss') {
-    return false
-  }
-
-  return chatStore.unreadChannelIds.has(channel.id)
-}
 
 const handleChannelClick = (channel: Channel) => {
   if (channel.type === 'text' || channel.type === 'rss' || channel.type === 'folder') {
@@ -756,11 +784,11 @@ const canDeleteCategoryFromContextMenu = computed(() => {
   }
 
   if (contextMenuCategoryId.value) {
-    return getCategoryChannels(contextMenuCategoryId.value).length === 0
+    return getCategoryChannelCount(contextMenuCategoryId.value) === 0
   }
 
   if (contextMenuUncategorized.value) {
-    return uncategorizedChannels.value.length === 0
+    return channelListView.value.uncategorized.totalChannelCount === 0
   }
 
   return false
@@ -794,9 +822,7 @@ const deleteCategoryFromContextMenu = () => {
 
   if (!isUncategorized && (!categoryId || !categoryName)) return
 
-  const categoryChannelCount = isUncategorized
-    ? uncategorizedChannels.value.length
-    : getCategoryChannels(categoryId as string).length
+  const categoryChannelCount = getCategoryChannelCount(isUncategorized ? null : categoryId as string)
 
   if (categoryChannelCount > 0) {
     contextMenuVisible.value = false
@@ -867,7 +893,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
 
       <div class="channel-scroll min-h-0 flex-1 overflow-auto p-3 space-y-1 custom-scrollbar" @contextmenu.prevent="openChannelListContextMenu">
         <div
-          v-for="category in chatStore.activeServerCategories"
+          v-for="category in channelListView.categories"
           :key="category.id"
           class="mb-4 rounded-lg transition-colors"
           :class="[(dragOverCategoryId === category.id ? 'bg-zinc-900/50 ring-1 ring-indigo-400/60' : ''), (dragOverCategoryTargetId === category.id ? 'ring-1 ring-amber-400/70' : '')]"
@@ -885,7 +911,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
             @dragend="handleDragEnd"
             @contextmenu.stop.prevent="openCategoryContextMenu($event, category.id)">
             <div class="flex items-center text-xs font-bold text-zinc-500 group-hover:text-zinc-300 uppercase tracking-widest transition-colors">
-              <ChevronDown v-if="!isCategoryCollapsed(category.id)" class="w-3 h-3 mr-1" />
+              <ChevronDown v-if="!category.isCollapsed" class="w-3 h-3 mr-1" />
               <ChevronRight v-else class="w-3 h-3 mr-1" />
               {{ category.name }}
             </div>
@@ -894,10 +920,10 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
             </button>
           </div>
 
-          <template v-if="shouldShowCategoryChannels(category.id)">
-            <div v-for="channel in getCategoryChannels(category.id)" :key="channel.id">
+          <template v-if="category.showChannels">
+            <div v-for="channel in category.channels" :key="channel.id">
             <div
-              v-if="shouldRenderChannelInCategory(category.id, channel.id)"
+              v-if="channel.isRendered"
               class="relative flex items-center px-2 py-1.5 rounded-lg cursor-pointer group mb-[2px] transition-colors"
               :class="channelRowClass(channel)"
               :draggable="canManageChannels"
@@ -908,11 +934,11 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               @dragend="handleDragEnd"
               @contextmenu.stop.prevent="openChannelContextMenu($event, channel)"
             >
-              <div v-if="isChannelUnread(channel)" class="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-white"></div>
-              <Hash v-if="channel.type === 'text'" class="w-5 h-5 mr-1.5" :class="isChannelActive(channel) || isChannelUnread(channel) ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-300'" />
-              <Rss v-else-if="channel.type === 'rss'" class="w-5 h-5 mr-1.5" :class="isChannelActive(channel) || isChannelUnread(channel) ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-300'" />
-              <Folder v-else-if="channel.type === 'folder'" class="w-5 h-5 mr-1.5" :class="isChannelActive(channel) ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-300'" />
-              <Car v-else-if="channel.type === 'drive'" class="w-5 h-5 mr-1.5" :class="isChannelActive(channel) ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-300'" title="Drive Together" />
+              <div v-if="channel.showUnreadIndicator" class="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-white"></div>
+              <Hash v-if="channel.type === 'text'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
+              <Rss v-else-if="channel.type === 'rss'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
+              <Folder v-else-if="channel.type === 'folder'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
+              <Car v-else-if="channel.type === 'drive'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" title="Drive Together" />
               <Volume2 v-else class="w-5 h-5 mr-1.5 text-zinc-400 group-hover:text-zinc-300" />
               <span class="truncate font-medium">{{ channel.name }}</span>
               <CallDurationLabel
@@ -922,7 +948,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               />
             </div>
 
-              <div v-if="shouldShowVoiceParticipants(channel)" class="pl-8 pr-2 pb-2 pt-1 space-y-1">
+              <div v-if="channel.showVoiceParticipants" class="pl-8 pr-2 pb-2 pt-1 space-y-1">
               <div
                 v-for="participant in webrtcStore.channelParticipants.get(channel.id)"
                 :key="participant.id"
@@ -956,7 +982,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
         </div>
 
         <div
-          v-if="!chatStore.uncategorizedCategoryDeleted || uncategorizedChannels.length > 0"
+          v-if="channelListView.uncategorized.showSection"
           class="mb-4 rounded-lg transition-colors"
           :class="dragOverUncategorized ? 'bg-zinc-900/50 ring-1 ring-indigo-400/60' : ''"
           @dragover="handleCategoryDragOver($event, null)"
@@ -970,7 +996,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
             </button>
           </div>
 
-          <div v-for="channel in uncategorizedChannels" :key="channel.id">
+          <div v-for="channel in channelListView.uncategorized.channels" :key="channel.id">
             <div
               class="relative flex items-center px-2 py-1.5 rounded-lg cursor-pointer group mb-[2px] transition-colors"
               :class="channelRowClass(channel)"
@@ -982,11 +1008,11 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               @dragend="handleDragEnd"
               @contextmenu.stop.prevent="openChannelContextMenu($event, channel)"
             >
-              <div v-if="isChannelUnread(channel)" class="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-white"></div>
-              <Hash v-if="channel.type === 'text'" class="w-5 h-5 mr-1.5" :class="isChannelActive(channel) || isChannelUnread(channel) ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-300'" />
-              <Rss v-else-if="channel.type === 'rss'" class="w-5 h-5 mr-1.5" :class="isChannelActive(channel) || isChannelUnread(channel) ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-300'" />
-              <Folder v-else-if="channel.type === 'folder'" class="w-5 h-5 mr-1.5" :class="isChannelActive(channel) ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-300'" />
-              <Car v-else-if="channel.type === 'drive'" class="w-5 h-5 mr-1.5" :class="isChannelActive(channel) ? 'text-white' : 'text-zinc-400 group-hover:text-zinc-300'" title="Drive Together" />
+              <div v-if="channel.showUnreadIndicator" class="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-white"></div>
+              <Hash v-if="channel.type === 'text'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
+              <Rss v-else-if="channel.type === 'rss'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
+              <Folder v-else-if="channel.type === 'folder'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" />
+              <Car v-else-if="channel.type === 'drive'" class="w-5 h-5 mr-1.5" :class="channel.iconClass" title="Drive Together" />
               <Volume2 v-else class="w-5 h-5 mr-1.5 text-zinc-400 group-hover:text-zinc-300" />
               <span class="truncate font-medium">{{ channel.name }}</span>
               <CallDurationLabel
@@ -996,7 +1022,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               />
             </div>
 
-            <div v-if="shouldShowVoiceParticipants(channel)" class="pl-8 pr-2 pb-2 pt-1 space-y-1">
+            <div v-if="channel.showVoiceParticipants" class="pl-8 pr-2 pb-2 pt-1 space-y-1">
               <div
                 v-for="participant in webrtcStore.channelParticipants.get(channel.id)"
                 :key="participant.id"

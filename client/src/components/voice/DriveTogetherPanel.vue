@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, toRaw, watch } from 'vue'
 import { ArrowLeft, Camera, CameraOff, Car, Crosshair, Flag, Headphones, LocateFixed, MapPin, Mic, MicOff, Navigation, PhoneOff, Route, RotateCw, Search, Trophy, X } from 'lucide-vue-next'
 import type { CircleMarker, LatLngBounds, Map as LeafletMap, Marker as LeafletMarker, Polyline } from 'leaflet'
 import { useChatStore } from '../../stores/chat'
@@ -11,6 +11,8 @@ import { usePhoneLayout } from '../../composables/usePhoneLayout'
 import { useTrackRecording } from '../../composables/useTrackRecording'
 import { useTrackRecordingUploadsStore } from '../../stores/trackRecordingUploads'
 import { DRIVE_SELF_COLOR, getDriveMapCoordinates, getDriveRoute, getRouteHeading, pickDriveColor, rankDriveParticipants, searchDriveDestinations, setDriveDestination, type DriveDestination } from '../../utils/driveNavigation'
+import { projectDriveRoutes, type DriveRouteProjection } from '../../utils/driveGeometry'
+import { clearDriveRoutes, deleteDriveRouteGeometry, disposeDriveGeoWorker, getDriveRouteHeading, isDriveGeoWorkerAvailable, projectDriveRoutesAsync, setDriveRouteGeometry } from '../../utils/driveGeoWorkerClient'
 import { distanceToGate, getTrackHeading, type DriveTrack, type DriveTrackGate } from '../../utils/driveTracks'
 
 const DriveCameraStage = defineAsyncComponent(() => import('./DriveCameraStage.vue'))
@@ -243,28 +245,33 @@ const podiumClasses = [
 ]
 const { routes, routeErrors, isRouting } = useDriveRoutes(chatStore, () => props.channelId,
   () => visibleLocations.value, () => navigationTarget.value, () => isJoined.value, getDriveRoute, () => navigationPersonal.value)
-const renderedStreets = computed(() => {
-  const entries = [...routes.value]
-  const positions = entries.flatMap(([, route]) => route.coordinates.map(([longitude, latitude]) => ({ latitude, longitude })))
-  const coordinates = getDriveMapCoordinates([], navigationTarget.value, positions)
+type RenderedStreets = {
+  target: [number, number] | undefined
+  paths: Map<string, [number, number][]>
+  bounds: [number, number][]
+  centerLongitude: number
+}
+const emptyRenderedStreets = (): RenderedStreets => ({ target: undefined, paths: new Map(), bounds: [], centerLongitude: 0 })
+const streetsFromProjection = (projection: DriveRouteProjection): RenderedStreets => {
   const paths = new Map<string, [number, number][]>()
-  let offset = navigationTarget.value ? 1 : 0
-  for (const [userId, route] of entries) {
-    paths.set(userId, coordinates.slice(offset, offset + route.coordinates.length))
-    offset += route.coordinates.length
+  for (const path of projection.paths) paths.set(path.id, path.coordinates)
+  return {
+    target: projection.target,
+    paths,
+    bounds: projection.bounds,
+    centerLongitude: projection.centerLongitude
   }
-  let minLatitude = Infinity, maxLatitude = -Infinity, minLongitude = Infinity, maxLongitude = -Infinity
-  for (const [latitude, longitude] of coordinates) {
-    minLatitude = Math.min(minLatitude, latitude)
-    maxLatitude = Math.max(maxLatitude, latitude)
-    minLongitude = Math.min(minLongitude, longitude)
-    maxLongitude = Math.max(maxLongitude, longitude)
-  }
-  const bounds: [number, number][] = coordinates.length ? [
-    [minLatitude, minLongitude], [minLatitude, maxLongitude], [maxLatitude, minLongitude], [maxLatitude, maxLongitude]
-  ] : []
-  return { target: coordinates[0], paths, bounds, centerLongitude: coordinates.length ? (minLongitude + maxLongitude) / 2 : 0 }
-})
+}
+const routeGeometryEntries = computed(() => [...routes.value].map(([id, route]) => ({
+  id,
+  coordinates: toRaw(route.coordinates) as [number, number][]
+})))
+const asyncRenderedStreets = shallowRef<RenderedStreets>(emptyRenderedStreets())
+const syncRenderedStreets = computed<RenderedStreets>(() => streetsFromProjection(
+  projectDriveRoutes(navigationTarget.value, routeGeometryEntries.value)
+))
+const useWorkerGeometry = isDriveGeoWorkerAvailable()
+const renderedStreets = computed<RenderedStreets>(() => useWorkerGeometry ? asyncRenderedStreets.value : syncRenderedStreets.value)
 const renderedMap = computed(() => {
   const streets = renderedStreets.value
   const points = visibleLocations.value
@@ -374,6 +381,16 @@ const headingCenter = (point: { latitude: number; longitude: number }, heading: 
   const longitudeOffset = (Math.sin(radians) * offsetMeters) / (111320 * Math.max(0.01, Math.cos(latitude * Math.PI / 180)))
   return [latitude + latitudeOffset, point.longitude + longitudeOffset]
 }
+let routeHeadingSequence = 0
+let routeHeadingKey: string | null = null
+let routeHeadingCoordinates: [number, number][] | null = null
+let retainedRouteHeading: number | null = null
+const clearRouteHeadingState = () => {
+  routeHeadingSequence += 1
+  routeHeadingKey = null
+  routeHeadingCoordinates = null
+  retainedRouteHeading = null
+}
 // Prefer the street route's next waypoint over the noisy GPS compass so the view turns early and holds steady.
 // An active track overrules the destination route so navigation follows the planned line.
 const routeHeading = (point: { latitude: number; longitude: number; speed: number | null }): number | null => {
@@ -387,11 +404,36 @@ const routeHeading = (point: { latitude: number; longitude: number; speed: numbe
   }
   const userId = chatStore.currentUser?.id
   const route = userId ? routes.value.get(userId) : undefined
-  if (route) {
-    const heading = getRouteHeading(point, route.coordinates, lookAhead)
-    if (heading !== null) return heading
+  if (!userId || !route) {
+    if (routeHeadingCoordinates !== null || routeHeadingKey !== null || retainedRouteHeading !== null) clearRouteHeadingState()
+    return driveStore.selfHeading
   }
-  return driveStore.selfHeading
+  const coordinates = toRaw(route.coordinates) as [number, number][]
+  if (routeHeadingCoordinates !== coordinates) {
+    routeHeadingCoordinates = coordinates
+    routeHeadingSequence += 1
+    routeHeadingKey = null
+    retainedRouteHeading = null
+  }
+  const position = { latitude: point.latitude, longitude: point.longitude }
+  if (!isDriveGeoWorkerAvailable()) {
+    routeHeadingSequence += 1
+    routeHeadingKey = null
+    const heading = getRouteHeading(position, coordinates, lookAhead)
+    retainedRouteHeading = heading
+    return heading !== null ? heading : driveStore.selfHeading
+  }
+  const key = `${userId}|${point.latitude}|${point.longitude}|${lookAhead}`
+  if (routeHeadingKey !== key) {
+    routeHeadingKey = key
+    const sequence = ++routeHeadingSequence
+    void getDriveRouteHeading(userId, position, lookAhead).then((heading) => {
+      if (disposed || sequence !== routeHeadingSequence) return
+      retainedRouteHeading = heading
+      syncMap()
+    }).catch(() => {})
+  }
+  return retainedRouteHeading !== null ? retainedRouteHeading : driveStore.selfHeading
 }
 const rotateDirectionArrow = () => {
   if (!directionArrowElement || directionArrowHeading === null) return
@@ -520,6 +562,7 @@ const changeDestination = async (result: DriveDestination | null) => {
 }
 
 const leaveDriveChannel = () => {
+  clearRouteHeadingState()
   webrtcStore.leaveVoiceChannel()
   if (props.phoneLayout) emit('back')
 }
@@ -673,6 +716,63 @@ const syncMap = (forceFit = false) => {
   lastFitSignature = fitSignature
 }
 
+let streetsRequestSequence = 0
+const syncedRouteGeometry = new Map<string, [number, number][]>()
+const refreshRenderedStreets = async () => {
+  const sequence = ++streetsRequestSequence
+  if (!useWorkerGeometry) return
+  const entries = routeGeometryEntries.value
+  if (!entries.length) {
+    const hadRoutes = syncedRouteGeometry.size > 0
+    syncedRouteGeometry.clear()
+    asyncRenderedStreets.value = emptyRenderedStreets()
+    if (hadRoutes) void clearDriveRoutes()
+    if (!disposed) syncMap()
+    return
+  }
+  const entryIds = new Set(entries.map((entry) => entry.id))
+  const pendingUpdates: Promise<unknown>[] = []
+  for (const id of [...syncedRouteGeometry.keys()]) {
+    if (entryIds.has(id)) continue
+    syncedRouteGeometry.delete(id)
+    pendingUpdates.push(deleteDriveRouteGeometry(id))
+  }
+  for (const entry of entries) {
+    if (syncedRouteGeometry.get(entry.id) === entry.coordinates) continue
+    syncedRouteGeometry.set(entry.id, entry.coordinates)
+    pendingUpdates.push(setDriveRouteGeometry(entry.id, entry.coordinates))
+  }
+  if (pendingUpdates.length) await Promise.all(pendingUpdates)
+  if (disposed || sequence !== streetsRequestSequence) return
+  const target = navigationTarget.value
+  const destination = target ? { latitude: target.latitude, longitude: target.longitude } : null
+  const projection = await projectDriveRoutesAsync(destination, entries.map((entry) => entry.id))
+  if (disposed || sequence !== streetsRequestSequence) return
+  asyncRenderedStreets.value = streetsFromProjection(projection)
+  syncMap()
+}
+
+watch([routeGeometryEntries, () => navigationTarget.value?.latitude, () => navigationTarget.value?.longitude], () => {
+  const selfId = chatStore.currentUser?.id
+  const selfRoute = selfId ? routeGeometryEntries.value.find((entry) => entry.id === selfId) : undefined
+  if (!selfRoute) {
+    if (routeHeadingCoordinates !== null || routeHeadingKey !== null || retainedRouteHeading !== null) clearRouteHeadingState()
+  } else if (routeHeadingCoordinates !== null && routeHeadingCoordinates !== selfRoute.coordinates) {
+    clearRouteHeadingState()
+  }
+  void refreshRenderedStreets()
+}, { immediate: true })
+
+watch(isJoined, (joined) => {
+  if (joined) return
+  clearRouteHeadingState()
+  streetsRequestSequence += 1
+  syncedRouteGeometry.clear()
+  asyncRenderedStreets.value = emptyRenderedStreets()
+  void clearDriveRoutes()
+  syncMap()
+})
+
 watch([cameraView, cameraPhoneLayout, isJoined], async ([view, isPhone, joined]) => {
   webrtcStore.setCameraReceivingEnabled(joined && !isPhone && (view === 'split' || view === 'cameras'))
   await nextTick()
@@ -712,6 +812,10 @@ onMounted(async () => {
 })
 onBeforeUnmount(() => {
   disposed = true
+  clearRouteHeadingState()
+  streetsRequestSequence += 1
+  syncedRouteGeometry.clear()
+  disposeDriveGeoWorker()
   stopSplitDrag()
   webrtcStore.setCameraReceivingEnabled(false)
   if (bearingFrame !== null) cancelAnimationFrame(bearingFrame)

@@ -1,3 +1,8 @@
+import {
+  prepareEmojiUrls,
+  serializeEmojiPrewarmCache
+} from './emojiWorkerClient'
+
 const EMOJI_PREWARM_START_DELAY_MS = 1800
 const EMOJI_PREWARM_ITEM_DELAY_MS = 300
 const EMOJI_PREWARM_CONCURRENCY = 2
@@ -9,10 +14,16 @@ const EMOJI_PREWARM_FRAME_WAIT_TIMEOUT_MS = 2000
 const EMOJI_PREWARM_STORAGE_KEY = 'emojiPrewarmCache'
 const EMOJI_PREWARM_STORAGE_VERSION = 1
 const MAX_EMOJI_PREWARM_CACHE_ENTRIES = 5000
+const EMOJI_PREWARM_PERSIST_DEBOUNCE_MS = 1500
 
 let emojiAssetUrlsPromise: Promise<string[]> | null = null
 let emojiPrewarmStarted = false
 let persistedPrewarmedEmojiUrls: Set<string> | null = null
+let persistenceTimerId: number | null = null
+let persistenceInFlight = false
+let persistenceRevision = 0
+let persistedRevision = 0
+let lifecycleFlushAttached = false
 
 type IdleDeadlineLike = {
   didTimeout: boolean
@@ -75,26 +86,128 @@ const readPersistedPrewarmedEmojiUrls = () => {
   return persistedPrewarmedEmojiUrls
 }
 
-const writePersistedPrewarmedEmojiUrls = (urls: Set<string>) => {
+const serializePrewarmedEmojiUrlsSync = (urls: Iterable<string>): string => {
+  const sortedUrls = Array.from(urls).sort()
+  const serializedUrls = MAX_EMOJI_PREWARM_CACHE_ENTRIES > 0
+    ? sortedUrls.slice(-MAX_EMOJI_PREWARM_CACHE_ENTRIES)
+    : []
+  const payload: EmojiPrewarmCacheRecord = {
+    version: EMOJI_PREWARM_STORAGE_VERSION,
+    urls: serializedUrls
+  }
+
+  return JSON.stringify(payload)
+}
+
+const serializePrewarmedEmojiUrls = async (urls: string[]): Promise<string> => {
+  try {
+    const serialized = await serializeEmojiPrewarmCache(urls, MAX_EMOJI_PREWARM_CACHE_ENTRIES)
+    if (typeof serialized === 'string') {
+      return serialized
+    }
+  } catch {
+    // Fall through to main-thread serialization.
+  }
+
+  return serializePrewarmedEmojiUrlsSync(urls)
+}
+
+const writeSerializedPrewarmedEmojiUrls = (serialized: string) => {
   if (typeof window === 'undefined') {
     return
   }
 
   try {
-    const serializedUrls = Array.from(urls).sort().slice(-MAX_EMOJI_PREWARM_CACHE_ENTRIES)
-    const payload: EmojiPrewarmCacheRecord = {
-      version: EMOJI_PREWARM_STORAGE_VERSION,
-      urls: serializedUrls
-    }
-
-    window.localStorage.setItem(EMOJI_PREWARM_STORAGE_KEY, JSON.stringify(payload))
-
-    if (serializedUrls.length !== urls.size) {
-      persistedPrewarmedEmojiUrls = new Set(serializedUrls)
-    }
+    window.localStorage.setItem(EMOJI_PREWARM_STORAGE_KEY, serialized)
   } catch {
     // Ignore storage quota and serialization errors.
   }
+}
+
+const clearPersistenceTimer = () => {
+  if (persistenceTimerId !== null && typeof window !== 'undefined') {
+    window.clearTimeout(persistenceTimerId)
+  }
+  persistenceTimerId = null
+}
+
+const flushPrewarmedEmojiUrls = async (): Promise<void> => {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  if (persistenceInFlight) {
+    if (persistenceTimerId === null) {
+      schedulePersistenceFlush()
+    }
+    return
+  }
+
+  clearPersistenceTimer()
+  if (persistedRevision === persistenceRevision) {
+    return
+  }
+
+  const revision = persistenceRevision
+  const urls = Array.from(readPersistedPrewarmedEmojiUrls())
+  persistenceInFlight = true
+
+  try {
+    const serialized = await serializePrewarmedEmojiUrls(urls)
+    if (persistedRevision >= revision) {
+      return
+    }
+    writeSerializedPrewarmedEmojiUrls(serialized)
+    persistedRevision = revision
+  } finally {
+    persistenceInFlight = false
+    if (persistedRevision < persistenceRevision && persistenceTimerId === null) {
+      schedulePersistenceFlush()
+    }
+  }
+}
+
+const flushPrewarmedEmojiUrlsSync = () => {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  clearPersistenceTimer()
+  if (persistedRevision === persistenceRevision) {
+    return
+  }
+
+  const revision = persistenceRevision
+  const urls = Array.from(readPersistedPrewarmedEmojiUrls())
+  writeSerializedPrewarmedEmojiUrls(serializePrewarmedEmojiUrlsSync(urls))
+  persistedRevision = revision
+}
+
+const handlePersistencePageHide = () => {
+  flushPrewarmedEmojiUrlsSync()
+}
+
+const attachLifecycleFlushListeners = () => {
+  if (lifecycleFlushAttached || typeof window === 'undefined') {
+    return
+  }
+
+  lifecycleFlushAttached = true
+  window.addEventListener('pagehide', handlePersistencePageHide)
+  window.addEventListener('beforeunload', handlePersistencePageHide)
+}
+
+const schedulePersistenceFlush = () => {
+  if (typeof window === 'undefined') {
+    return
+  }
+
+  attachLifecycleFlushListeners()
+  clearPersistenceTimer()
+  persistenceTimerId = window.setTimeout(() => {
+    persistenceTimerId = null
+    void flushPrewarmedEmojiUrls()
+  }, EMOJI_PREWARM_PERSIST_DEBOUNCE_MS)
 }
 
 const markEmojiPrewarmed = (assetUrl: string) => {
@@ -104,10 +217,11 @@ const markEmojiPrewarmed = (assetUrl: string) => {
   }
 
   prewarmedUrls.add(assetUrl)
-  writePersistedPrewarmedEmojiUrls(prewarmedUrls)
+  persistenceRevision += 1
+  schedulePersistenceFlush()
 }
 
-const getEmojiAssetUrls = async (): Promise<string[]> => {
+const fetchEmojiAssetUrlsMainThread = async (): Promise<string[]> => {
   if (!emojiAssetUrlsPromise) {
     emojiAssetUrlsPromise = (async () => {
       const response = await fetch(EMOJI_PREWARM_MANIFEST_PATH, {
@@ -128,6 +242,20 @@ const getEmojiAssetUrls = async (): Promise<string[]> => {
   }
 
   return emojiAssetUrlsPromise
+}
+
+const getEmojiAssetUrls = async (prewarmedUrls: ReadonlySet<string>): Promise<string[]> => {
+  try {
+    const workerAssetUrls = await prepareEmojiUrls(Array.from(prewarmedUrls))
+    if (Array.isArray(workerAssetUrls) && workerAssetUrls.every((url) => typeof url === 'string')) {
+      return workerAssetUrls
+    }
+  } catch {
+    // Fall through to main-thread manifest loading.
+  }
+
+  const assetUrls = await fetchEmojiAssetUrlsMainThread()
+  return assetUrls.filter((assetUrl) => !prewarmedUrls.has(assetUrl))
 }
 
 const delay = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms))
@@ -249,8 +377,7 @@ const runEmojiPrewarm = async () => {
   await delay(EMOJI_PREWARM_START_DELAY_MS)
 
   const prewarmedUrls = readPersistedPrewarmedEmojiUrls()
-  const assetUrls = (await getEmojiAssetUrls().catch(() => []))
-    .filter((assetUrl) => !prewarmedUrls.has(assetUrl))
+  const assetUrls = await getEmojiAssetUrls(prewarmedUrls).catch(() => [])
 
   let nextIndex = 0
   const workers = Array.from({ length: EMOJI_PREWARM_CONCURRENCY }, async () => {

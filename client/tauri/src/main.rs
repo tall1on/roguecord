@@ -4,30 +4,162 @@ use std::{
     env,
     fs::OpenOptions,
     io::Write,
+    sync::atomic::{AtomicBool, Ordering},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
-use tauri::Manager;
+use tauri::{
+    menu::{Menu, MenuItem},
+    tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    Manager, WindowEvent,
+};
 use tauri_plugin_updater::UpdaterExt;
+
+#[cfg(windows)]
+use tauri_plugin_autostart::ManagerExt;
 
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
 const UPDATE_LOG_LIMIT_BYTES: u64 = 256 * 1024;
+const MAIN_WINDOW_LABEL: &str = "main";
+const TRAY_ICON_ID: &str = "main-tray";
+const TRAY_SHOW_ID: &str = "show";
+const TRAY_QUIT_ID: &str = "quit";
+const START_MINIMIZED_ARG: &str = "--minimized";
+
+static QUITTING: AtomicBool = AtomicBool::new(false);
+static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     // On CachyOS (and other Linux distros using WebKitGTK), disable the
     // DMA-BUF renderer to avoid rendering issues with certain GPU drivers.
     std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
 
-    tauri::Builder::default()
+    let start_minimized = env::args().any(|arg| arg == START_MINIMIZED_ARG);
+
+    let app = tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if args.iter().any(|arg| arg == START_MINIMIZED_ARG) {
+                return;
+            }
+            show_main_window(app);
+        }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .setup(|app| {
+        .plugin(tauri_plugin_autostart::init(
+            tauri_plugin_autostart::MacosLauncher::LaunchAgent,
+            Some(vec![START_MINIMIZED_ARG]),
+        ))
+        .setup(move |app| {
+            let tray_available = match setup_tray(app) {
+                Ok(()) => {
+                    TRAY_AVAILABLE.store(true, Ordering::SeqCst);
+                    true
+                }
+                Err(error) => {
+                    eprintln!("[roguecord] failed to set up tray icon: {error}");
+                    false
+                }
+            };
+            register_window_handlers(app);
+            enable_autostart(app);
+
+            if !start_minimized || !tray_available {
+                show_main_window(app.handle());
+            }
+
             spawn_update_check(app.handle().clone());
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .expect("error while running tauri application");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen { .. } = event {
+            show_main_window(app_handle);
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
+    });
 }
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(app, TRAY_SHOW_ID, "Show", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, TRAY_QUIT_ID, "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ICON_ID)
+        .tooltip("Roguecord")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            TRAY_SHOW_ID => show_main_window(app),
+            TRAY_QUIT_ID => quit_app(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+
+    builder.build(app)?;
+    Ok(())
+}
+
+fn register_window_handlers(app: &tauri::App) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+
+    let window_for_hide = window.clone();
+    window.on_window_event(move |event| {
+        if let WindowEvent::CloseRequested { api, .. } = event {
+            if QUITTING.load(Ordering::SeqCst) || !TRAY_AVAILABLE.load(Ordering::SeqCst) {
+                return;
+            }
+            api.prevent_close();
+            let _ = window_for_hide.hide();
+        }
+    });
+}
+
+fn show_main_window(app: &tauri::AppHandle) {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) else {
+        return;
+    };
+    let _ = window.show();
+    let _ = window.unminimize();
+    let _ = window.set_focus();
+}
+
+fn quit_app(app: &tauri::AppHandle) {
+    QUITTING.store(true, Ordering::SeqCst);
+    app.exit(0);
+}
+
+#[cfg(windows)]
+fn enable_autostart(app: &tauri::App) {
+    if cfg!(debug_assertions) && env::var_os("ROGUECORD_ENABLE_AUTOSTART").is_none() {
+        return;
+    }
+    let autolaunch = app.autolaunch();
+    if let Err(error) = autolaunch.enable() {
+        eprintln!("[roguecord] failed to enable autostart: {error}");
+    }
+}
+
+#[cfg(not(windows))]
+fn enable_autostart(_app: &tauri::App) {}
 
 fn spawn_update_check(app: tauri::AppHandle) {
     if cfg!(debug_assertions) && env::var_os("ROGUECORD_UPDATE_CHECK").is_none() {

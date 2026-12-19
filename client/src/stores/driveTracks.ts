@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia';
-import { computed, onScopeDispose, ref } from 'vue';
+import { computed, onScopeDispose, ref, shallowRef, toRaw, watch } from 'vue';
 import { useChatStore } from './chat';
 import { useDriveStore } from './drive';
 import {
@@ -12,13 +12,18 @@ import {
   saveDriveTrack,
   trackGates,
   voteDriveTrack,
-  type DriveTrack,
   type DriveTrackGate,
   type DriveTrackInput,
   type DriveTrackLeaderboardEntry,
   type DriveTrackRun,
   type DriveTrackVote
 } from '../utils/driveTracks';
+import { mergeDriveTrackLeaderboardEntries, sortDriveTracks, type DriveTrack } from '../utils/driveTracksCore';
+import {
+  isDriveTracksWorkerAvailable,
+  mergeLeaderboardInWorker,
+  sortDriveTracksInWorker
+} from '../utils/driveTracksWorkerClient';
 
 const channelKey = (connectionId: string | null, channelId: string): string => `${connectionId ?? ''}:${channelId}`;
 type DriveTrackLeaderboardView = {
@@ -32,11 +37,25 @@ type DriveTrackLeaderboardViews = Partial<Record<'best' | 'all', DriveTrackLeade
 
 const emptyLeaderboardView = (): DriveTrackLeaderboardView => ({ entries: [], total: 0, hasMore: false, loading: false, loadingMore: false });
 
-const mergeLeaderboardEntries = (
+const mergeLeaderboardEntriesAsync = async (
   existing: readonly DriveTrackLeaderboardEntry[], incoming: readonly DriveTrackLeaderboardEntry[]
-): DriveTrackLeaderboardEntry[] => {
-  const seen = new Set(existing.map((entry) => entry.run_id));
-  return [...existing, ...incoming.filter((entry) => !seen.has(entry.run_id))];
+): Promise<DriveTrackLeaderboardEntry[]> => {
+  if (isDriveTracksWorkerAvailable()) {
+    try {
+      return await mergeLeaderboardInWorker(
+        existing.map((entry) => toRaw(entry)), incoming.map((entry) => toRaw(entry))
+      );
+    } catch (_error) {
+      // Fall back to the synchronous merge when the worker fails.
+    }
+  }
+  return mergeDriveTrackLeaderboardEntries(existing, incoming);
+};
+
+const plainTrack = (track: DriveTrack): DriveTrack => {
+  const raw = toRaw(track);
+  const payload = toRaw(raw.payload);
+  return payload === raw.payload ? raw : { ...raw, payload };
 };
 
 export const useDriveTracksStore = defineStore('driveTracks', () => {
@@ -52,8 +71,34 @@ export const useDriveTracksStore = defineStore('driveTracks', () => {
   const lastError = ref<string | null>(null);
   const pending = new Map<string, AbortController>();
   const pendingLeaderboards = new Map<string, AbortController>();
+  const sortedTrackCache = shallowRef<{ rawSource: Map<string, DriveTrack>; tracks: DriveTrack[] } | null>(null);
+  let trackSortSequence = 0;
 
-  const trackList = computed(() => [...tracks.value.values()].sort((a, b) => (b.up - b.down) - (a.up - a.down) || b.updated_at - a.updated_at));
+  const trackList = computed(() => {
+    const source = tracks.value;
+    const cached = sortedTrackCache.value;
+    if (cached && cached.rawSource === toRaw(source)) return cached.tracks;
+    return sortDriveTracks([...source.values()]);
+  });
+
+  const scheduleTrackSort = (source: Map<string, DriveTrack>): void => {
+    const sequence = ++trackSortSequence;
+    const rawSource = toRaw(source);
+    if (!isDriveTracksWorkerAvailable()) return;
+    const input = [...rawSource.values()].map(plainTrack);
+    void sortDriveTracksInWorker(input).then(
+      (sorted) => {
+        if (sequence !== trackSortSequence || toRaw(tracks.value) !== rawSource) return;
+        sortedTrackCache.value = { rawSource, tracks: sorted };
+      },
+      () => {
+        // The computed track list keeps using the synchronous fallback ordering.
+      }
+    );
+  };
+
+  watch(tracks, scheduleTrackSort, { immediate: true });
+  onScopeDispose(() => { trackSortSequence += 1; });
 
   const load = async (): Promise<void> => {
     pending.get('list')?.abort();
@@ -143,9 +188,13 @@ export const useDriveTracksStore = defineStore('driveTracks', () => {
     lastError.value = null;
     try {
       const page = await getDriveTrackLeaderboard(chatStore, trackId, controller.signal, { allTimes, offset });
-      if (pendingLeaderboards.get(requestKey) !== controller) return;
+      if (controller.signal.aborted || pendingLeaderboards.get(requestKey) !== controller) return;
       const existing = leaderboardView(trackId, allTimes);
-      const entries = offset === 0 ? page.entries : mergeLeaderboardEntries(existing.entries, page.entries);
+      let entries = page.entries;
+      if (offset > 0) {
+        entries = await mergeLeaderboardEntriesAsync(existing.entries, page.entries);
+        if (controller.signal.aborted || pendingLeaderboards.get(requestKey) !== controller) return;
+      }
       updateLeaderboardView(trackId, allTimes, () => ({ entries, total: page.total, hasMore: page.hasMore, loading: false, loadingMore: false }));
     } catch (error) {
       if (pendingLeaderboards.get(requestKey) !== controller || (error as Error)?.name === 'AbortError') return;

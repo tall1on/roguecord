@@ -1,5 +1,8 @@
+import { imageBlobToDataUrl } from './imageWorkerClient';
+
 const SERVER_ICON_CACHE_STORAGE_KEY = 'serverIconCache';
 const MAX_SERVER_ICON_CACHE_ENTRIES = 100;
+const SERVER_ICON_CACHE_MAX_SIDE = 128;
 
 export interface CachedServerIconEntry {
   sourceUrl: string;
@@ -84,19 +87,31 @@ const pruneServerIconCache = (cache: ServerIconCacheRecord) => {
   return nextCache;
 };
 
-const fileToDataUrl = (file: Blob) => new Promise<string>((resolve, reject) => {
-  const reader = new FileReader();
-  reader.onload = () => {
-    if (typeof reader.result === 'string') {
-      resolve(reader.result);
-      return;
-    }
+type PendingServerIconCache = {
+  normalizedSourceUrl: string;
+  promise: Promise<CachedServerIconEntry | null>;
+  invalidated: boolean;
+};
 
-    reject(new Error('Failed to read server icon as data URL'));
-  };
-  reader.onerror = () => reject(reader.error || new Error('Failed to read server icon as data URL'));
-  reader.readAsDataURL(file);
-});
+const inFlightServerIconCaches = new Map<string, PendingServerIconCache>();
+
+const cleanupInFlightServerIconCache = (connectionId: string, pending: PendingServerIconCache) => {
+  if (inFlightServerIconCaches.get(connectionId) === pending) {
+    inFlightServerIconCaches.delete(connectionId);
+  }
+};
+
+const invalidateInFlightServerIconCache = (connectionId: string, pending?: PendingServerIconCache) => {
+  if (pending) {
+    pending.invalidated = true;
+  }
+  if (!pending || inFlightServerIconCaches.get(connectionId) === pending) {
+    inFlightServerIconCaches.delete(connectionId);
+  }
+};
+
+const isCurrentInFlightServerIconCache = (connectionId: string, pending: PendingServerIconCache) =>
+  !pending.invalidated && inFlightServerIconCaches.get(connectionId) === pending;
 
 export const getCachedServerIcon = (connectionId: string | null | undefined) => {
   if (!connectionId) {
@@ -107,13 +122,11 @@ export const getCachedServerIcon = (connectionId: string | null | undefined) => 
   return cache[connectionId] || null;
 };
 
-export const cacheServerIcon = async (connectionId: string | null | undefined, sourceUrl: string | null | undefined) => {
-  if (!connectionId || !sourceUrl || /^data:/i.test(sourceUrl)) {
-    return null;
-  }
-
-  const normalizedSourceUrl = normalizeCacheableServerIconUrl(sourceUrl);
-
+const fetchAndCacheServerIcon = async (
+  connectionId: string,
+  normalizedSourceUrl: string,
+  pending: PendingServerIconCache
+) => {
   try {
     const response = await fetch(normalizedSourceUrl, {
       cache: 'force-cache',
@@ -124,7 +137,13 @@ export const cacheServerIcon = async (connectionId: string | null | undefined, s
       throw new Error(`Server icon request failed with status ${response.status}`);
     }
 
-    const dataUrl = await fileToDataUrl(await response.blob());
+    const dataUrl = await imageBlobToDataUrl(await response.blob(), {
+      maxSide: SERVER_ICON_CACHE_MAX_SIDE
+    });
+    if (!isCurrentInFlightServerIconCache(connectionId, pending)) {
+      return null;
+    }
+
     const nextEntry: CachedServerIconEntry = {
       sourceUrl: normalizedSourceUrl,
       dataUrl,
@@ -136,14 +155,50 @@ export const cacheServerIcon = async (connectionId: string | null | undefined, s
     writeServerIconCache(pruneServerIconCache(cache));
     return nextEntry;
   } catch {
+    if (!isCurrentInFlightServerIconCache(connectionId, pending)) {
+      return null;
+    }
     return getCachedServerIcon(connectionId);
   }
+};
+
+export const cacheServerIcon = async (connectionId: string | null | undefined, sourceUrl: string | null | undefined) => {
+  if (!connectionId) {
+    return null;
+  }
+
+  if (!sourceUrl || /^data:/i.test(sourceUrl)) {
+    invalidateInFlightServerIconCache(connectionId, inFlightServerIconCaches.get(connectionId));
+    return null;
+  }
+
+  const normalizedSourceUrl = normalizeCacheableServerIconUrl(sourceUrl);
+  const existing = inFlightServerIconCaches.get(connectionId);
+  if (existing && !existing.invalidated && existing.normalizedSourceUrl === normalizedSourceUrl) {
+    return existing.promise;
+  }
+  if (existing) {
+    invalidateInFlightServerIconCache(connectionId, existing);
+  }
+
+  const pending: PendingServerIconCache = {
+    normalizedSourceUrl,
+    promise: Promise.resolve(null),
+    invalidated: false
+  };
+  inFlightServerIconCaches.set(connectionId, pending);
+  pending.promise = fetchAndCacheServerIcon(connectionId, normalizedSourceUrl, pending).finally(() => {
+    cleanupInFlightServerIconCache(connectionId, pending);
+  });
+  return pending.promise;
 };
 
 export const removeCachedServerIcon = (connectionId: string | null | undefined) => {
   if (!connectionId) {
     return;
   }
+
+  invalidateInFlightServerIconCache(connectionId, inFlightServerIconCaches.get(connectionId));
 
   const cache = readServerIconCache();
   if (!cache[connectionId]) {

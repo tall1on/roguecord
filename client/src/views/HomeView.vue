@@ -1,10 +1,26 @@
 <script setup lang="ts">
-import { defineAsyncComponent, ref, computed, watch, nextTick, onMounted, onBeforeUnmount, type Component, type ComponentPublicInstance } from 'vue'
+import { defineAsyncComponent, ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount, type Component, type ComponentPublicInstance } from 'vue'
 import { Archive, Code2, File, FileText, Film, Folder, Image, Music2, Reply, Trash2, X } from 'lucide-vue-next'
 import { EmojiPicker } from 'vue3-twemoji-picker-final'
 import AppAvatar from '../components/common/AppAvatar.vue'
-import { useChatStore, type Message, type MessageEmbed, type FolderChannelFile, type MessageAttachment, type MessageReaction, type MessageReplyReference } from '../stores/chat'
+import { useChatStore, type Message, type FolderChannelFile } from '../stores/chat'
 import { useWebRtcStore } from '../stores/webrtc'
+import {
+  buildMessageViewEntries,
+  createChatViewRoleContext,
+  formatFileSize,
+  formatTime,
+  getFolderFileCategory,
+  getFolderFileIconClass,
+  getReplyAuthorName,
+  getReplyPreviewText,
+  toChatViewMessage,
+  type ChatViewEntry,
+  type ChatViewMessageEntry,
+  type ChatViewMessagesInput,
+  type FolderFileCategory
+} from '../utils/chatViewCore'
+import { computeMessagesViewInWorker, isChatViewWorkerAvailable } from '../utils/chatViewWorkerClient'
 import {
   CAMERA_STREAM_FPS_OPTIONS,
   CAMERA_STREAM_RESOLUTION_OPTIONS,
@@ -374,8 +390,9 @@ const canReplyToMessage = (message: Message) => {
   return Boolean(activeTextChannel.value) && !isReadOnlyRssChannel.value && message.channel_id === activeTextChannel.value?.id
 }
 
-const openMessageContextMenu = (event: MouseEvent, message: Message) => {
-  if (!canDeleteMessage(message) && !canReplyToMessage(message) && !canReactToMessage(message)) {
+const openMessageContextMenu = (event: MouseEvent, messageId: string) => {
+  const message = chatStore.activeChannelMessages.find((entry) => entry.id === messageId) || null
+  if (!message || (!canDeleteMessage(message) && !canReplyToMessage(message) && !canReactToMessage(message))) {
     closeMessageContextMenu()
     return
   }
@@ -405,15 +422,16 @@ const toggleMessageReaction = (message: Message, emoji: string) => {
   chatStore.toggleMessageReaction(message.channel_id, message.id, emoji)
 }
 
+const toggleMessageReactionForEntry = (entry: ChatViewMessageEntry, emoji: string) => {
+  if (!activeTextChannel.value || isReadOnlyRssChannel.value || entry.channelId !== activeTextChannel.value.id) return
+  chatStore.toggleMessageReaction(entry.channelId, entry.messageId, emoji)
+}
+
 const toggleReactionFromContextMenu = (emoji: string) => {
   const message = messageContextMenu.value.message
   if (!message) return
   toggleMessageReaction(message, emoji)
   closeMessageContextMenu()
-}
-
-const getMessageReactions = (message: Message): MessageReaction[] => {
-  return Array.isArray(message.reactions) ? message.reactions : []
 }
 
 const startReplyFromContextMenu = () => {
@@ -720,187 +738,6 @@ const getAvatarBadgeType = (userId: string, showPresence: boolean): AvatarBadgeT
   return showPresence ? 'presence' : null
 }
 
-const escapeHtml = (value: string) => value
-  .replace(/&/g, '&amp;')
-  .replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;')
-  .replace(/\"/g, '&quot;')
-  .replace(/'/g, '&#39;')
-
-const TRAILING_PUNCTUATION_REGEX = /[),.;:!?\]]+$/
-const URL_REGEX = /(https?:\/\/[^\s<]+)/gi
-
-const formatMessageContentWithLinks = (content: string) => {
-  const escaped = escapeHtml(content)
-
-  return escaped.replace(URL_REGEX, (rawUrl) => {
-    const trailing = rawUrl.match(TRAILING_PUNCTUATION_REGEX)?.[0] || ''
-    const url = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl
-
-    if (!url) {
-      return rawUrl
-    }
-
-    return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-blue-400 hover:text-blue-300 underline break-all">${url}</a>${trailing}`
-  })
-}
-
-const normalizeHost = (host: string) => host.toLowerCase().replace(/^www\./, '').replace(/^m\./, '')
-
-const getMessageEmbeds = (message: Message): MessageEmbed[] => {
-  return Array.isArray(message.embeds) ? message.embeds : []
-}
-
-const SUPPRESSED_LINK_EMBED_TYPES = new Set<MessageEmbed['type']>(['spotify', 'youtube'])
-
-const EMBED_TYPES_WITHOUT_FALLBACK_LINK = new Set<MessageEmbed['type']>(['spotify', 'youtube', 'twitch', 'x'])
-
-const getXPostMeta = (embed: MessageEmbed) => {
-  if (embed.type !== 'x') {
-    return null
-  }
-
-  try {
-    const parsed = new URL(embed.url)
-    const pathParts = parsed.pathname.split('/').filter(Boolean)
-    if (pathParts.length < 3 || pathParts[1]?.toLowerCase() !== 'status') {
-      return null
-    }
-
-    const username = pathParts[0] || ''
-    const postId = pathParts[2] || ''
-    if (!username || !postId) {
-      return null
-    }
-
-    return {
-      username: embed.authorUsername || username,
-      postId,
-      authorName: embed.authorName || null
-    }
-  } catch {
-    return null
-  }
-}
-
-const getXEmbedMediaSrc = (embed: MessageEmbed) => {
-  if (embed.type !== 'x') {
-    return null
-  }
-
-  if (embed.mediaType === 'image' && embed.mediaUrl) {
-    return embed.mediaUrl
-  }
-
-  if (embed.mediaThumbnailUrl) {
-    return embed.mediaThumbnailUrl
-  }
-
-  return embed.thumbnailUrl || null
-}
-
-const getSuppressedEmbedUrls = (message: Message): Set<string> => {
-  const suppressedUrls = new Set<string>()
-
-  for (const embed of getMessageEmbeds(message)) {
-    if (!SUPPRESSED_LINK_EMBED_TYPES.has(embed.type) || !embed.url) {
-      continue
-    }
-
-    suppressedUrls.add(embed.url)
-  }
-
-  return suppressedUrls
-}
-
-const shouldHideMessageContent = (message: Message): boolean => {
-  const content = typeof message.content === 'string' ? message.content.trim() : ''
-  if (!content) {
-    return false
-  }
-
-  const suppressedUrls = getSuppressedEmbedUrls(message)
-  if (suppressedUrls.size === 0) {
-    return false
-  }
-
-  const contentTokens = content.split(/\s+/)
-  if (contentTokens.length !== 1) {
-    return false
-  }
-
-  return suppressedUrls.has(contentTokens[0])
-}
-
-const getTrustedEmbedIframeSrc = (embed: MessageEmbed): string | null => {
-  if (!embed.embedUrl || typeof embed.embedUrl !== 'string') {
-    return null
-  }
-
-  try {
-    const parsed = new URL(embed.embedUrl)
-    if (parsed.protocol !== 'https:') {
-      return null
-    }
-
-    const host = normalizeHost(parsed.hostname)
-    if (embed.type === 'youtube') {
-      if (host !== 'youtube.com' || !parsed.pathname.startsWith('/embed/')) {
-        return null
-      }
-      return parsed.toString()
-    }
-
-    if (embed.type === 'twitch') {
-      if (host !== 'player.twitch.tv' && host !== 'clips.twitch.tv') {
-        return null
-      }
-
-      const parentHost = (window.location.hostname || 'localhost').toLowerCase()
-      parsed.searchParams.set('parent', parentHost)
-      return parsed.toString()
-    }
-
-    if (embed.type === 'spotify') {
-      if (host !== 'spotify.com' && host !== 'open.spotify.com') {
-        return null
-      }
-
-      if (!parsed.pathname.startsWith('/embed/')) {
-        return null
-      }
-
-      return parsed.toString()
-    }
-
-    return null
-  } catch {
-    return null
-  }
-}
-
-const getEmbedContainerClass = (embed: MessageEmbed) => {
-  if (embed.type === 'spotify') {
-    return 'max-w-[420px] overflow-hidden rounded-lg border border-[#3f4147] bg-[#2b2d31]'
-  }
-
-  if (embed.type === 'x') {
-    return 'max-w-[560px] overflow-hidden rounded-xl border border-[#3f4147] bg-[#111214]'
-  }
-
-  return 'max-w-[560px] overflow-hidden rounded-lg border border-[#3f4147] bg-[#2b2d31]'
-}
-
-const getEmbedIframeClass = (embed: MessageEmbed) => {
-  return embed.type === 'spotify'
-    ? 'block w-full h-[152px] border-0'
-    : 'w-full aspect-video border-b border-[#3f4147]'
-}
-
-const shouldShowEmbedFallbackLink = (embed: MessageEmbed): boolean => {
-  return !EMBED_TYPES_WITHOUT_FALLBACK_LINK.has(embed.type)
-}
-
 const sendMessage = () => {
   if (isReadOnlyRssChannel.value) {
     return
@@ -1068,80 +905,17 @@ const submitMessage = async () => {
   }
 }
 
-const getReplyAuthorName = (message: Message | MessageReplyReference | null | undefined) => message?.user?.username || 'Unknown User'
-
-const getReplyPreviewText = (message: Message | MessageReplyReference | null | undefined) => {
-  if (!message) return ''
-  const content = message.content.trim()
-  if (content) return content
-  if (message.attachments?.length) {
-    return message.attachments.length === 1 ? '1 attachment' : `${message.attachments.length} attachments`
-  }
-  return 'Message'
-}
-
-const getAttachmentDisplayLabel = (attachment: MessageAttachment) => attachment.original_name
-
-const getAttachmentMimeType = (attachment: MessageAttachment) => attachment.mime_type?.split(';', 1)[0]?.trim().toLowerCase() || ''
-
-const getAttachmentExtension = (attachment: MessageAttachment) => {
-  const rawFileName = attachment.original_name || attachment.url || ''
-  const normalizedFileName = rawFileName.split(/[?#]/, 1)[0]?.trim() || ''
-  const dotIndex = normalizedFileName.lastIndexOf('.')
-
-  if (dotIndex <= 0 || dotIndex === normalizedFileName.length - 1) {
-    return ''
-  }
-
-  return normalizedFileName.slice(dotIndex + 1).trim().toLowerCase()
-}
-
-const isInlineImageAttachment = (attachment: MessageAttachment) => {
-  const mimeType = getAttachmentMimeType(attachment)
-  if (mimeType.startsWith('image/')) {
-    return mimeType !== 'image/svg+xml'
-  }
-  return ['apng', 'avif', 'bmp', 'gif', 'ico', 'cur', 'jpg', 'jpeg', 'jfif', 'pjpeg', 'pjp', 'png', 'webp'].includes(getAttachmentExtension(attachment))
-}
-
-const isInlineVideoAttachment = (attachment: MessageAttachment) => {
-  const mimeType = getAttachmentMimeType(attachment)
-  if (mimeType.startsWith('video/')) {
-    return ['video/mp4', 'video/webm', 'video/ogg', 'video/quicktime'].includes(mimeType)
-  }
-  return ['mp4', 'webm', 'ogv', 'mov'].includes(getAttachmentExtension(attachment))
-}
-
-const isInlineAudioAttachment = (attachment: MessageAttachment) => {
-  const mimeType = getAttachmentMimeType(attachment)
-  if (mimeType.startsWith('audio/')) {
-    return ['audio/mpeg', 'audio/mp3', 'audio/mp4', 'audio/ogg', 'audio/wav', 'audio/webm', 'audio/flac', 'audio/aac'].includes(mimeType)
-  }
-  return ['mp3', 'm4a', 'ogg', 'oga', 'wav', 'weba', 'flac', 'aac'].includes(getAttachmentExtension(attachment))
-}
-
-const getAttachmentInlineKind = (attachment: MessageAttachment): 'image' | 'video' | 'audio' | null => {
-  const attachmentUrl = attachment.url?.trim()
-  if (!attachmentUrl) return null
-  if (isInlineImageAttachment(attachment)) return 'image'
-  if (isInlineVideoAttachment(attachment)) return 'video'
-  if (isInlineAudioAttachment(attachment)) return 'audio'
-  return null
-}
-
-const isInlineAttachment = (attachment: MessageAttachment) => getAttachmentInlineKind(attachment) !== null
-
-const openMessageAttachment = async (attachment: MessageAttachment, event: MouseEvent) => {
-  const attachmentUrl = attachment.url?.trim()
-  if (!attachmentUrl) {
+const openMessageAttachment = async (attachmentUrl: string | null | undefined, event: MouseEvent) => {
+  const normalizedUrl = attachmentUrl?.trim()
+  if (!normalizedUrl) {
     event.preventDefault()
     return
   }
 
   event.preventDefault()
-  const opened = await openExternalUrl(attachmentUrl)
-  if (!opened && !window.open(attachmentUrl, '_blank', 'noopener,noreferrer')) {
-    window.location.href = attachmentUrl
+  const opened = await openExternalUrl(normalizedUrl)
+  if (!opened && !window.open(normalizedUrl, '_blank', 'noopener,noreferrer')) {
+    window.location.href = normalizedUrl
   }
 }
 
@@ -1187,15 +961,6 @@ const requestFolderFileDelete = (fileId: string, fileName: string) => {
   chatStore.deleteFolderFile(channelId, fileId)
 }
 
-type FolderFileCategory = 'image' | 'video' | 'audio' | 'archive' | 'code' | 'text' | 'pdf' | 'generic'
-
-const imageExtensions = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'])
-const videoExtensions = new Set(['mp4', 'webm', 'mkv', 'mov', 'avi', 'wmv', 'm4v'])
-const audioExtensions = new Set(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'])
-const archiveExtensions = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz'])
-const codeExtensions = new Set(['js', 'ts', 'vue', 'jsx', 'tsx', 'json', 'html', 'css', 'scss', 'md', 'py', 'java', 'c', 'cpp', 'cs', 'go', 'rs', 'php', 'sql'])
-const textExtensions = new Set(['txt', 'log', 'csv'])
-
 const folderFileCategoryIcons: Record<FolderFileCategory, Component> = {
   image: Image,
   video: Film,
@@ -1207,131 +972,126 @@ const folderFileCategoryIcons: Record<FolderFileCategory, Component> = {
   generic: File
 }
 
-const folderFileCategoryIconClasses: Record<FolderFileCategory, string> = {
-  image: 'text-emerald-400',
-  video: 'text-purple-400',
-  audio: 'text-pink-400',
-  archive: 'text-amber-400',
-  code: 'text-sky-400',
-  text: 'text-cyan-400',
-  pdf: 'text-red-400',
-  generic: 'text-zinc-400'
-}
-
-const getFileExtension = (fileName: string) => {
-  const trimmedName = fileName.trim()
-  const dotIndex = trimmedName.lastIndexOf('.')
-  if (dotIndex <= 0 || dotIndex === trimmedName.length - 1) return ''
-  return trimmedName.slice(dotIndex + 1).toLowerCase()
-}
-
-const getFolderFileCategory = (fileName: string): FolderFileCategory => {
-  const extension = getFileExtension(fileName)
-  if (!extension) return 'generic'
-  if (imageExtensions.has(extension)) return 'image'
-  if (videoExtensions.has(extension)) return 'video'
-  if (audioExtensions.has(extension)) return 'audio'
-  if (archiveExtensions.has(extension)) return 'archive'
-  if (extension === 'pdf') return 'pdf'
-  if (codeExtensions.has(extension)) return 'code'
-  if (textExtensions.has(extension)) return 'text'
-  return 'generic'
-}
-
 const getFolderFileIcon = (fileName: string) => folderFileCategoryIcons[getFolderFileCategory(fileName)]
-const getFolderFileIconClass = (fileName: string) => folderFileCategoryIconClasses[getFolderFileCategory(fileName)]
+const getFolderFileIconForCategory = (category: FolderFileCategory) => folderFileCategoryIcons[category]
 
-const formatFileSize = (sizeBytes: number) => {
-  if (!Number.isFinite(sizeBytes) || sizeBytes < 0) return '0 B'
-  if (sizeBytes < 1024) return `${sizeBytes} B`
-  const kb = sizeBytes / 1024
-  if (kb < 1024) return `${kb.toFixed(1)} KB`
-  const mb = kb / 1024
-  if (mb < 1024) return `${mb.toFixed(1)} MB`
-  const gb = mb / 1024
-  return `${gb.toFixed(1)} GB`
+const currentTimeMs = ref(Date.now())
+let currentTimeRefreshTimer: ReturnType<typeof window.setInterval> | null = null
+const refreshCurrentTime = () => {
+  currentTimeMs.value = Date.now()
+}
+const onCurrentTimeVisibilityChange = () => {
+  refreshCurrentTime()
+}
+const onCurrentTimeWindowFocus = () => {
+  refreshCurrentTime()
 }
 
-const normalizeDisplayDate = (dateString: string) => {
-  const normalizedDateString = /(?:[zZ]|[+-]\d{2}:\d{2})$/.test(dateString)
-    ? dateString
-    : `${dateString}Z`
+onMounted(() => {
+  refreshCurrentTime()
+  currentTimeRefreshTimer = window.setInterval(refreshCurrentTime, 60_000)
+  document.addEventListener('visibilitychange', onCurrentTimeVisibilityChange)
+  window.addEventListener('focus', onCurrentTimeWindowFocus)
+})
 
-  return new Date(normalizedDateString)
-}
-
-const formatTime = (dateString: string) => {
-  const date = normalizeDisplayDate(dateString)
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-}
-
-const formatDateDivider = (dateString: string) => {
-  const date = normalizeDisplayDate(dateString)
-  const now = new Date()
-  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate())
-  const yesterday = new Date(today)
-  yesterday.setDate(yesterday.getDate() - 1)
-  const target = new Date(date.getFullYear(), date.getMonth(), date.getDate())
-
-  if (target.getTime() === today.getTime()) {
-    return 'Today'
+onBeforeUnmount(() => {
+  if (currentTimeRefreshTimer !== null) {
+    window.clearInterval(currentTimeRefreshTimer)
+    currentTimeRefreshTimer = null
   }
+  document.removeEventListener('visibilitychange', onCurrentTimeVisibilityChange)
+  window.removeEventListener('focus', onCurrentTimeWindowFocus)
+})
 
-  if (target.getTime() === yesterday.getTime()) {
-    return 'Yesterday'
-  }
+const messageViewInput = computed<ChatViewMessagesInput>(() => ({
+  channelId: activeTextChannel.value?.id || '',
+  messages: chatStore.activeChannelMessages.map((message) => toChatViewMessage(message)),
+  now: currentTimeMs.value,
+  embedParentHost: typeof window !== 'undefined' ? window.location.hostname : '',
+  currentUserId: chatStore.currentUser?.id || null,
+  roleContext: createChatViewRoleContext(chatStore.serverRoles)
+}))
 
-  return date.toLocaleDateString([], {
-    weekday: 'short',
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric'
-  })
+const syncMessageEntries = computed<ChatViewEntry[]>(() => buildMessageViewEntries(messageViewInput.value))
+type WorkerMessageState = {
+  generation: number
+  channelId: string
+  entries: ChatViewEntry[]
 }
+const workerMessageState = shallowRef<WorkerMessageState | null>(null)
+const isWorkerMessagesAvailable = ref(isChatViewWorkerAvailable())
+const messageWorkerRequestGeneration = ref(0)
+let isHomeViewUnmounted = false
 
-const getMessageDayKey = (dateString: string) => {
-  const date = normalizeDisplayDate(dateString)
-  return `${date.getFullYear()}-${date.getMonth() + 1}-${date.getDate()}`
-}
-
-const getMessageRoleColor = (message: Message) => {
-  const role = chatStore.getPrimaryServerRole(message.user)
-  return role?.color || chatStore.getServerRoleColor(message.user?.role || 'all_users')
-}
-
-type RenderEntry =
-  | { type: 'divider'; key: string; label: string }
-  | { type: 'message'; key: string; message: Message }
-
-const activeChannelEntries = computed<RenderEntry[]>(() => {
-  const entries: RenderEntry[] = []
-  let previousDayKey: string | null = null
-
-  for (const message of chatStore.activeChannelMessages) {
-    const dayKey = getMessageDayKey(message.created_at)
-    if (dayKey !== previousDayKey) {
-      entries.push({
-        type: 'divider',
-        key: `divider-${dayKey}`,
-        label: formatDateDivider(message.created_at)
-      })
-      previousDayKey = dayKey
+watch(
+  messageViewInput,
+  (input) => {
+    const requestGeneration = ++messageWorkerRequestGeneration.value
+    if (workerMessageState.value && workerMessageState.value.channelId !== input.channelId) {
+      workerMessageState.value = null
     }
+    if (!isWorkerMessagesAvailable.value || !input.channelId) {
+      return
+    }
+    void computeMessagesViewInWorker(input)
+      .then((entries) => {
+        if (isHomeViewUnmounted || requestGeneration !== messageWorkerRequestGeneration.value) {
+          return
+        }
+        workerMessageState.value = {
+          generation: requestGeneration,
+          channelId: input.channelId,
+          entries
+        }
+      })
+      .catch(() => {
+        if (isHomeViewUnmounted || requestGeneration !== messageWorkerRequestGeneration.value) {
+          return
+        }
+        isWorkerMessagesAvailable.value = false
+        workerMessageState.value = null
+      })
+  },
+  { immediate: true }
+)
 
-    entries.push({
-      type: 'message',
-      key: message.id,
-      message
-    })
+const activeChannelEntries = computed<ChatViewEntry[]>(() => {
+  const channelId = activeTextChannel.value?.id
+  if (!channelId) {
+    return []
   }
+  const workerState = workerMessageState.value
+  if (
+    isWorkerMessagesAvailable.value
+    && workerState
+    && workerState.generation === messageWorkerRequestGeneration.value
+    && workerState.channelId === channelId
+  ) {
+    return workerState.entries
+  }
+  return syncMessageEntries.value
+})
 
-  return entries
+const countRenderedMessages = (entries: readonly ChatViewEntry[] | undefined): number => {
+  if (!entries) return 0
+  let count = 0
+  for (const entry of entries) {
+    if (entry.type === 'message') count += 1
+  }
+  return count
+}
+
+onBeforeUnmount(() => {
+  isHomeViewUnmounted = true
+  messageWorkerRequestGeneration.value += 1
 })
 
 const isNearBottom = (container: HTMLElement, threshold = BOTTOM_SCROLL_THRESHOLD_PX) => {
   const distance = container.scrollHeight - (container.scrollTop + container.clientHeight)
   return distance <= threshold
 }
+
+let olderMessagesFetchStartLength = 0
 
 const scrollToBottom = () => {
   if (!messagesContainer.value) return
@@ -1356,6 +1116,7 @@ const onMessagesScroll = async () => {
   }
 
   previousScrollHeight.value = container.scrollHeight
+  olderMessagesFetchStartLength = chatStore.activeChannelMessages.length
   preserveScrollOnNextRender.value = true
   isFetchingOlderMessages.value = true
   const started = chatStore.loadOlderMessages(channelId)
@@ -1371,6 +1132,7 @@ watch(
     closeMessageContextMenu()
     preserveScrollOnNextRender.value = false
     isFetchingOlderMessages.value = false
+    olderMessagesFetchStartLength = chatStore.activeChannelMessages.length
     messageInput.value = ''
     pendingMessageAttachments.value = []
     clearReplyDraft()
@@ -1389,14 +1151,17 @@ watch(
 )
 
 watch(
-  () => chatStore.activeChannelMessages.length,
-  async (newLength, oldLength) => {
+  activeChannelEntries,
+  async (newEntries, oldEntries) => {
     if (!activeTextChannel.value) return
     await nextTick()
     const container = messagesContainer.value
     if (!container) return
 
     if (preserveScrollOnNextRender.value) {
+      if (chatStore.activeChannelMessages.length === olderMessagesFetchStartLength) {
+        return
+      }
       const heightDelta = container.scrollHeight - previousScrollHeight.value
       container.scrollTop += heightDelta
       preserveScrollOnNextRender.value = false
@@ -1404,6 +1169,8 @@ watch(
       return
     }
 
+    const newLength = countRenderedMessages(newEntries)
+    const oldLength = countRenderedMessages(oldEntries)
     if (newLength <= oldLength) {
       return
     }
@@ -1418,8 +1185,10 @@ watch(
   () => (activeTextChannel.value ? chatStore.isLoadingMessagesForChannel(activeTextChannel.value.id) : false),
   (isLoading) => {
     if (!isLoading && isFetchingOlderMessages.value) {
-      isFetchingOlderMessages.value = false
-      preserveScrollOnNextRender.value = false
+      if (chatStore.activeChannelMessages.length === olderMessagesFetchStartLength) {
+        isFetchingOlderMessages.value = false
+        preserveScrollOnNextRender.value = false
+      }
     }
   }
 )
@@ -1468,11 +1237,11 @@ watch(
           <div
             v-else
             class="flex items-start gap-3 hover:bg-zinc-900/40 py-1 px-2 -mx-2 rounded-lg transition-colors duration-100 group"
-            @contextmenu.stop.prevent="openMessageContextMenu($event, entry.message)"
+            @contextmenu.stop.prevent="openMessageContextMenu($event, entry.messageId)"
           >
             <AppAvatar
-              :src="entry.message.user?.avatar_url || null"
-              :fallback="entry.message.user?.username || 'Unknown User'"
+              :src="entry.authorAvatarUrl"
+              :fallback="entry.authorUsername"
               wrapper-class="w-10 h-10 rounded-full bg-indigo-500/20 text-indigo-200 shrink-0 flex items-center justify-center font-bold mt-0.5 overflow-visible"
               image-class="w-full h-full object-cover rounded-full"
             />
@@ -1480,43 +1249,43 @@ watch(
               <div class="flex items-baseline gap-2 mb-[1px]">
                 <span
                   class="font-semibold text-[14px] cursor-pointer transition-colors hover:brightness-110"
-                  :style="{ color: getMessageRoleColor(entry.message) || '#e4e4e7' }"
-                >{{ entry.message.user?.username || 'Unknown User' }}</span>
-                <span class="text-[10px] font-medium text-zinc-500 group-hover:text-zinc-400">{{ formatTime(entry.message.created_at) }}</span>
+                  :style="{ color: entry.roleColor || '#e4e4e7' }"
+                >{{ entry.authorUsername }}</span>
+                <span class="text-[10px] font-medium text-zinc-500 group-hover:text-zinc-400">{{ entry.timeLabel }}</span>
               </div>
-              <div v-if="entry.message.reply_to_message" class="mb-1 flex max-w-[420px] items-center gap-2 rounded-md border border-white/5 bg-zinc-900/50 px-2.5 py-1.5">
+              <div v-if="entry.reply" class="mb-1 flex max-w-[420px] items-center gap-2 rounded-md border border-white/5 bg-zinc-900/50 px-2.5 py-1.5">
                 <Reply class="w-3.5 h-3.5 shrink-0 text-zinc-500" />
                 <div class="min-w-0">
-                  <p class="text-[11px] font-medium text-zinc-400 truncate">{{ getReplyAuthorName(entry.message.reply_to_message) }}</p>
-                  <p class="text-[12px] text-zinc-500 truncate">{{ getReplyPreviewText(entry.message.reply_to_message) }}</p>
+                  <p class="text-[11px] font-medium text-zinc-400 truncate">{{ entry.reply.authorName }}</p>
+                  <p class="text-[12px] text-zinc-500 truncate">{{ entry.reply.previewText }}</p>
                 </div>
               </div>
               <p
-                v-if="entry.message.content && !shouldHideMessageContent(entry.message)"
+                v-if="entry.contentHtml !== null"
                 class="text-zinc-300 whitespace-pre-wrap break-words leading-[1.35] text-[14px]"
-                v-html="formatMessageContentWithLinks(entry.message.content)"
+                v-html="entry.contentHtml"
               ></p>
-              <div v-if="entry.message.attachments?.length" class="mt-2 space-y-2">
+              <div v-if="entry.attachments.length" class="mt-2 space-y-2">
                 <div
-                  v-for="attachment in entry.message.attachments"
+                  v-for="attachment in entry.attachments"
                   :key="attachment.id"
                   class="max-w-[420px] space-y-2"
                 >
                   <div
-                    v-if="getAttachmentInlineKind(attachment) === 'video' || getAttachmentInlineKind(attachment) === 'audio'"
+                    v-if="attachment.inlineKind === 'video' || attachment.inlineKind === 'audio'"
                     class="media-attachment-embed"
                     :class="{
-                      'media-attachment-embed--audio': getAttachmentInlineKind(attachment) === 'audio'
+                      'media-attachment-embed--audio': attachment.inlineKind === 'audio'
                     }"
                   >
-                    <div v-if="getAttachmentInlineKind(attachment) === 'audio'" class="media-attachment-embed__meta">
-                      <p class="media-attachment-embed__title">{{ getAttachmentDisplayLabel(attachment) }}</p>
-                      <p class="media-attachment-embed__subtitle">{{ formatFileSize(attachment.size_bytes) }}</p>
+                    <div v-if="attachment.inlineKind === 'audio'" class="media-attachment-embed__meta">
+                      <p class="media-attachment-embed__title">{{ attachment.displayLabel }}</p>
+                      <p class="media-attachment-embed__subtitle">{{ attachment.sizeLabel }}</p>
                     </div>
                     <MessageAttachmentVideoPlayer
-                      v-if="getAttachmentInlineKind(attachment) === 'video'"
+                      v-if="attachment.inlineKind === 'video'"
                       :src="attachment.url || ''"
-                      :title="getAttachmentDisplayLabel(attachment)"
+                      :title="attachment.displayLabel"
                     />
                     <audio
                       v-else
@@ -1527,39 +1296,39 @@ watch(
                     ></audio>
                   </div>
                   <img
-                    v-if="getAttachmentInlineKind(attachment) === 'image'"
+                    v-if="attachment.inlineKind === 'image'"
                     :src="attachment.url || ''"
-                    :alt="attachment.original_name"
+                    :alt="attachment.displayLabel"
                     class="block max-h-[420px] max-w-full rounded-lg border border-white/10 bg-zinc-950/60 object-contain"
                     loading="lazy"
                   />
                   <a
-                    v-if="getAttachmentInlineKind(attachment) !== 'audio'"
+                    v-if="attachment.inlineKind !== 'audio'"
                     :href="attachment.url || '#'"
                     target="_blank"
                     rel="noopener noreferrer"
                     class="flex items-center gap-3 rounded-lg border border-white/10 bg-zinc-900/70 px-3 py-2 text-sm text-zinc-200 transition-colors hover:bg-zinc-800/80"
-                    @click="openMessageAttachment(attachment, $event)"
+                    @click="openMessageAttachment(attachment.url, $event)"
                   >
-                    <component :is="getFolderFileIcon(attachment.original_name)" class="w-4 h-4 shrink-0" :class="getFolderFileIconClass(attachment.original_name)" />
+                    <component :is="getFolderFileIconForCategory(attachment.fileCategory)" class="w-4 h-4 shrink-0" :class="attachment.iconClass" />
                     <div class="min-w-0 flex-1">
-                      <p class="truncate">{{ getAttachmentDisplayLabel(attachment) }}</p>
-                      <p class="text-xs text-zinc-500">{{ formatFileSize(attachment.size_bytes) }}</p>
+                      <p class="truncate">{{ attachment.displayLabel }}</p>
+                      <p class="text-xs text-zinc-500">{{ attachment.sizeLabel }}</p>
                     </div>
-                    <span v-if="isInlineAttachment(attachment)" class="shrink-0 text-[11px] uppercase tracking-wide text-zinc-500">Open</span>
+                    <span v-if="attachment.isInline" class="shrink-0 text-[11px] uppercase tracking-wide text-zinc-500">Open</span>
                   </a>
                 </div>
               </div>
-              <div v-if="getMessageEmbeds(entry.message).length > 0" class="mt-2 space-y-2">
+              <div v-if="entry.embeds.length > 0" class="mt-2 space-y-2">
                 <div
-                  v-for="(embed, embedIndex) in getMessageEmbeds(entry.message)"
-                  :key="`${entry.message.id}-embed-${embedIndex}`"
-                  :class="getEmbedContainerClass(embed)"
+                  v-for="(embed, embedIndex) in entry.embeds"
+                  :key="`${entry.messageId}-embed-${embedIndex}`"
+                  :class="embed.containerClass"
                 >
                   <iframe
-                    v-if="getTrustedEmbedIframeSrc(embed)"
-                    :src="getTrustedEmbedIframeSrc(embed) || ''"
-                    :class="getEmbedIframeClass(embed)"
+                    v-if="embed.iframeSrc"
+                    :src="embed.iframeSrc || ''"
+                    :class="embed.iframeClass"
                     loading="lazy"
                     referrerpolicy="strict-origin-when-cross-origin"
                     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
@@ -1577,24 +1346,24 @@ watch(
                     <div class="flex items-start justify-between gap-3">
                       <div class="min-w-0 flex-1">
                         <p class="text-xs uppercase tracking-wide text-sky-400">{{ embed.provider }}</p>
-                        <p class="mt-1 text-sm font-semibold text-white truncate">{{ getXPostMeta(embed)?.authorName || embed.title }}</p>
-                        <p v-if="getXPostMeta(embed)" class="mt-1 text-xs text-zinc-400 break-all">
-                          @{{ getXPostMeta(embed)?.username }} · Post {{ getXPostMeta(embed)?.postId }}
+                        <p class="mt-1 text-sm font-semibold text-white truncate">{{ embed.xAuthorHeading }}</p>
+                        <p v-if="embed.xMeta" class="mt-1 text-xs text-zinc-400 break-all">
+                          @{{ embed.xMeta?.username }} · Post {{ embed.xMeta?.postId }}
                         </p>
                         <p v-if="embed.description" class="mt-3 text-sm leading-6 text-zinc-200 whitespace-pre-wrap break-words">{{ embed.description }}</p>
                         <img
-                          v-if="getXEmbedMediaSrc(embed) && embed.mediaType === 'image'"
-                          :src="getXEmbedMediaSrc(embed) || ''"
+                          v-if="embed.xMediaSrc && embed.mediaType === 'image'"
+                          :src="embed.xMediaSrc || ''"
                           alt="X post media"
                           class="mt-3 max-h-[420px] w-full rounded-xl object-cover"
                           loading="lazy"
                         />
                         <div
-                          v-else-if="getXEmbedMediaSrc(embed) && embed.mediaType === 'video'"
+                          v-else-if="embed.xMediaSrc && embed.mediaType === 'video'"
                           class="mt-3 overflow-hidden rounded-xl border border-[#3f4147] bg-black"
                         >
                           <img
-                            :src="getXEmbedMediaSrc(embed) || ''"
+                            :src="embed.xMediaSrc || ''"
                             alt="X post video preview"
                             class="max-h-[420px] w-full object-cover"
                             loading="lazy"
@@ -1613,7 +1382,7 @@ watch(
                   </a>
 
                   <a
-                    v-if="shouldShowEmbedFallbackLink(embed)"
+                    v-if="embed.showFallbackLink"
                     :href="embed.url"
                     target="_blank"
                     rel="noopener noreferrer"
@@ -1635,12 +1404,12 @@ watch(
                   </a>
                 </div>
               </div>
-              <div v-if="getMessageReactions(entry.message).length > 0" class="mt-2 flex flex-wrap gap-2">
+              <div v-if="entry.reactions.length > 0" class="mt-2 flex flex-wrap gap-2">
                 <MessageReactionChip
-                  v-for="reaction in getMessageReactions(entry.message)"
-                  :key="`${entry.message.id}-${reaction.emoji}`"
+                  v-for="reaction in entry.reactions"
+                  :key="`${entry.messageId}-${reaction.emoji}`"
                   :reaction="reaction"
-                  @toggle="toggleMessageReaction(entry.message, $event)"
+                  @toggle="toggleMessageReactionForEntry(entry, $event)"
                 />
               </div>
             </div>

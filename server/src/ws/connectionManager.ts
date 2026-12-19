@@ -8,7 +8,9 @@ export interface ClientConnection {
   pendingPublicKey?: string;
   isNewUser?: boolean;
   isAlive: boolean;
+  missedPongs?: number;
   identityVersion?: number;
+  pendingVoiceJoinChannelId?: string | null;
 }
 
 class ConnectionManager {

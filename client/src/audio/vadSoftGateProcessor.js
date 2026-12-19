@@ -1,6 +1,7 @@
 const HOLD_MS = 160;
 const ATTACK_MS = 12;
 const RELEASE_MS = 90;
+const LEVEL_WINDOW_MS = 50;
 
 class VadSoftGateProcessor extends AudioWorkletProcessor {
   static get parameterDescriptors() {
@@ -20,6 +21,9 @@ class VadSoftGateProcessor extends AudioWorkletProcessor {
     this.holdSamples = Math.round((sampleRate * HOLD_MS) / 1000);
     this.attackCoefficient = Math.exp(-1000 / (sampleRate * ATTACK_MS));
     this.releaseCoefficient = Math.exp(-1000 / (sampleRate * RELEASE_MS));
+    this.levelTargetSamples = Math.max(1, Math.round((sampleRate * LEVEL_WINDOW_MS) / 1000));
+    this.levelSumSquares = 0;
+    this.levelSampleCount = 0;
   }
 
   process(inputs, outputs, parameters) {
@@ -46,6 +50,15 @@ class VadSoftGateProcessor extends AudioWorkletProcessor {
       sampleCount += channelData.length;
     }
     const rms = sampleCount > 0 ? Math.sqrt(sumSquares / sampleCount) : 0;
+
+    this.levelSumSquares += sumSquares;
+    this.levelSampleCount += sampleCount;
+    if (this.levelSampleCount >= this.levelTargetSamples) {
+      const levelRms = Math.sqrt(this.levelSumSquares / this.levelSampleCount);
+      this.levelSumSquares = 0;
+      this.levelSampleCount = 0;
+      this.port.postMessage({ type: 'level', rms: levelRms });
+    }
 
     const enabled = (parameters.enabled[0] ?? 1) >= 0.5;
     const openThreshold = parameters.openThreshold[0] ?? 0.02;

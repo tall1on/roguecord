@@ -22,6 +22,19 @@ dotenv.config();
 
 const PORT = process.env.PORT ? ~~process.env.PORT : 1337;
 const HOST = process.env.LISTEN_IP || '0.0.0.0';
+const MAX_HEARTBEAT_INTERVAL_MS = 2147483647;
+const WS_HEARTBEAT_INTERVAL_MS = (() => {
+    const rawValue = process.env.WS_HEARTBEAT_INTERVAL_MS;
+    if (rawValue == null || rawValue === '') return 30000;
+    if (/^\d+$/.test(rawValue)) {
+        const parsedValue = Number.parseInt(rawValue, 10);
+        if (parsedValue > 0 && parsedValue <= MAX_HEARTBEAT_INTERVAL_MS) return parsedValue;
+    }
+    if (typeof console.warn === 'function') {
+        console.warn(`[WS] Invalid positive integer in WS_HEARTBEAT_INTERVAL_MS: ${rawValue}. Using fallback 30000.`);
+    }
+    return 30000;
+})();
 const serverIconsRootDir = path.resolve(dataDir, 'server-icons');
 const userAvatarsRootDir = path.resolve(dataDir, 'user-avatars');
 const driverAvatarsRootDir = path.resolve(dataDir, 'driver-avatars');
@@ -593,20 +606,49 @@ async function startServer() {
 
     const interval = setInterval(() => {
         for (const client of connectionManager.getClients()) {
+            const ws = client.ws as typeof client.ws | undefined;
+            if (!ws || ws.readyState !== 1) continue;
             if (client.isAlive === false) {
-                console.log(`[WS DEBUG] Terminating inactive connection for ${client.userId || 'unauthenticated'}`);
-                client.ws.terminate();
-                continue;
+                client.missedPongs = (client.missedPongs || 0) + 1;
+                if (client.missedPongs >= 3) {
+                    console.log(`[WS DEBUG] Terminating inactive connection for ${client.userId || 'unauthenticated'} after ${client.missedPongs} missed heartbeat checks`);
+                    try {
+                        if (typeof ws.terminate === 'function') ws.terminate();
+                    } catch (error) {
+                        if (typeof console.warn === 'function') {
+                            console.warn('[WS DEBUG] Failed to terminate inactive connection', { userId: client.userId || null, error });
+                        }
+                    }
+                    continue;
+                }
+            } else {
+                client.missedPongs = 0;
             }
 
             client.isAlive = false;
-            client.ws.ping();
+            try {
+                if (typeof ws.ping === 'function') ws.ping();
+            } catch (error) {
+                if (typeof console.warn === 'function') {
+                    console.warn('[WS DEBUG] Failed to ping connection', { userId: client.userId || null, error });
+                }
+            }
         }
-    }, 30000);
+    }, WS_HEARTBEAT_INTERVAL_MS);
+
+    if (interval && typeof (interval as { unref?: () => void }).unref === 'function') {
+        (interval as { unref: () => void }).unref();
+    }
 
     wss.on('close', () => {
         clearInterval(interval);
     });
+
+    if (typeof server.on === 'function') {
+        server.on('close', () => {
+            clearInterval(interval);
+        });
+    }
 
     wss.on('connection', (ws, req) => {
         console.log(`[WS DEBUG] New WebSocket connection from ${req.socket.remoteAddress}`);
@@ -615,9 +657,12 @@ async function startServer() {
 
         ws.on('pong', () => {
             client.isAlive = true;
+            client.missedPongs = 0;
         });
 
         ws.on('message', async (message) => {
+            client.isAlive = true;
+            client.missedPongs = 0;
             // Never log raw payloads: GPS coordinates can also occur in malformed or spoofed messages.
             console.log(`[WS DEBUG] Received message from ${client.userId || 'unauthenticated'}`);
             await handleMessage(client, message.toString());

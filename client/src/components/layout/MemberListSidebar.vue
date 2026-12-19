@@ -1,8 +1,16 @@
 <script setup lang="ts">
- import { computed, onMounted, onUnmounted, ref } from 'vue'
+ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
  import AppAvatar from '../common/AppAvatar.vue'
- import { useChatStore, type PresenceStatus } from '../../stores/chat'
- import type { ModerationDeleteMode, ServerRole, User } from '../../stores/chat'
+ import { useChatStore, type ModerationDeleteMode, type User } from '../../stores/chat'
+ import {
+   buildMemberListView,
+   createChatViewRoleContext,
+   toChatViewUser,
+   type ChatViewMemberListView,
+   type ChatViewMembersInput,
+   type ChatViewMemberViewData
+ } from '../../utils/chatViewCore'
+ import { computeMembersViewInWorker, isChatViewWorkerAvailable } from '../../utils/chatViewWorkerClient'
 
 const chatStore = useChatStore()
 
@@ -26,64 +34,128 @@ const canModerateMembers = computed(() => chatStore.currentUserHasPermission('mo
 
 const assignableRoles = computed(() => chatStore.getAssignableRoles())
 
-const roleMap = computed(() => {
-  const map = new Map<string, ServerRole>()
-  for (const role of chatStore.serverRoles) {
-    map.set(role.id, role)
-    map.set(role.key, role)
+const memberViewInput = computed<ChatViewMembersInput>(() => ({
+  users: chatStore.users.map((user) => toChatViewUser(user)),
+  roleContext: createChatViewRoleContext(chatStore.serverRoles),
+  onlineUserIds: Array.from(chatStore.onlineUserIds)
+}))
+
+const syncMemberListView = computed<ChatViewMemberListView>(() => buildMemberListView(memberViewInput.value))
+type WorkerMemberListState = {
+  generation: number
+  view: ChatViewMemberListView
+}
+const workerMemberListView = shallowRef<WorkerMemberListState | null>(null)
+const isWorkerMembersAvailable = ref(isChatViewWorkerAvailable())
+const memberWorkerRequestGeneration = ref(0)
+let isMemberSidebarUnmounted = false
+
+watch(
+  () => ({
+    input: memberViewInput.value,
+    connectionId: chatStore.activeConnectionId ?? null,
+    server: chatStore.server
+  }),
+  ({ input, connectionId, server }, previous) => {
+    const requestGeneration = ++memberWorkerRequestGeneration.value
+    const didConnectionChange = !previous
+      || previous.connectionId !== connectionId
+      || previous.server !== server
+    if (didConnectionChange) {
+      workerMemberListView.value = null
+    }
+    if (!isWorkerMembersAvailable.value) {
+      return
+    }
+    void computeMembersViewInWorker(input)
+      .then((view) => {
+        if (isMemberSidebarUnmounted || requestGeneration !== memberWorkerRequestGeneration.value) {
+          return
+        }
+        workerMemberListView.value = {
+          generation: requestGeneration,
+          view
+        }
+      })
+      .catch(() => {
+        if (isMemberSidebarUnmounted || requestGeneration !== memberWorkerRequestGeneration.value) {
+          return
+        }
+        isWorkerMembersAvailable.value = false
+        workerMemberListView.value = null
+      })
+  },
+  { immediate: true }
+)
+
+const memberListView = computed<ChatViewMemberListView>(() => {
+  const workerState = workerMemberListView.value
+  if (
+    isWorkerMembersAvailable.value
+    && workerState
+    && workerState.generation === memberWorkerRequestGeneration.value
+  ) {
+    return workerState.view
+  }
+  return syncMemberListView.value
+})
+
+const usersById = computed(() => {
+  const map = new Map<string, User>()
+  for (const user of chatStore.users) {
+    map.set(user.id, user)
   }
   return map
 })
 
-const getDisplayRole = (user: User) => chatStore.getPrimaryServerRole(user) || roleMap.value.get(user.role) || null
+type ResolvedMember = {
+  user: User
+  view: ChatViewMemberViewData
+}
 
-const getDisplayRoleById = (roleId: string) => roleMap.value.get(roleId) || null
+type ResolvedMemberGroup = {
+  roleId: string
+  heading: string
+  color: string
+  members: ResolvedMember[]
+}
 
-const getDisplayRoleName = (user: User) => {
-  const role = getDisplayRole(user)
-  if (role) {
-    return role.name
+const resolveMembers = (memberIds: readonly string[], list: ChatViewMemberListView): ResolvedMember[] => {
+  const result: ResolvedMember[] = []
+  const userMap = usersById.value
+  for (const memberId of memberIds) {
+    const user = userMap.get(memberId)
+    const view = list.membersById[memberId]
+    if (user && view) {
+      result.push({ user, view })
+    }
   }
-
-  return user.role || 'all users'
+  return result
 }
 
-const getDisplayRoleColor = (user: User) => getDisplayRole(user)?.color || chatStore.getServerRoleColor(user.role) || null
-
-const getPresenceStatusColorClass = (status: PresenceStatus) => {
-  switch (status) {
-    case 'idle':
-      return 'bg-amber-400'
-    case 'dnd':
-      return 'bg-red-500'
-    case 'invisible':
-      return 'bg-zinc-600'
-    default:
-      return 'bg-green-500'
+const onlineGroups = computed<ResolvedMemberGroup[]>(() => {
+  const list = memberListView.value
+  const groups: ResolvedMemberGroup[] = []
+  for (const group of list.groups) {
+    const members = resolveMembers(group.memberIds, list)
+    if (members.length === 0) {
+      continue
+    }
+    const firstView = members[0]?.view
+    groups.push({
+      roleId: group.roleId,
+      heading: firstView?.roleHeading || group.heading,
+      color: firstView?.roleColor || '#71717a',
+      members
+    })
   }
-}
+  return groups
+})
 
-const getUserPresenceStatus = (user: User | null | undefined) => chatStore.getUserPresenceStatus(user)
-
-const getUserStatusLine = (user: User) => {
-  const emoji = user.status_emoji?.trim() || ''
-  const text = user.status_text?.trim() || ''
-
-  if (emoji && text) {
-    return `${emoji} ${text}`
-  }
-
-  return emoji || text || ''
-}
-
-const getRoleHeading = (user: User) => {
-  const label = getDisplayRoleName(user)
-  return label.endsWith('s') ? label : `${label}s`
-}
-
-const isHiddenSystemMember = (user: User) => {
-  return chatStore.userHasRole(user, ['system']) || (chatStore.userHasRole(user, ['bot']) && user.username === 'RSS Bot')
-}
+const offlineMembers = computed<ResolvedMember[]>(() => {
+  const list = memberListView.value
+  return resolveMembers(list.offlineMemberIds, list)
+})
 
 const canModerate = (user: User) => chatStore.canManageTargetUser(user, 'moderate_members') && canModerateMembers.value
 
@@ -220,52 +292,15 @@ const submitModeration = () => {
   closeModeration()
 }
 
-const groupedMembers = computed(() => {
-  const visibleUsers = chatStore.users.filter((u) => !isHiddenSystemMember(u))
-  const online = visibleUsers.filter((u) => chatStore.isUserEffectivelyOnline(u))
-  const offline = visibleUsers.filter((u) => !chatStore.isUserEffectivelyOnline(u))
-
-  const onlineByRole: Record<string, typeof online> = {}
-  online.forEach((u) => {
-    const role = chatStore.getPrimaryServerRole(u)?.id || u.role || 'all_users'
-
-    if (!onlineByRole[role]) onlineByRole[role] = []
-    onlineByRole[role]!.push(u)
-  })
-
-  const sortedRoles = Object.keys(onlineByRole).sort((a, b) => {
-    const roleA = getDisplayRoleById(a)
-    const roleB = getDisplayRoleById(b)
-
-    if ((roleA?.key || a) === 'admin') return -1
-    if ((roleB?.key || b) === 'admin') return 1
-
-    const positionA = roleA?.position ?? 0
-    const positionB = roleB?.position ?? 0
-    if (positionA !== positionB) {
-      return positionB - positionA
-    }
-
-    return (roleA?.name || a || 'all users').localeCompare(roleB?.name || b || 'all users')
-  })
-
-  const sortedOnlineByRole: Record<string, typeof online> = {}
-  sortedRoles.forEach((role) => {
-    sortedOnlineByRole[role] = onlineByRole[role]!.sort((a, b) => a.username.localeCompare(b.username))
-  })
-
-  return {
-    onlineByRole: sortedOnlineByRole,
-    offline: offline.sort((a, b) => a.username.localeCompare(b.username))
-  }
-})
-
 onMounted(() => {
   window.addEventListener('click', closeContextMenu)
   window.addEventListener('contextmenu', closeContextMenu)
 })
 
 onUnmounted(() => {
+  isMemberSidebarUnmounted = true
+  memberWorkerRequestGeneration.value += 1
+  workerMemberListView.value = null
   window.removeEventListener('click', closeContextMenu)
   window.removeEventListener('contextmenu', closeContextMenu)
 })
@@ -274,55 +309,55 @@ onUnmounted(() => {
 <template>
   <aside v-if="chatStore.isConnected && chatStore.activeChannelId" class="w-70 bg-zinc-950 flex flex-col shrink-0 border-l border-white/5">
     <div class="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
-      <div v-for="(members, role) in groupedMembers.onlineByRole" :key="role">
-        <h3 class="text-xs font-bold uppercase tracking-widest mb-3 px-2" :style="{ color: members[0] ? getDisplayRoleColor(members[0]) || '#71717a' : '#71717a' }">
-          {{ members[0] ? getRoleHeading(members[0]) : 'Members' }} — {{ members.length }}
+      <div v-for="group in onlineGroups" :key="group.roleId">
+        <h3 class="text-xs font-bold uppercase tracking-widest mb-3 px-2" :style="{ color: group.color }">
+          {{ group.heading }} — {{ group.members.length }}
         </h3>
         <div class="space-y-0.5">
           <div
-            v-for="user in members"
-            :key="user.id"
+            v-for="member in group.members"
+            :key="member.user.id"
             class="flex items-center px-2 py-1.5 hover:bg-zinc-900/80 rounded-lg cursor-pointer group transition-colors duration-200"
-            @contextmenu="openContextMenu($event, user)"
+            @contextmenu="openContextMenu($event, member.user)"
           >
             <AppAvatar
-              :src="user.avatar_url"
-              :fallback="user.username"
+              :src="member.user.avatar_url"
+              :fallback="member.user.username"
               wrapper-class="relative w-8 h-8 rounded-full bg-indigo-500/20 text-indigo-400 shrink-0 flex items-center justify-center font-bold mr-3 text-sm overflow-visible"
               image-class="w-full h-full object-cover rounded-full"
             >
-              <div class="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-zinc-950 group-hover:border-zinc-900 transition-colors" :class="getPresenceStatusColorClass(getUserPresenceStatus(user))"></div>
+              <div class="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-zinc-950 group-hover:border-zinc-900 transition-colors" :class="member.view.presenceColorClass"></div>
             </AppAvatar>
             <div class="flex-1 min-w-0">
-              <div class="text-[13px] font-semibold truncate transition-colors group-hover:text-white" :style="{ color: getDisplayRoleColor(user) || '#d4d4d8' }">{{ user.username }}</div>
-              <div v-if="getUserStatusLine(user)" v-twemoji="getUserStatusLine(user)" class="text-[11px] text-zinc-500 truncate mt-0.5 transition-colors group-hover:text-zinc-400"></div>
+              <div class="text-[13px] font-semibold truncate transition-colors group-hover:text-white" :style="{ color: member.view.onlineColor }">{{ member.user.username }}</div>
+              <div v-if="member.view.statusLine" v-twemoji="member.view.statusLine" class="text-[11px] text-zinc-500 truncate mt-0.5 transition-colors group-hover:text-zinc-400"></div>
             </div>
           </div>
         </div>
       </div>
 
-      <div v-if="groupedMembers.offline.length > 0">
+      <div v-if="offlineMembers.length > 0">
         <h3 class="text-xs font-bold text-zinc-500 uppercase tracking-widest mb-3 px-2">
-          Offline — {{ groupedMembers.offline.length }}
+          Offline — {{ offlineMembers.length }}
         </h3>
         <div class="space-y-0.5">
           <div
-            v-for="user in groupedMembers.offline"
-            :key="user.id"
+            v-for="member in offlineMembers"
+            :key="member.user.id"
             class="flex items-center px-2 py-1.5 hover:bg-zinc-900/80 rounded-lg cursor-pointer group opacity-60 hover:opacity-100 transition-all duration-200"
-            @contextmenu="openContextMenu($event, user)"
+            @contextmenu="openContextMenu($event, member.user)"
           >
             <AppAvatar
-              :src="user.avatar_url"
-              :fallback="user.username"
+              :src="member.user.avatar_url"
+              :fallback="member.user.username"
               wrapper-class="relative w-8 h-8 rounded-full bg-zinc-800 shrink-0 flex items-center justify-center text-zinc-400 font-bold mr-3 text-sm overflow-visible"
               image-class="w-full h-full object-cover rounded-full grayscale opacity-70 group-hover:opacity-100 transition-opacity"
             >
-              <div class="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-zinc-950 group-hover:border-zinc-900 transition-colors" :class="getPresenceStatusColorClass(getUserPresenceStatus(user))"></div>
+              <div class="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-zinc-950 group-hover:border-zinc-900 transition-colors" :class="member.view.presenceColorClass"></div>
             </AppAvatar>
             <div class="flex-1 min-w-0">
-              <div class="text-[13px] font-medium truncate transition-colors group-hover:text-zinc-300" :style="{ color: getDisplayRoleColor(user) ? `${getDisplayRoleColor(user)}b3` : '#71717a' }">{{ user.username }}</div>
-              <div v-if="getUserStatusLine(user)" v-twemoji="getUserStatusLine(user)" class="text-[11px] text-zinc-600 truncate mt-0.5 transition-colors group-hover:text-zinc-500"></div>
+              <div class="text-[13px] font-medium truncate transition-colors group-hover:text-zinc-300" :style="{ color: member.view.offlineColor }">{{ member.user.username }}</div>
+              <div v-if="member.view.statusLine" v-twemoji="member.view.statusLine" class="text-[11px] text-zinc-600 truncate mt-0.5 transition-colors group-hover:text-zinc-500"></div>
             </div>
           </div>
         </div>
