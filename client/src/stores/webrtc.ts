@@ -61,6 +61,7 @@ type AudioElementWithSinkId = HTMLAudioElement & {
 type MediaSourceType = 'mic' | 'screen' | 'screen-audio' | 'camera';
 
 const MIC_BITRATE_BPS = 384_000;
+const SCREEN_AUDIO_BITRATE_BPS = 384_000;
 const microphoneProducerOptions = (track: MediaStreamTrack) => ({
   track,
   encodings: [{ maxBitrate: MIC_BITRATE_BPS }],
@@ -1100,12 +1101,20 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     let requestedDisplayStream: MediaStream | null = null;
     try {
+      const screenAudioConstraints = {
+        channelCount: { ideal: 2 },
+        sampleRate: { ideal: 48000 },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        suppressLocalAudioPlayback: false
+      };
       const displayOptions: DisplayMediaStreamOptions & {
         systemAudio?: 'include' | 'exclude';
         windowAudio?: 'system' | 'window' | 'exclude';
       } = {
         video: true,
-        audio: true
+        audio: screenAudioConstraints
       };
       if (isChromiumEngine()) {
         // Request both system audio (for whole-screen shares) and explicit per-window audio (for
@@ -1183,12 +1192,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       const audioTrack = displayStream.getAudioTracks()[0] || null;
       if (audioTrack) {
         if (typeof audioTrack.applyConstraints === 'function') {
-          void audioTrack.applyConstraints({
-            echoCancellation: false,
-            noiseSuppression: false,
-            autoGainControl: false,
-            suppressLocalAudioPlayback: false
-          } as MediaTrackConstraints).catch(() => {});
+          void audioTrack.applyConstraints(screenAudioConstraints).catch(() => {});
         }
         audioTrack.onended = () => {
           if (!screenAudioProducer.value) return;
@@ -1225,6 +1229,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         try {
           const newScreenAudioProducer = await readySendTransport.produce({
             track: audioTrack,
+            encodings: [{ maxBitrate: SCREEN_AUDIO_BITRATE_BPS }],
+            codecOptions: { opusStereo: true, opusMaxAverageBitrate: SCREEN_AUDIO_BITRATE_BPS },
             appData: { source: 'screen-audio' as MediaSourceType }
           });
           if (abortStaleShare(newScreenAudioProducer)) return;
