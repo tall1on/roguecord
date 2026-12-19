@@ -6,7 +6,8 @@
   "scripts": {
     "start": "tsx src/index.ts",
     "test:drive": "tsx --test tests/drive.test.ts tests/driveNavigation.test.ts tests/driveServices.test.ts tests/driveTracks.test.ts tests/driveTracksStore.test.ts tests/driveTrackRecordings.test.ts tests/channelMigration.test.ts tests/startup.test.ts",
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "build": "tsc",
+    "test": "tsx --test tests/*.test.ts"
   },
   "keywords": [],
   "author": "",
@@ -14,6 +15,7 @@
   "dependencies": {
     "@aws-sdk/client-s3": "3.1194.0",
     "@aws-sdk/s3-request-presigner": "3.1194.0",
+    "@noble/post-quantum": "0.8.0",
     "@types/node": "26.6.12",
     "@types/ws": "8.18.2",
     "dotenv": "18.0.10",

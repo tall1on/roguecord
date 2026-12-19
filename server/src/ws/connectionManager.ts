@@ -4,9 +4,7 @@ export interface ClientConnection {
   ws: WebSocket;
   userId?: string;
   ipAddress?: string;
-  challenge?: string;
-  pendingPublicKey?: string;
-  isNewUser?: boolean;
+  authBusy?: boolean;
   isAlive: boolean;
   missedPongs?: number;
   identityVersion?: number;

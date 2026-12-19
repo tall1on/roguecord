@@ -1,5 +1,6 @@
 import { db, normalizeStoredServerRolePositions } from '../db';
 import crypto from 'node:crypto';
+import { keyId } from '../authKeys';
 import { type MessageWithUserAndEmbeds, withMessageEmbeds } from '../messages/embeds';
 import { buildUserAvatarClientUrl } from '../storage/userAvatarStorage';
 import { buildDriverAvatarClientUrl } from '../storage/driverAvatarStorage';
@@ -806,11 +807,12 @@ export const createUser = async (
   } | null = null
 ): Promise<User> => {
   await dbRun(
-    'INSERT INTO users (id, username, public_key, avatar_url, avatar_mime_type, avatar_storage_provider, avatar_storage_key, avatar_storage_name, status_emoji, status_text, driver_avatar_url, driver_avatar_mime_type, driver_avatar_storage_provider, driver_avatar_storage_key, driver_avatar_storage_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+    'INSERT INTO users (id, username, public_key, public_key_id, avatar_url, avatar_mime_type, avatar_storage_provider, avatar_storage_key, avatar_storage_name, status_emoji, status_text, driver_avatar_url, driver_avatar_mime_type, driver_avatar_storage_provider, driver_avatar_storage_key, driver_avatar_storage_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
     [
       id,
       username,
       public_key,
+      keyId(public_key),
       avatar_url,
       avatar_mime_type,
       avatar_storage_provider,
@@ -839,6 +841,26 @@ export const getUserByUsername = async (username: string): Promise<User | undefi
 export const getUserByPublicKey = async (publicKey: string): Promise<User | undefined> => {
   return dbGet<User>('SELECT * FROM users WHERE public_key = ?', [publicKey]);
 };
+
+export async function findPreviousIdentity(ids: string[]) {
+  if (!ids.length) return;
+  const rows = await dbAll<{ id: string; public_key: string; public_key_id: string }>(
+    `SELECT id, public_key, public_key_id FROM users WHERE public_key_id IN (${ids.map(() => '?').join(',')})`, ids);
+  const byId = new Map(rows.map(row => [row.public_key_id, row]));
+  for (const id of ids) {
+    const row = byId.get(id);
+    if (row && keyId(row.public_key) === id) return row;
+  }
+}
+
+export function rotateUserKey(id: string, oldKey: string, newKey: string, ip: string | null) {
+  return dbGet<User>(`UPDATE OR IGNORE users SET public_key = ?, public_key_id = ?
+    WHERE id = ? AND public_key = ? AND public_key_id = ?
+      AND NOT EXISTS (SELECT 1 FROM ban_rules WHERE active = 1 AND (
+        (blacklist_identity = 1 AND (target_user_id = ? OR target_public_key IN (?, ?)))
+        OR (blacklist_ip = 1 AND target_ip = ?)))
+    RETURNING *`, [newKey, keyId(newKey), id, oldKey, keyId(oldKey), id, oldKey, newKey, ip]);
+}
 
 export const getUsers = async (): Promise<User[]> => {
   return dbAll<User>('SELECT * FROM users');
@@ -909,8 +931,8 @@ export const updateUserRole = async (id: string, role: string): Promise<void> =>
   await dbRun('UPDATE users SET role = ? WHERE id = ?', [role, id]);
 };
 
-export const updateUserLastIp = async (id: string, ipAddress: string | null): Promise<void> => {
-  await dbRun('UPDATE users SET last_ip = ? WHERE id = ?', [ipAddress, id]);
+export const updateUserLastIp = (id: string, ipAddress: string | null, publicKey: string) => {
+  return dbGet<{ id: string }>('UPDATE users SET last_ip = ? WHERE id = ? AND public_key = ? RETURNING id', [ipAddress, id, publicKey]);
 };
 
 export const updateUserPresenceStatus = async (
@@ -922,6 +944,7 @@ export const updateUserPresenceStatus = async (
 
 export const updateUserProfile = async (input: {
   id: string;
+  expectedPublicKey?: string;
   username?: string;
   avatar_url?: string | null;
   avatar_mime_type?: string | null;
@@ -1009,7 +1032,9 @@ export const updateUserProfile = async (input: {
   }
 
   params.push(input.id);
-  await dbRun(`UPDATE users SET ${assignments.join(', ')} WHERE id = ?`, params);
+  const guard = input.expectedPublicKey === undefined ? '' : ' AND public_key = ?';
+  if (input.expectedPublicKey !== undefined) params.push(input.expectedPublicKey);
+  await dbRun(`UPDATE users SET ${assignments.join(', ')} WHERE id = ?${guard}`, params);
 };
 
 // --- Categories ---

@@ -7,6 +7,7 @@ import {
   applyVoiceCameraTrackPreference,
   DEFAULT_CAMERA_STREAM_PREFERENCE,
   getAdaptiveVideoMaxBitrate,
+  getCameraResolutionOptions,
   getDriveCameraCaptureConstraints,
   getDriveCameraSimulcastProducerOptions,
   getVoiceCameraCaptureConstraints,
@@ -275,6 +276,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const screenStreamMuteState = ref<Map<string, boolean>>(new Map());
   const screenStreamPreferenceState = ref<Map<string, ScreenStreamPreference>>(new Map());
   const cameraStreamPreferenceState = ref<Map<string, CameraStreamPreference>>(new Map());
+  const cameraResolutions = shallowRef(getCameraResolutionOptions());
   const screenStreamVolumeState = ref<Map<string, number>>(new Map());
   const screenStreamLastNonZeroVolumeState = ref<Map<string, number>>(new Map());
   const voiceParticipantMuteState = ref<Map<string, boolean>>(new Map());
@@ -954,8 +956,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     },
     prepareCaptureTrack: async (track) => {
       if (isDriveChannel.value) return;
-      const preference = getCameraStreamPreference(chatStore.currentUser?.id || '');
-      await applyVoiceCameraTrackPreference(track, preference);
+      // Read the raw camera before applying a lower preset or rotating the output.
+      cameraResolutions.value = getCameraResolutionOptions(track);
+      const userId = chatStore.currentUser?.id || '';
+      const preference = getCameraStreamPreference(userId);
+      if (!cameraResolutions.value.some(option => option.value === preference.resolution)) {
+        cameraStreamPreferenceState.value.set(userId, { ...preference, resolution: 'source' });
+      }
+      await applyVoiceCameraTrackPreference(track, getCameraStreamPreference(userId));
     },
     getSendTransport: () => sendTransport.value,
     getDevice: () => device.value,
@@ -3531,6 +3539,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     screenStreamMuteState,
     screenStreamPreferenceState,
     cameraStreamPreferenceState,
+    cameraResolutions,
     screenStreamVolumeState,
     voiceParticipantMuteState,
     voiceParticipantVolumeState,

@@ -2775,7 +2775,7 @@ dependencies = [
 
 [[package]]
 name = "roguecord-client"
-version = "0.0.5"
+version = "0.0.6"
 dependencies = [
  "serde_json",
  "tauri",
@@ -2784,8 +2784,10 @@ dependencies = [
  "tauri-plugin-opener",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "tempfile",
  "webview2-com",
  "windows-core",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
