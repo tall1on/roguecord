@@ -1,7 +1,7 @@
 {
   "name": "client",
   "private": true,
-  "version": "0.0.6",
+  "version": "0.0.7",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,6 +13,7 @@
     "tauri:build": "tauri build"
   },
   "dependencies": {
+    "@dtelecom/vodozemac-wasm": "0.3.0",
     "@lofcz/deepfilternet-web": "0.1.0",
     "@noble/post-quantum": "0.8.0",
     "@sapphi-red/web-noise-suppressor": "0.4.2",

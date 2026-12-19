@@ -41,6 +41,7 @@ WORKDIR /app
 
 # Copy only the server manifest first to leverage layer caching for npm install.
 COPY server/package.json server/package-lock.json ./server/
+COPY server/prisma ./server/prisma
 
 # Install server dependencies so the mediasoup C++ worker gets built/downloaded.
 RUN cd server && npm ci
@@ -54,33 +55,20 @@ FROM node:${NODE_VERSION}-bookworm-slim AS runtime
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates \
+        openssl \
         tini \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
 
-# Install production dependencies in the runtime stage so native modules
-# (e.g. sqlite3) are built/downloaded for this glibc/toolchain environment.
 COPY server/package.json server/package-lock.json ./server/
+COPY server/prisma ./server/prisma
 
 # Skip mediasoup's worker build/fetch during npm install; we provide the worker
 # binary compiled in the builder stage below.
 ENV MEDIASOUP_WORKER_BIN=/app/server/mediasoup-worker
 
-# sqlite3's upstream prebuilt binaries are linked against a newer glibc than
-# Debian Bookworm provides, so force native modules to build from source in the
-# runtime image. Build tools are installed and purged in the same layer to keep
-# the final image small.
-ENV npm_config_build_from_source=true
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends \
-        python3 \
-        make \
-        g++ \
-    && cd server && npm ci --omit=dev \
-    && npm cache clean --force \
-    && apt-get purge -y --auto-remove python3 make g++ \
-    && rm -rf /var/lib/apt/lists/* /root/.cache /tmp/*
+RUN cd server && npm ci --omit=dev && npm cache clean --force
 
 # Copy the server source.
 COPY server/ ./server/

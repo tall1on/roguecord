@@ -12,6 +12,11 @@ const router = createRouter({
           path: '',
           name: 'home',
           component: () => import('../views/HomeView.vue')
+        },
+        {
+          path: 'messages',
+          name: 'messages',
+          component: () => import('../components/layout/PrivateInbox.vue')
         }
       ]
     }

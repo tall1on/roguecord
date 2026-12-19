@@ -34,7 +34,7 @@ jobs:
           tar -czf server-linux.tar.gz \
             --exclude='server/node_modules' \
             --exclude='server/.env' \
-            --exclude='server/data/*.db' \
+            --exclude='server/data/*.db*' \
             --exclude='server/tsc_output.txt' \
             --exclude='server/dist' \
             server

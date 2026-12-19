@@ -1,5 +1,5 @@
 import crypto from 'node:crypto';
-import type sqlite3 from 'sqlite3';
+import type { SqlStore } from '../sql';
 import {
   advanceRun,
   computeRunStats,
@@ -113,24 +113,18 @@ export class DriveTracksStore {
   private lastSweepAt = new Map<string, number>();
   private trackTimeouts = new Map<string, number>();
 
-  constructor(private db: sqlite3.Database, private now: () => number = Date.now) {}
+  constructor(private db: SqlStore, private now: () => number = Date.now) {}
 
   private queryAll<T>(sql: string, params: unknown[] = []): Promise<T[]> {
-    return new Promise((resolve, reject) => {
-      this.db.all(sql, params, (error, rows) => (error ? reject(error) : resolve(rows as T[])));
-    });
+    return this.db.all<T>(sql, params);
   }
 
   private queryOne<T>(sql: string, params: unknown[] = []): Promise<T | undefined> {
-    return new Promise((resolve, reject) => {
-      this.db.get(sql, params, (error, row) => (error ? reject(error) : resolve(row as T | undefined)));
-    });
+    return this.db.get<T>(sql, params);
   }
 
   private execute(sql: string, params: unknown[] = []): Promise<void> {
-    return new Promise((resolve, reject) => {
-      this.db.run(sql, params, (error) => (error ? reject(error) : resolve()));
-    });
+    return this.db.run(sql, params).then(() => {});
   }
 
   private cacheGates(trackId: string, payloadJson: string, distanceMeters: number): void {

@@ -319,8 +319,16 @@ const sortCategories = () => {
   })
 }
 
-const handleDragStart = (channel: Channel) => {
+const startMove = (event: DragEvent, id: string) => {
+  resetDragState()
+  if (!event.dataTransfer) return
+  event.dataTransfer.effectAllowed = 'move'
+  event.dataTransfer.setData('application/x-roguecord-move', id)
+}
+
+const handleDragStart = (event: DragEvent, channel: Channel) => {
   if (!props.canManageChannels) return
+  startMove(event, channel.id)
   draggedChannelId.value = channel.id
   dragOverChannelId.value = channel.id
   dragOverCategoryId.value = channel.category_id ?? null
@@ -452,8 +460,9 @@ const handleDragEnd = () => {
   resetDragState()
 }
 
-const handleCategoryHeaderDragStart = (categoryId: string) => {
+const handleCategoryHeaderDragStart = (event: DragEvent, categoryId: string) => {
   if (!props.canManageChannels) return
+  startMove(event, categoryId)
   draggedCategoryId.value = categoryId
   dragOverCategoryTargetId.value = categoryId
 }
@@ -875,7 +884,8 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
 
 <template>
   <aside class="bg-zinc-950 flex flex-col min-h-0" :class="phoneLayout ? 'phone-layout flex-1 min-w-0 w-auto' : 'w-60 shrink-0'">
-    <template v-if="chatStore.activeConnectionId">
+    <slot v-if="$slots.default" />
+    <template v-else-if="chatStore.activeConnectionId">
       <header class="h-14 px-4 flex items-center justify-between border-b border-white/5 hover:bg-zinc-900/80 cursor-pointer transition-colors shrink-0">
         <h1 class="min-w-0 font-bold text-white truncate drop-shadow-xs">{{ activeServer.name }}</h1>
         <div class="flex items-center gap-2 shrink-0">
@@ -904,10 +914,10 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
           <div class="pt-2 pb-1.5 px-2 flex items-center justify-between group cursor-pointer"
             :draggable="canManageChannels"
             @click="toggleCategoryCollapsed(category.id)"
-            @dragstart="handleCategoryHeaderDragStart(category.id)"
+            @dragstart="handleCategoryHeaderDragStart($event, category.id)"
             @dragover="draggedChannelId ? handleCategoryDragOver($event, category.id) : handleCategoryHeaderDragOver($event, category.id)"
             @dragenter.prevent="draggedChannelId ? handleCategoryDragOver($event, category.id) : handleCategoryHeaderDragOver($event, category.id)"
-            @drop="handleCategoryHeaderDrop($event, category.id)"
+            @drop.stop.prevent="handleCategoryHeaderDrop($event, category.id)"
             @dragend="handleDragEnd"
             @contextmenu.stop.prevent="openCategoryContextMenu($event, category.id)">
             <div class="flex items-center text-xs font-bold text-zinc-500 group-hover:text-zinc-300 uppercase tracking-widest transition-colors">
@@ -928,9 +938,9 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               :class="channelRowClass(channel)"
               :draggable="canManageChannels"
               @click="handleChannelClick(channel)"
-              @dragstart="handleDragStart(channel)"
+              @dragstart="handleDragStart($event, channel)"
               @dragover="handleDragOver($event, channel)"
-              @drop.prevent="handleDrop(channel)"
+              @drop.stop.prevent="handleDrop(channel)"
               @dragend="handleDragEnd"
               @contextmenu.stop.prevent="openChannelContextMenu($event, channel)"
             >
@@ -962,7 +972,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
                   image-class="w-full h-full object-cover rounded-full"
                   :class="isVoiceUserSpeaking(participant.id) ? 'ring-2 ring-green-500 ring-offset-1 ring-offset-zinc-950' : ''"
                 >
-                  <div class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border border-zinc-950" :class="getPresenceStatusColorClass(getUserPresenceStatus(getVoiceParticipantUser(participant)))"></div>
+                  <div v-if="channel.type !== 'voice'" class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border border-zinc-950" :class="getPresenceStatusColorClass(getUserPresenceStatus(getVoiceParticipantUser(participant)))"></div>
                 </AppAvatar>
                 <span class="truncate flex-1 font-medium">{{ getVoiceParticipantUser(participant).username }}</span>
                 <span v-if="channel.type === 'drive' && driveStore.getSpeedLabel(participant.id, channel.id)" class="shrink-0 text-[10px] tabular-nums text-indigo-300" title="Current GPS speed (approximate)">{{ driveStore.getSpeedLabel(participant.id, channel.id) }}</span>
@@ -982,7 +992,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
         </div>
 
         <div
-          v-if="channelListView.uncategorized.showSection"
+          v-if="channelListView.uncategorized.showSection || draggedChannelId"
           class="mb-4 rounded-lg transition-colors"
           :class="dragOverUncategorized ? 'bg-zinc-900/50 ring-1 ring-indigo-400/60' : ''"
           @dragover="handleCategoryDragOver($event, null)"
@@ -1002,9 +1012,9 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               :class="channelRowClass(channel)"
               :draggable="canManageChannels"
               @click="handleChannelClick(channel)"
-              @dragstart="handleDragStart(channel)"
+              @dragstart="handleDragStart($event, channel)"
               @dragover="handleDragOver($event, channel)"
-              @drop.prevent="handleDrop(channel)"
+              @drop.stop.prevent="handleDrop(channel)"
               @dragend="handleDragEnd"
               @contextmenu.stop.prevent="openChannelContextMenu($event, channel)"
             >
@@ -1036,7 +1046,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
                   image-class="w-full h-full object-cover rounded-full"
                   :class="isVoiceUserSpeaking(participant.id) ? 'ring-2 ring-green-500 ring-offset-1 ring-offset-zinc-950' : ''"
                 >
-                  <div class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border border-zinc-950" :class="getPresenceStatusColorClass(getUserPresenceStatus(getVoiceParticipantUser(participant)))"></div>
+                  <div v-if="channel.type !== 'voice'" class="absolute bottom-0 right-0 w-2.5 h-2.5 rounded-full border border-zinc-950" :class="getPresenceStatusColorClass(getUserPresenceStatus(getVoiceParticipantUser(participant)))"></div>
                 </AppAvatar>
                 <span class="truncate flex-1 font-medium">{{ getVoiceParticipantUser(participant).username }}</span>
                 <span v-if="channel.type === 'drive' && driveStore.getSpeedLabel(participant.id, channel.id)" class="shrink-0 text-[10px] tabular-nums text-indigo-300" title="Current GPS speed (approximate)">{{ driveStore.getSpeedLabel(participant.id, channel.id) }}</span>

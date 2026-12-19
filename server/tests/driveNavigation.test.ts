@@ -3,11 +3,11 @@ import test from 'node:test';
 import { DriveParticipants } from '../src/ws/drive';
 import type { ClientConnection } from '../src/ws/connectionManager';
 import { DriveServices, readDriveConfig, type StreetRoute } from '../src/driveServices';
-import type sqlite3 from 'sqlite3';
+import type { SqlStore } from '../src/sql';
 
 // Navigation handler tests never open the persisted database or call a live provider.
 const dbPath = require.resolve('../src/db');
-require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { channelsSchemaReady: Promise.resolve() } } as NodeModule;
+require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: { databaseReady: () => Promise.resolve() } } as NodeModule;
 const modelPath = require.resolve('../src/models');
 require.cache[modelPath] = { id: modelPath, filename: modelPath, loaded: true, exports: { getChannelById: async () => undefined } } as NodeModule;
 const { createDriveNavigationHandler } = require('../src/ws/driveNavigation') as typeof import('../src/ws/driveNavigation');
@@ -251,7 +251,7 @@ test('multiple viewers coalesce a driver route, dispatch latest GPS, and preserv
   let release!: () => void;
   const gate = new Promise<void>((resolve) => { release = resolve; });
   const urls: URL[] = [];
-  const service = new DriveServices({} as sqlite3.Database, readDriveConfig({}), (async (url: URL) => {
+  const service = new DriveServices({} as SqlStore, readDriveConfig({}), (async (url: URL) => {
     urls.push(url);
     if (urls.length === 1) await gate;
     return new Response(JSON.stringify({ code: 'Ok', routes: [{ geometry: { type: 'LineString', coordinates: [[11, 48], [12, 49]] }, distance: 100, duration: 30 }] }));
@@ -291,7 +291,7 @@ test('queued route privacy rechecks prevent upstream GPS transmission after inva
     participants.setDestination('drive', requester.client, goal, 1000);
     let exists = true;
     let calls = 0;
-    const service = new DriveServices({} as sqlite3.Database, readDriveConfig({}), (async () => {
+    const service = new DriveServices({} as SqlStore, readDriveConfig({}), (async () => {
       calls++;
       return new Response(JSON.stringify({ code: 'Ok', routes: [{ geometry: { type: 'LineString', coordinates: [[11, 48], [12, 49]] }, distance: 100, duration: 30 }] }));
     }) as typeof fetch);

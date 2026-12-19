@@ -10,7 +10,7 @@
 [![Build Server](https://img.shields.io/github/actions/workflow/status/tall1on/roguecord/server-build.yml?branch=main&label=build%20server)](https://github.com/tall1on/roguecord/actions/workflows/server-build.yml)
 [![Build Tauri Client](https://img.shields.io/github/actions/workflow/status/tall1on/roguecord/tauri-client-build.yml?branch=main&label=build%20client)](https://github.com/tall1on/roguecord/actions/workflows/tauri-client-build.yml)
 [![License](https://img.shields.io/github/license/tall1on/roguecord)](LICENSE)
-[![Node.js](https://img.shields.io/badge/node-%3E%3D18-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
+[![Node.js](https://img.shields.io/badge/node-24-339933?logo=nodedotjs&logoColor=white)](https://nodejs.org/)
 [![Vue.js](https://img.shields.io/badge/Vue.js-3-4FC08D?logo=vuedotjs&logoColor=white)](https://vuejs.org/)
 [![TypeScript](https://img.shields.io/badge/TypeScript-7.0-3178C6?logo=typescript&logoColor=white)](https://www.typescriptlang.org/)
 [![GitHub issues](https://img.shields.io/github/issues/tall1on/roguecord)](https://github.com/tall1on/roguecord/issues)
@@ -131,7 +131,7 @@ For a deeper component-level breakdown, see [`ARCHITECTURE.md`](ARCHITECTURE.md)
 | **Desktop client** | Tauri 2 (Rust shell); bundles for Linux (deb/rpm/AppImage), Windows (NSIS), and macOS (app/dmg) |
 | **Client UI** | Vue 3 (`<script setup>` Composition API), Vue Router 5, Pinia 4, Tailwind CSS 4, `lucide-vue-next` icons, Twemoji (`twemoji` + `vue3-twemoji-picker-final`) |
 | **Client build** | Vite 8, TypeScript 7 (tsgo via `typescript-native-bridge`), `vue-tsc`, `mediasoup-client` |
-| **Server** | Node.js + TypeScript 6 (run via `ts-node`), `ws`, Mediasoup (SFU), SQLite (`sqlite3`), `dotenv` |
+| **Server** | Node.js + TypeScript (run via `tsx`), `ws`, Mediasoup (SFU), SQLite (Prisma Client and Prisma Migrate), `dotenv` |
 | **Object storage** | AWS SDK v3 (`@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`) for S3-compatible backends with pre-signed URLs |
 | **Realtime** | JSON message protocol over WebSocket + WebRTC media (SFU via Mediasoup) |
 
@@ -177,7 +177,7 @@ roguecord/
 
 ## Prerequisites
 
-- **Node.js** 18+ (20+ recommended) and **npm**.
+- **Node.js** 24 LTS and **npm**. The server uses built-in `node:sqlite` during database upgrades.
 - **Linux recommended for the server** — Mediasoup ships native worker binaries; Linux is the primary deployment target.
 - **Rust toolchain + Tauri 2 prerequisites** — required only to build/run the desktop client from source (see the [Tauri prerequisites guide](https://v2.tauri.app/start/prerequisites/)). Running the client in the browser via Vite needs only Node/npm.
 
@@ -194,7 +194,7 @@ copy .env.example .env
 npm run start
 ```
 
-> The server has a single script — `start` (`ts-node src/index.ts`) — and runs directly from TypeScript without a separate build step. It prints the single-use admin key on first launch.
+> Installing server dependencies generates Prisma Client. `npm start` runs `tsx src/index.ts` without a separate build step. It prints the single-use admin key on first launch.
 
 ### 2) Client
 
@@ -456,7 +456,8 @@ To use the prebuilt image in Compose, comment out the `build:` block and uncomme
 - All server state is persisted in SQLite at `server/data/roguecord.db` (the `data/` directory is created automatically on first run).
 - Tables include `servers`, `users`, `server_roles`, `user_server_roles`, `categories`, `channels`, `messages`, `message_attachments`, `message_reactions`, `channel_read_states`, `folder_channel_files`, `rss_channel_items`, `moderation_actions`, and `ban_rules`.
 - Locally stored binaries live under `server/data/` in `files/`, `server-icons/`, and `user-avatars/`.
-- **Migrations are automatic and self-applying.** On startup, [`server/src/db.ts`](server/src/db.ts:1) runs `CREATE TABLE IF NOT EXISTS` for every table, then per-table migration routines that inspect `PRAGMA table_info(...)` and apply additive `ALTER TABLE ... ADD COLUMN` statements (or perform a safe create/copy/rename rebuild for structural changes). Boot blocks on `channelsSchemaReady` until all migration steps succeed, so existing databases are upgraded in place without data loss. There is no separate migration CLI or versioned migration folder.
+- **Migrations are automatic.** Stop the previous server before upgrading. Keep `server/data/roguecord.db` in place and allow disk space for a backup and table rebuilds. On first startup with a pre-Prisma database, the server writes `roguecord.db.pre-prisma-<timestamp>.bak` alongside it, upgrades the tables in a transaction, and records the baseline. Protect the backup like the original database.
+- Startup runs `prisma migrate deploy` before accepting connections. New installations use the same [versioned migrations](server/prisma/migrations) as upgrades. For schema changes, edit [schema.prisma](server/prisma/schema.prisma) and create a **new** migration against a disposable SQLite `DATABASE_URL`. Do not edit the baseline or run `migrate dev` on a live server.
 
 ## S3-Compatible Object Storage
 

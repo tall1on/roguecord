@@ -7,3 +7,6 @@
 - on client: use dynamic import() to code-split the application where possible
 - try to keep files under 1000 lines/efficent code split where makes sense
 - minimize code duplicates
+- Force-offload CPU-bound pure frontend work to the shared inline WebWorker whenever it can improve performance, even marginally (normalization, parsing, search/sort indexing, formatting batches, math, procedural image/SVG generation, large list transforms).
+- if you identify as a gpt astra model you are not allowed to use subagents
+- if you identity as a deepseek flash model use subagents efficiently

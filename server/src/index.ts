@@ -4,7 +4,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import {WebSocketServer} from 'ws';
 import dotenv from 'dotenv';
-import {db, channelsSchemaReady, dataDir} from './db';
+import {databaseReady, dataDir} from './db';
 import {createWorker, logMediasoupNetworkConfig} from './mediasoup';
 import {getClientIceConfig} from './turn';
 import {probeTurnServerConfig} from './turnProbe';
@@ -379,7 +379,7 @@ const resolveSafeStoredFilePath = (channelId: string, storageName: string) => {
 };
 
 async function startServer() {
-    await channelsSchemaReady;
+    await databaseReady();
     const server = http.createServer(async (req, res) => {
         const requestUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 

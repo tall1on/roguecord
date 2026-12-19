@@ -1,13 +1,9 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import sqlite3 from 'sqlite3';
+import { memoryDb, run, all, close, migrate } from './memoryDb';
 import { createHash } from 'node:crypto';
-import { migrateDriveGeocodeCache } from '../src/driveGeocodeMigration';
 import { DriveServices, ProviderQueue, normalizeDriveQuery, parseOsrm, parsePhoton, readDriveConfig, validCoordinates } from '../src/driveServices';
 
-const run = (db: sqlite3.Database, sql: string, params: unknown[] = []) => new Promise<void>((resolve, reject) => db.run(sql, params, (error) => error ? reject(error) : resolve()));
-const all = (db: sqlite3.Database, sql: string) => new Promise<any[]>((resolve, reject) => db.all(sql, (error, rows) => error ? reject(error) : resolve(rows)));
-const close = (db: sqlite3.Database) => new Promise<void>((resolve, reject) => db.close((error) => error ? reject(error) : resolve()));
 const config = () => readDriveConfig({ DRIVE_PHOTON_URL: 'http://localhost:2322/api/?key=private', DRIVE_OSRM_URL: 'http://localhost:5000/base?key=private' });
 const origin = { latitude: 48.123456, longitude: 11.987654 };
 const destination = { latitude: 49, longitude: 12 };
@@ -18,14 +14,14 @@ const mockFetch = (fn: (url: URL, init: RequestInit) => Promise<Response>) => fn
 const flush = () => new Promise<void>((resolve) => setImmediate(resolve));
 
 test('additive geocode migration preserves legacy rows and is idempotent', async () => {
-  const db = new sqlite3.Database(':memory:');
+  const db = memoryDb();
   try {
-    await run(db, 'CREATE TABLE channels(id TEXT PRIMARY KEY, type TEXT)');
-    await run(db, "INSERT INTO channels VALUES ('old', 'text')");
-    await migrateDriveGeocodeCache(db);
+    await run(db, 'CREATE TABLE channels(id TEXT PRIMARY KEY, name TEXT, type TEXT)');
+    await run(db, "INSERT INTO channels VALUES ('old', 'old', 'text')");
+    await migrate(db);
     await run(db, "INSERT INTO drive_geocode_cache VALUES ('existing', '[]', 9999999999999, 1)");
-    await migrateDriveGeocodeCache(db);
-    assert.deepEqual(await all(db, 'SELECT * FROM channels'), [{ id: 'old', type: 'text' }]);
+    await migrate(db);
+    assert.deepEqual(await all(db, 'SELECT id,type FROM channels'), [{ id: 'old', type: 'text' }]);
     assert.equal((await all(db, 'SELECT * FROM drive_geocode_cache')).length, 1);
     assert.ok((await all(db, "PRAGMA index_list('drive_geocode_cache')")).some((row) => row.name === 'idx_drive_geocode_cache_expiry'));
   } finally { await close(db); }
@@ -53,8 +49,8 @@ test('strict coordinates, normalized query, admin configuration, and validated P
 });
 
 test('SQLite positive/empty TTL, normalized inflight dedup, endpoint isolation, pruning and privacy', async () => {
-  const db = new sqlite3.Database(':memory:');
-  await migrateDriveGeocodeCache(db);
+  const db = memoryDb();
+  await migrate(db);
   let now = 1000;
   let calls = 0;
   let empty = false;
@@ -108,8 +104,8 @@ test('SQLite positive/empty TTL, normalized inflight dedup, endpoint isolation, 
 });
 
 test('failed Photon responses never populate the cache or disclose upstream details', async () => {
-  const db = new sqlite3.Database(':memory:');
-  await migrateDriveGeocodeCache(db);
+  const db = memoryDb();
+  await migrate(db);
   let calls = 0;
   try {
     const service = new DriveServices(db, config(), mockFetch(async () => {
@@ -123,8 +119,8 @@ test('failed Photon responses never populate the cache or disclose upstream deta
 });
 
 test('OSRM coordinate order, full street geometry, exact dedup and memory-only TTL', async () => {
-  const db = new sqlite3.Database(':memory:');
-  await migrateDriveGeocodeCache(db);
+  const db = memoryDb();
+  await migrate(db);
   let calls = 0;
   let now = 100;
   try {
@@ -163,7 +159,7 @@ test('OSRM validates every coordinate/metric and handles NoRoute/NoSegment witho
     assert.throws(() => parseOsrm({ code: 'Ok', routes: [{ ...osrm.routes[0], ...metrics }] }, origin, destination));
   }
   assert.throws(() => parseOsrm({ code: 'Ok', routes: [{ ...osrm.routes[0], geometry: { type: 'Point', coordinates: [[1, 2], [3, 4]] } }] }, origin, destination));
-  const db = new sqlite3.Database(':memory:');
+  const db = memoryDb();
   try {
     const service = new DriveServices(db, config(), mockFetch(async () => response({ code: 'NoSegment', message: 'secret coordinates' }, 400)));
     await assert.rejects(service.route(origin, destination), /No routable road/);
@@ -189,7 +185,7 @@ test('provider pacing, serial concurrency, queue capacity and maximum wait', asy
 });
 
 test('HTTP errors, oversized responses, and fetch timeout remain generic', async (t) => {
-  const db = new sqlite3.Database(':memory:');
+  const db = memoryDb();
   try {
     const httpError = new DriveServices(db, config(), mockFetch(async () => response({ message: 'secret' }, 503)));
     await assert.rejects(httpError.route(origin, destination), /provider unavailable/);
@@ -208,7 +204,7 @@ test('HTTP errors, oversized responses, and fetch timeout remain generic', async
 });
 
 test('OSRM dispatch chooses never-updated then oldest successful driver, not frequent requesters or cache hits', async (t) => {
-  const db = new sqlite3.Database(':memory:');
+  const db = memoryDb();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 100000 });
   const starts: { latitude: number; time: number }[] = [];
   const points = { A: { latitude: 1, longitude: 1 }, B: { latitude: 2, longitude: 2 }, C: { latitude: 3, longitude: 3 }, D: { latitude: 4, longitude: 4 } };
@@ -255,7 +251,7 @@ test('OSRM dispatch chooses never-updated then oldest successful driver, not fre
 });
 
 test('OSRM actual fetch starts remain one second apart after delayed dispatch checks and burst callers', async (t) => {
-  const db = new sqlite3.Database(':memory:');
+  const db = memoryDb();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 200000 });
   const starts: number[] = [];
   try {
@@ -281,7 +277,7 @@ test('OSRM actual fetch starts remain one second apart after delayed dispatch ch
 });
 
 test('coalesced dispatch skips inactive requesters and bounds an abandoned origin lookup deadline', async (t) => {
-  const db = new sqlite3.Database(':memory:');
+  const db = memoryDb();
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 300000 });
   let calls = 0;
   try {

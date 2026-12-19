@@ -113,6 +113,8 @@ const readBlobAsDataUrlMainThread = (blob: Blob): Promise<string> => new Promise
   reader.readAsDataURL(blob)
 })
 
+export const prepareInboxImage = (blob: Blob) => sendWorkerRequest(id => ({ type: 'inboxImage', id, blob }))
+
 export const blobToDataUrl = async (blob: Blob): Promise<string> => {
   try {
     const dataUrl = await sendWorkerRequest((id) => ({

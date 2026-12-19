@@ -11,7 +11,7 @@ const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStar
 const keyId = async (key: Key) => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', encoder.encode(key.publicKey))));
 const ecdsa = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' };
 
-type Key = { publicKey: string } & (
+export type Key = { publicKey: string } & (
   | { algorithm: typeof latest; seed: string }
   | { algorithm: typeof legacy; privateKeyJwk: string }
 );
@@ -186,6 +186,7 @@ export function useIdentityVault() {
   }
 
   return {
+    inboxKey: () => vault?.current,
     identityInfo, identityLocation, identityLoadError, rotateIdentity, prepareAuthentication, importStoredIdentity,
     hasStoredIdentity: computed(() => !!identityInfo.value),
     canUpgradeIdentity: computed(() => !!identityInfo.value && identityInfo.value.algorithm !== latest),

@@ -1,5 +1,5 @@
 import { WebSocket } from 'ws';
-import { db, channelsSchemaReady } from '../db';
+import { db, databaseReady } from '../db';
 import { getChannelById } from '../models';
 import { DriveServiceError, DriveServices, normalizeDriveQuery, readDriveConfig, validCoordinates } from '../driveServices';
 import type { ClientConnection } from './connectionManager';
@@ -106,7 +106,7 @@ export function createDriveNavigationHandler(dependencies: Dependencies) {
 // Imported before dotenv.config() runs; read configuration only on the first authenticated request.
 let services: DriveServices | undefined;
 export const handleDriveNavigation = createDriveNavigationHandler({
-  ready: channelsSchemaReady,
+  get ready() { return databaseReady(); },
   channel: getChannelById,
   participants: driveParticipants,
   services: () => services ||= new DriveServices(db, readDriveConfig())

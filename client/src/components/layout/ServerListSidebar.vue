@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { Plus } from 'lucide-vue-next'
-import { reactive } from 'vue'
+import { Mail, Plus } from 'lucide-vue-next'
+import { computed, reactive } from 'vue'
+import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useChatStore } from '../../stores/chat'
 import RougeCordMark from '../branding/RougeCordMark.vue'
 
@@ -13,6 +14,14 @@ const emit = defineEmits<{
 }>()
 
 const chatStore = useChatStore()
+const route = useRoute()
+const router = useRouter()
+const inMessages = computed(() => route.name === 'messages')
+function openServer(id: string, address: string) {
+  if (inMessages.value) void router.push({ name: 'home' })
+  if (id !== chatStore.activeConnectionId || !chatStore.isConnected) chatStore.connect(address)
+}
+const unread = computed(() => chatStore.inbox.unread)
 let lastServerRefreshAt = 0
 const failedServerIcons = reactive<Record<string, boolean>>({})
 
@@ -63,22 +72,28 @@ const handleServerListOpened = () => {
       <RougeCordMark :size="48" class="text-white group-hover:text-indigo-400 transition-colors" />
     </div>
 
+    <RouterLink :to="{ name: 'messages' }" class="relative grid place-items-center w-12 h-12 shrink-0 rounded-2xl hover:bg-indigo-600 hover:text-white" :class="inMessages ? 'bg-indigo-600 text-white' : 'bg-zinc-900 text-indigo-300'" title="Private messages" aria-label="Private messages">
+      <Mail :size="22" />
+      <span v-if="unread" class="absolute -right-1 -top-1 rounded-full bg-indigo-500 text-white text-xs px-1.5">{{ unread }}</span>
+    </RouterLink>
     <div class="w-8 h-[2px] shrink-0 bg-white/10 rounded-full my-1"></div>
 
-    <div
+    <button
       v-for="connection in chatStore.savedConnections"
       :key="connection.id"
+      :aria-label="connection.name"
+      :title="connection.name"
       class="relative flex items-center justify-center w-full shrink-0 group cursor-pointer py-1"
-      @click="chatStore.connect(connection.address)"
+      @click="openServer(connection.id, connection.address)"
     >
       <div
         class="absolute left-0 w-1 bg-white rounded-r-full transition-all duration-300 ease-out"
-        :class="chatStore.activeConnectionId === connection.id ? 'h-10 opacity-100' : 'h-3 opacity-0 group-hover:opacity-100 group-hover:h-6'"
+        :class="chatStore.activeConnectionId === connection.id ? (inMessages ? 'h-3 opacity-100' : 'h-10 opacity-100') : 'h-3 opacity-0 group-hover:opacity-100 group-hover:h-6'"
       ></div>
 
       <div
         class="w-12 h-12 shrink-0 flex items-center justify-center transition-all duration-300 font-bold text-lg overflow-hidden border"
-        :class="chatStore.activeConnectionId === connection.id ? 'rounded-2xl bg-indigo-600 text-white border-indigo-500/50 shadow-lg shadow-indigo-600/20' : 'rounded-full hover:rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border-white/5 hover:border-white/10 shadow-xs'"
+        :class="!inMessages && chatStore.activeConnectionId === connection.id ? 'rounded-2xl bg-indigo-600 text-white border-indigo-500/50 shadow-lg shadow-indigo-600/20' : 'rounded-full hover:rounded-2xl bg-zinc-900 hover:bg-zinc-800 text-zinc-300 hover:text-white border-white/5 hover:border-white/10 shadow-xs'"
       >
         <img
           v-if="getDisplayIconUrl(connection.id, connection.iconUrl, connection.cachedIconUrl)"
@@ -90,7 +105,7 @@ const handleServerListOpened = () => {
         />
         <span v-else>{{ connection.name.charAt(0).toUpperCase() }}</span>
       </div>
-    </div>
+    </button>
 
     <div
       class="w-12 h-12 shrink-0 rounded-full hover:rounded-2xl bg-zinc-900 hover:bg-green-500/20 text-green-500 hover:text-green-400 flex items-center justify-center transition-all duration-300 cursor-pointer mt-2 border border-white/5 hover:border-green-500/30 shadow-xs group"

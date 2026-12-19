@@ -42,6 +42,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             identity_vault::read_identity_vault,
             identity_vault::write_identity_vault,
+            open_twitch_player,
         ])
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
             if args.iter().any(|arg| arg == START_MINIMIZED_ARG) {
@@ -91,6 +92,36 @@ fn main() {
         #[cfg(not(target_os = "macos"))]
         let _ = (app_handle, event);
     });
+}
+
+#[tauri::command]
+async fn open_twitch_player(window: tauri::WebviewWindow, src: String) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL
+        || !window
+            .url()
+            .is_ok_and(|url| url.origin().ascii_serialization() == "http://tauri.localhost")
+    {
+        return Err("Unexpected Twitch player caller".into());
+    }
+
+    // Twitch requires an HTTPS ancestor. Keep chat on its existing storage and WebSocket origin.
+    let mut url = tauri::Url::parse("https://tauri.localhost/twitch.html").unwrap();
+    url.query_pairs_mut().append_pair("src", &src);
+    let result = if let Some(player) = window.get_webview_window("twitch") {
+        player
+            .navigate(url)
+            .and_then(|_| player.unminimize())
+            .and_then(|_| player.set_focus())
+    } else {
+        tauri::WebviewWindowBuilder::new(&window, "twitch", tauri::WebviewUrl::External(url))
+            .use_https_scheme(true)
+            .title("Twitch | Roguecord")
+            .inner_size(960.0, 540.0)
+            .min_inner_size(400.0, 300.0)
+            .build()
+            .map(|_| ())
+    };
+    result.map_err(|error| error.to_string())
 }
 
 #[cfg(windows)]

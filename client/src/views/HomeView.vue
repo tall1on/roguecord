@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { defineAsyncComponent, ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount, type Component } from 'vue'
 import { Archive, Code2, File, FileText, Film, Folder, Image, Music2, Reply, Trash2, X } from 'lucide-vue-next'
-import { EmojiPicker } from 'vue3-twemoji-picker-final'
+import EmojiPickerPanel, { preloadEmojiPicker } from '../components/common/EmojiPickerPanel.vue'
 import AppAvatar from '../components/common/AppAvatar.vue'
 import { useChatStore, type Message, type FolderChannelFile } from '../stores/chat'
 import {
@@ -22,6 +22,7 @@ import {
 import { computeMessagesViewInWorker, isChatViewWorkerAvailable } from '../utils/chatViewWorkerClient'
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
 import { openExternalUrl } from '../utils/openExternalUrl'
+import { isTauri } from '../utils/isTauri'
 
 const MessageAttachmentVideoPlayer = defineAsyncComponent(() => import('../components/chat/MessageAttachmentVideoPlayer.vue'))
 const MessageReactionChip = defineAsyncComponent(() => import('../components/chat/MessageReactionChip.vue'))
@@ -50,16 +51,6 @@ const replyDraftMessage = ref<Message | null>(null)
 const messageEmojiPickerOpen = ref(false)
 const messageEmojiPickerRef = ref<HTMLElement | null>(null)
 const MESSAGE_REACTION_OPTIONS = ['👍', '❤️', '😂', '😮', '🎉'] as const
-const sharedEmojiPickerOptions = {
-  locals: 'en',
-  native: true,
-  hasGroupIcons: true,
-  hasSearch: false,
-  hasGroupNames: false,
-  stickyGroupNames: false,
-  hasSkinTones: true,
-  recentRecords: true
-} as const
 
 const TOP_SCROLL_THRESHOLD_PX = 120
 const BOTTOM_SCROLL_THRESHOLD_PX = 120
@@ -401,6 +392,18 @@ const submitMessage = async () => {
   } finally {
     isSendingMessage.value = false
     chatStore.clearPendingMessageUploadProgress()
+  }
+}
+
+const useTwitchWindow = isTauri() && window.location.origin === 'http://tauri.localhost'
+
+const playTwitch = async (src: string) => {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core')
+    await invoke('open_twitch_player', { src })
+  } catch (error) {
+    console.error('Could not open Twitch player', error)
+    await openExternalUrl(src)
   }
 }
 
@@ -824,8 +827,17 @@ watch(
                   :key="`${entry.messageId}-embed-${embedIndex}`"
                   :class="embed.containerClass"
                 >
+                  <button
+                    v-if="useTwitchWindow && embed.type === 'twitch' && embed.iframeSrc"
+                    type="button"
+                    class="block w-full p-3 text-left hover:bg-[#30343b]"
+                    @click="playTwitch(embed.iframeSrc)"
+                  >
+                    <span class="block truncate text-sm font-medium text-white">{{ embed.title }}</span>
+                    <span class="text-xs text-violet-300">Play in Twitch window</span>
+                  </button>
                   <iframe
-                    v-if="embed.iframeSrc"
+                    v-else-if="embed.iframeSrc"
                     :src="embed.iframeSrc || ''"
                     :class="embed.iframeClass"
                     loading="lazy"
@@ -1045,29 +1057,20 @@ watch(
               :aria-expanded="messageEmojiPickerOpen"
               aria-haspopup="dialog"
               aria-label="Open emoji picker"
+              @pointerenter="preloadEmojiPicker"
+              @focus="preloadEmojiPicker"
               @click="toggleMessageEmojiPicker"
             >
               <span v-twemoji="'😊'" class="text-base leading-none inline-flex items-center"></span>
             </button>
 
-            <div v-if="messageEmojiPickerOpen" class="absolute bottom-full right-0 mb-3 w-[22rem] overflow-hidden rounded-xl border border-white/10 bg-zinc-900 shadow-2xl z-20">
-              <div class="flex items-center justify-between px-3 pt-3">
-                <span class="text-xs font-bold uppercase tracking-widest text-zinc-400">Pick an emoji</span>
-                <button
-                  type="button"
-                  class="text-xs font-medium text-zinc-400 hover:text-white transition-colors"
-                  @click="closeMessageEmojiPicker"
-                >
-                  Close
-                </button>
-              </div>
-              <div class="px-3 pb-3 pt-2">
-                <p class="mb-3 text-xs text-zinc-500">Browse the full emoji set by category and insert directly into your current draft.</p>
-                <div class="emoji-picker-panel">
-                  <EmojiPicker :options="sharedEmojiPickerOptions" @select="handleMessageEmojiSelection" />
-                </div>
-              </div>
-            </div>
+            <EmojiPickerPanel
+              :open="messageEmojiPickerOpen"
+              class="bottom-full right-0 mb-3"
+              action="Close"
+              @action="closeMessageEmojiPicker"
+              @select="handleMessageEmojiSelection"
+            />
           </div>
         </div>
         <p v-if="isReadOnlyRssChannel" class="mt-2 text-xs text-gray-400">

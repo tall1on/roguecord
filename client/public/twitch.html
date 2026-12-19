@@ -1,0 +1,19 @@
+<!doctype html>
+<html lang="en">
+  <meta charset="utf-8">
+  <title>Twitch | Roguecord</title>
+  <style>
+    body { margin: 0; background: #000; }
+    iframe { display: block; width: 100vw; height: 100vh; border: 0; }
+  </style>
+  <iframe title="Twitch" allow="autoplay; encrypted-media; picture-in-picture" allowfullscreen
+    sandbox="allow-same-origin allow-scripts allow-popups allow-presentation allow-popups-to-escape-sandbox"></iframe>
+  <script>
+    const src = new URL(new URLSearchParams(location.search).get('src'))
+    if ((src.origin === 'https://player.twitch.tv' && src.pathname === '/') ||
+        (src.origin === 'https://clips.twitch.tv' && src.pathname === '/embed')) {
+      src.searchParams.set('parent', location.hostname)
+      document.querySelector('iframe').src = src.href
+    }
+  </script>
+</html>

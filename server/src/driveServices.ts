@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import type sqlite3 from 'sqlite3';
+import type { SqlStore } from './sql';
 
 export type Coordinates = { latitude: number; longitude: number };
 export type Destination = Coordinates & { label: string };
@@ -110,11 +110,11 @@ export class DriveServices {
   private photonQueue = new ProviderQueue(8, 8000);
   private osrmQueue = new ProviderQueue(32, 40000);
   private jobs = 0;
-  constructor(private db: sqlite3.Database, private config: DriveConfig,
+  constructor(private db: SqlStore, private config: DriveConfig,
     private fetcher: typeof fetch = fetch, private now: () => number = Date.now) {}
 
   private run(sql: string, params: unknown[] = []): Promise<void> {
-    return new Promise((resolve, reject) => this.db.run(sql, params, (error) => error ? reject(unavailable()) : resolve()));
+    return this.db.run(sql, params).then(() => {}, () => { throw unavailable(); });
   }
 
   private async json(url: URL, timeout: number, maxBytes: number, osrm = false, markStarted?: () => void): Promise<any> {
@@ -162,10 +162,9 @@ export class DriveServices {
     if (existing) return existing;
     const work = this.bounded(async () => {
       await this.prune();
-      const row = await new Promise<{ results_json: string; expires_at: number } | undefined>((resolve, reject) => {
-        this.db.get('SELECT results_json, expires_at FROM drive_geocode_cache WHERE cache_key = ?', [key],
-          (error, row: { results_json: string; expires_at: number } | undefined) => error ? reject(unavailable()) : resolve(row));
-      });
+      const row = await this.db.get<{ results_json: string; expires_at: number }>(
+        'SELECT results_json, expires_at FROM drive_geocode_cache WHERE cache_key = ?', [key]
+      ).catch(() => { throw unavailable(); });
       if (row && row.expires_at > this.now()) {
         try {
           const results: unknown = JSON.parse(row.results_json);

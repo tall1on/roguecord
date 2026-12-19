@@ -210,12 +210,13 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
     }
   ];
   require.cache[dbPath] = { id: dbPath, filename: dbPath, loaded: true, exports: {
-    dataDir: process.cwd(), channelsSchemaReady: Promise.resolve(),
+    dataDir: process.cwd(), databaseReady: () => Promise.resolve(),
     db: {
-      all: (sql: string, params: unknown[], callback: (error: Error | null, rows: unknown[]) => void) => {
-        if (/FROM drive_tracks\b/.test(sql)) { callback(null, []); return; }
+      all: async (sql: string, params: unknown[]) => {
+        if (/^DELETE FROM dm_members WHERE uid=/.test(sql)) return [];
+        if (/FROM drive_tracks\b/.test(sql)) return [];
         assert.match(sql, /FROM drive_track_runs/);
-        if (!/ROW_NUMBER|ORDER BY duration_ms/.test(sql)) { callback(null, []); return; }
+        if (!/ROW_NUMBER|ORDER BY duration_ms/.test(sql)) return [];
         const best: unknown[] = [];
         const seen = new Set<string>();
         for (const row of leaderboardRows) {
@@ -226,20 +227,17 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
           best.push(row);
         }
         const offset = typeof params[2] === 'number' ? params[2] : 0;
-        callback(null, best.slice(offset, offset + 50));
+        return best.slice(offset, offset + 50);
       },
-      get: (sql: string, _params: unknown[], callback: (error: Error | null, row?: unknown) => void) => {
+      get: async (sql: string) => {
         if (/COUNT/i.test(sql)) {
           const total = /DISTINCT user_id/i.test(sql)
             ? new Set(leaderboardRows.map((row) => row.user_id)).size
             : leaderboardRows.length;
-          callback(null, { total });
-        } else {
-          // No active run for the cleanup paths (endRun/getActiveRun).
-          callback(null);
+          return { total };
         }
       },
-      run: (_sql: string, _params: unknown[], callback: (error: Error | null) => void) => callback(null)
+      run: async () => 0
     }
   } } as NodeModule;
   const { handleMessage, handleClientDisconnect } = require('../src/ws/handlers') as typeof import('../src/ws/handlers');
