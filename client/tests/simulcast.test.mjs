@@ -283,6 +283,59 @@ const makeInput = (now, overrides = {}) => ({
   ...overrides
 })
 
+test('screen and camera viewport caps apply before playback and block healthy upgrades until enlarged', () => {
+  for (const source of ['screen', 'camera']) {
+    const info = buildSimulcastPlan({ source, width: 3840, height: 2160, frameRate: 30, maxBitrate: 20_000_000 }).simulcast
+    const controller = new AdaptiveVideoQualityController(source, info)
+    const viewport = { width: 320, height: 200 }
+    assert.equal(controller.limitToViewport(viewport).spatialLayer, 0)
+    for (let tick = 0; tick <= 6; tick++) {
+      assert.equal(controller.evaluate(makeInput(tick * 2000, { viewport, packetsReceived: tick * 100 })), null)
+    }
+    const expanded = controller.evaluate(makeInput(14000, {
+      viewport: { width: 3840, height: 2160 }, packetsReceived: 700, capacityBps: 100_000_000
+    }))
+    assert.equal(expanded.spatialLayer, 1)
+    assert.equal(controller.evaluate(makeInput(15000, { viewport })).reason, 'viewport')
+  }
+})
+
+test('idle camera and screen publications announce without producing, restart, and discard late starts', async () => {
+  const { createMediaPublication } = await server.ssrLoadModule('/src/utils/mediaPublication.ts')
+  for (const source of ['camera', 'screen', 'screen-audio', 'mic']) {
+    const messages = []
+    const starts = []
+    const stops = []
+    const publication = createMediaPublication({
+      source, channelId: 'room', transport: { id: 'send' }, track: { readyState: 'live' },
+      send: (type, payload) => messages.push({ type, ...payload }),
+      produce: async track => {
+        starts.push(track)
+        const id = starts.length
+        return { id, close: () => stops.push(id) }
+      },
+      onStart() {}, onStop() {}, onError: assert.fail
+    })
+    assert.equal(messages[0].available, true)
+    assert.equal(starts.length, 0)
+    await Promise.all([publication.setDemand(true), publication.setDemand(true)])
+    publication.setDemand(false)
+    assert.deepEqual(stops, [1])
+    const replacement = { readyState: 'live' }
+    await publication.replaceTrack(replacement)
+    const pending = publication.setDemand(true)
+    publication.setDemand(false)
+    await pending
+    assert.equal(starts[1], replacement)
+    assert.deepEqual(stops, [1, 2])
+    assert.equal(publication.live, null)
+    await publication.setDemand(true)
+    publication.close()
+    assert.deepEqual(stops, [1, 2, 3])
+    assert.equal(messages.at(-1).available, false)
+  }
+})
+
 test('adaptive controller downgrades on sustained packet loss and upgrades after a healthy cooldown', () => {
   const controller = new AdaptiveVideoQualityController('consumer-1', makeSimulcastInfo())
   assert.deepEqual(controller.preferredLayers, { spatialLayer: 2, temporalLayer: 2 })

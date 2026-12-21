@@ -128,6 +128,7 @@ export const produceVideoWithSimulcast = async (
     track: MediaStreamTrack
     producerOptions?: VideoProducerOptions | null
     appData?: Record<string, unknown>
+    isWanted?: () => boolean
   }
 ): Promise<any> => {
   const producerOptions = options.producerOptions ?? {}
@@ -155,6 +156,7 @@ export const produceVideoWithSimulcast = async (
   try {
     return await transport.produce(simulcastOptions)
   } catch (error) {
+    if (options.isWanted && !options.isWanted()) throw error
     const topEncoding = encodings[encodings.length - 1] as Record<string, unknown>
     const fallbackOptions: Record<string, unknown> = {
       track: options.track,
