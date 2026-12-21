@@ -102,6 +102,7 @@ onBeforeUnmount(() => {
       <button
         v-for="tile in cameraTiles"
         :key="tile.userId"
+        :data-tile="`${tile.userId}:camera`"
         :ref="(element) => setTileRef(tile.userId, element as HTMLButtonElement | null)"
         type="button"
         class="drive-camera-tile group relative flex min-h-0 min-w-0 items-center justify-center overflow-hidden rounded-xl border border-white/10 bg-black text-left focus-visible:outline focus-visible:outline-2 focus-visible:outline-indigo-400"

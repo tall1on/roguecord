@@ -243,6 +243,7 @@ export interface Peer {
   transports: Map<string, WebRtcTransport>;
   transportDirections: Map<string, 'send' | 'recv'>;
   producers: Map<string, Producer>;
+  offers?: Map<string, { id: string; transportId: string; viewers: Map<Peer, string> }>;
   consumers: Map<string, Consumer>;
   isMuted?: boolean;
   isDeafened?: boolean;

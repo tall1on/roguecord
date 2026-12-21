@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
-import { computed, ref, shallowRef, watch } from 'vue';
+import { computed, ref, shallowReactive, shallowRef, watch, watchEffect } from 'vue';
+import { createMediaPublication, type MediaSourceType } from '../utils/mediaPublication';
 import { Device } from 'mediasoup-client';
 import { useChatStore } from './chat';
 import { useDriveCameraShare } from '../composables/useDriveCameraShare';
@@ -24,10 +25,10 @@ import {
   normalizeActiveSpatialLayers,
   normalizeSimulcastVideoInfo,
   produceVideoWithSimulcast,
-  type SimulcastPlan
+  type SimulcastPlan, type VideoProducerOptions
 } from '../utils/videoSimulcast';
 import { AdaptiveVideoQualityController } from '../utils/adaptiveVideoQuality';
-import { getRegisteredVideoElements } from '../utils/videoPlaybackQuality';
+import { getRegisteredVideoElements, visibleVideoTiles } from '../utils/videoPlaybackQuality';
 import {
   DEFAULT_SCREEN_STREAM_PREFERENCE,
   SCREEN_RESOLUTION_TARGET_HEIGHT,
@@ -59,8 +60,6 @@ import {
 type AudioElementWithSinkId = HTMLAudioElement & {
   setSinkId?: (sinkId: string) => Promise<void>;
 };
-
-type MediaSourceType = 'mic' | 'screen' | 'screen-audio' | 'camera';
 
 const MIC_BITRATE_BPS = 384_000;
 const SCREEN_AUDIO_BITRATE_BPS = 384_000;
@@ -273,6 +272,16 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const screenNativeResolution = new Map<string, { width: number; height: number }>();
   const userScreenStreams = shallowRef<Map<string, MediaStream>>(new Map());
   const userCameraStreams = shallowRef<Map<string, MediaStream>>(new Map());
+  type RemoteOffer = { id: string; userId: string; source: MediaSourceType; placeholder?: MediaStream; requested: boolean; producerId?: string; failed?: boolean };
+  const offers = shallowReactive(new Map<string, RemoteOffer>());
+  // Keep the tile mounted while its producer sleeps, so visibility can wake it again.
+  const listedStreams = (source: 'screen' | 'camera') => computed(() => {
+    const streams = new Map(source === 'screen' ? userScreenStreams.value : userCameraStreams.value);
+    for (const offer of offers.values()) {
+      if (offer.source === source && offer.placeholder && !streams.has(offer.userId)) streams.set(offer.userId, offer.placeholder);
+    }
+    return streams;
+  });
   const screenStreamMuteState = ref<Map<string, boolean>>(new Map());
   const screenStreamPreferenceState = ref<Map<string, ScreenStreamPreference>>(new Map());
   const cameraStreamPreferenceState = ref<Map<string, CameraStreamPreference>>(new Map());
@@ -668,7 +677,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const updateScreenProducerEncoding = async (track: MediaStreamTrack, preference: ScreenStreamPreference) => {
-    const activeProducer = screenProducer.value;
+    const activeProducer = screenProducer.value?.live;
     if (!activeProducer) return;
     const plan = getScreenSimulcastPlan(track, preference);
     const updated = await applyVideoProducerEncodingPlan(activeProducer, plan);
@@ -756,9 +765,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     userCameraStreams.value = new Map(userCameraStreams.value);
   };
 
-  const cleanupScreenShareProducer = (notifyServer: boolean = true) => {
-    const currentScreenProducerId = screenProducer.value?.id as string | undefined;
-    const currentScreenAudioProducerId = screenAudioProducer.value?.id as string | undefined;
+  const cleanupScreenShareProducer = () => {
     if (screenProducer.value) {
       try {
         screenProducer.value.close();
@@ -775,22 +782,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         // no-op
       }
       screenAudioProducer.value = null;
-    }
-
-    if (notifyServer && activeVoiceChannelId.value) {
-      if (currentScreenProducerId) {
-        chatStore.send('close_producer', {
-          channel_id: activeVoiceChannelId.value,
-          producer_id: currentScreenProducerId
-        });
-      }
-
-      if (currentScreenAudioProducerId) {
-        chatStore.send('close_producer', {
-          channel_id: activeVoiceChannelId.value,
-          producer_id: currentScreenAudioProducerId
-        });
-      }
     }
 
     if (screenShareStream.value) {
@@ -887,7 +878,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const stopScreenShare = () => {
     screenShareError.value = null;
-    cleanupScreenShareProducer(true);
+    cleanupScreenShareProducer();
   };
 
   const waitForSendTransport = async (timeoutMs: number = 4000) => {
@@ -965,6 +956,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       }
       await applyVoiceCameraTrackPreference(track, getCameraStreamPreference(userId));
     },
+    publishCamera: async (transport, track, plan) => publish('camera', transport, track, plan),
     getSendTransport: () => sendTransport.value,
     getDevice: () => device.value,
     waitForSendTransport,
@@ -975,7 +967,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   });
 
   const updateCameraProducerEncoding = async (preference: CameraStreamPreference) => {
-    const activeProducer = cameraProducer.value;
+    const activeProducer = cameraProducer.value?.live;
     if (!activeProducer || isDriveChannel.value) return;
     const captureSettings = cameraShareRawStream.value?.getVideoTracks()[0]?.getSettings?.() ?? null;
     const plan = getVoiceCameraSimulcastProducerOptions(preference, captureSettings);
@@ -992,8 +984,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const findLocalVideoProducer = (producerId: string) => {
-    if (screenProducer.value?.id === producerId) return screenProducer.value;
-    if (cameraProducer.value?.id === producerId) return cameraProducer.value;
+    if (screenProducer.value?.live?.id === producerId) return screenProducer.value.live;
+    if (cameraProducer.value?.live?.id === producerId) return cameraProducer.value.live;
     return null;
   };
 
@@ -1038,19 +1030,34 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     }
   };
 
-  watch([screenProducer, cameraProducer], (currentProducers, previousProducers) => {
-    for (const previousProducer of previousProducers ?? []) {
-      const previousId = typeof previousProducer?.id === 'string' ? previousProducer.id : '';
-      if (!previousId) continue;
-      if ((currentProducers ?? []).some((currentProducer) => currentProducer?.id === previousId)) continue;
-      desiredProducerActiveLayers.delete(previousId);
-    }
-    for (const localProducer of currentProducers ?? []) {
-      if (localProducer?.id) {
-        scheduleProducerActiveLayers(localProducer);
+  function publish(source: MediaSourceType, transport: any, track: MediaStreamTrack,
+    plan?: (current: MediaStreamTrack) => VideoProducerOptions) {
+    if (!activeVoiceChannelId.value || transport !== sendTransport.value || transport.closed) throw new Error('Stale send transport');
+    return createMediaPublication({
+      channelId: activeVoiceChannelId.value, source, transport, track,
+      send: (type, payload) => {
+        if (transport === sendTransport.value && !transport.closed) chatStore.send(type, payload);
+      },
+      produce: (current, offerId, isWanted) => {
+        const appData = { source, offerId };
+        if (plan) return produceVideoWithSimulcast(transport, {
+          track: current, producerOptions: { ...plan(current), stopTracks: false }, appData, isWanted
+        });
+        const audio = source === 'mic' ? microphoneProducerOptions(current) : {
+          track: current, encodings: [{ maxBitrate: SCREEN_AUDIO_BITRATE_BPS }],
+          codecOptions: { opusStereo: true, opusMaxAverageBitrate: SCREEN_AUDIO_BITRATE_BPS }
+        };
+        return transport.produce({ ...audio, stopTracks: false, appData });
+      },
+      onStart: local => { if (plan) scheduleProducerActiveLayers(local); },
+      onStop: id => desiredProducerActiveLayers.delete(id),
+      onError: error => {
+        console.error(`Failed to publish ${source}`, error);
+        if (source === 'camera') cameraShareError.value = 'Camera share did not start. Please retry.';
+        else if (source !== 'mic') screenShareError.value = `Failed to publish ${source}. Please retry.`;
       }
-    }
-  });
+    });
+  }
 
   const setCameraStreamPreference = async (
     userId: string,
@@ -1158,7 +1165,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         displayStream.getTracks().forEach((track) => track.stop());
         if (pendingProducer) {
           pendingProducer.close();
-          chatStore.send('close_producer', { channel_id: channelId, producer_id: pendingProducer.id });
         }
         if (screenShareStream.value === displayStream) {
           cleanupScreenShareProducer();
@@ -1215,35 +1221,17 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             // no-op
           }
 
-          if (activeVoiceChannelId.value) {
-            chatStore.send('close_producer', {
-              channel_id: activeVoiceChannelId.value,
-              producer_id: currentScreenAudioProducer.id
-            });
-          }
         };
       }
 
-      const screenPlan = getScreenSimulcastPlan(videoTrack, screenPreference);
-      const newScreenProducer = await produceVideoWithSimulcast(readySendTransport, {
-        track: videoTrack,
-        producerOptions: {
-          encodings: screenPlan.encodings,
-          simulcast: screenPlan.simulcast
-        },
-        appData: { source: 'screen' as MediaSourceType }
-      });
+      const newScreenProducer = publish('screen', readySendTransport, videoTrack,
+        current => getScreenSimulcastPlan(current, getScreenStreamPreference(localUserId || '')));
       if (abortStaleShare(newScreenProducer)) return;
       screenProducer.value = newScreenProducer;
 
       if (audioTrack && device.value?.canProduce('audio')) {
         try {
-          const newScreenAudioProducer = await readySendTransport.produce({
-            track: audioTrack,
-            encodings: [{ maxBitrate: SCREEN_AUDIO_BITRATE_BPS }],
-            codecOptions: { opusStereo: true, opusMaxAverageBitrate: SCREEN_AUDIO_BITRATE_BPS },
-            appData: { source: 'screen-audio' as MediaSourceType }
-          });
+          const newScreenAudioProducer = publish('screen-audio', readySendTransport, audioTrack);
           if (abortStaleShare(newScreenAudioProducer)) return;
           screenAudioProducer.value = newScreenAudioProducer;
 
@@ -1261,7 +1249,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       }
 
       screenProducer.value.on('transportclose', () => {
-        cleanupScreenShareProducer(false);
+        cleanupScreenShareProducer();
       });
     } catch (error) {
       if (!isRequestCurrent()) {
@@ -1303,6 +1291,53 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const selectedOutputDeviceId = ref(saved.output);
   const inputVolume = ref(saved.gain);
   const outputVolume = ref(saved.volume);
+
+  const wantsOffer = ({ source, userId }: RemoteOffer) => {
+    if (source === 'mic') return !isDeafened.value && outputVolume.value > 0 && !isVoiceParticipantMuted(userId) && getVoiceParticipantVolume(userId) > 0;
+    if (source === 'camera' && isDriveChannel.value && !cameraReceivingEnabled.value) return false;
+    if (source === 'screen-audio' && (isDeafened.value || !outputVolume.value || isScreenStreamMuted(userId) || !getScreenStreamVolume(userId))) return false;
+    return visibleVideoTiles.value.has(`${userId}:${source === 'screen-audio' ? 'screen' : source}`);
+  };
+
+  function releaseOffer(offer: RemoteOffer) {
+    const id = offer.producerId;
+    if (!id) return;
+    offer.producerId = undefined;
+    for (const [consumerId, producerId] of consumerToProducer) {
+      if (producerId === id) closeConsumer(consumerId, 'subscription ended');
+    }
+    pendingConsumerProducerIds.delete(id);
+    removeUserScreenByProducer(id);
+    removeUserCameraByProducer(id);
+    producerToSource.delete(id);
+    producerToUser.delete(id);
+  }
+
+  function subscribe(offer: RemoteOffer, enabled: boolean) {
+    if (!enabled) offer.failed = false;
+    if (offer.failed) return;
+    if (offer.requested === enabled) return;
+    offer.requested = enabled;
+    if (!enabled) releaseOffer(offer);
+    chatStore.send('media_subscription', {
+      channel_id: activeVoiceChannelId.value, transport_id: recvTransport.value?.id,
+      offer_id: offer.id, source: offer.source, user_id: offer.userId, enabled
+    });
+  }
+
+  function failSubscription(producerId: string) {
+    for (const offer of offers.values()) {
+      if (offer.producerId !== producerId) continue;
+      subscribe(offer, false);
+      // Retry on a fresh visibility edge, not in a tight loop on codec failure.
+      offer.failed = true;
+    }
+  }
+
+  watchEffect(() => {
+    if (!activeVoiceChannelId.value || !recvTransport.value) return;
+    for (const offer of offers.values()) subscribe(offer, wantsOffer(offer));
+  });
   const voiceSettings = ref(saved.voice);
   const micMeter = shallowRef<Meter | null>(null);
   const micWarning = ref('');
@@ -1462,7 +1497,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     removeSpeakingDetector('local');
     if (producer.value) {
       try {
-        producer.value.pause();
+        producer.value.close();
+        producer.value = null;
       } catch (error) {
         console.error('Failed to pause producer:', error);
       }
@@ -1489,12 +1525,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           } catch (_e) {
             // no-op
           }
-          producer.value = await transport.produce(microphoneProducerOptions(track));
+          producer.value = publish('mic', transport, track);
         }
         syncTransmission();
         return;
       }
-      producer.value = await transport.produce(microphoneProducerOptions(track));
+      producer.value = publish('mic', transport, track);
       syncTransmission();
     } catch (error) {
       console.error('Failed to open microphone:', error);
@@ -1851,6 +1887,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const isUserSpeaking = (userId: string) => speakingUserIds.value.has(userId);
 
+  const videoViewport = (rect?: DOMRect) => {
+    const scale = window.devicePixelRatio || 1;
+    return {
+      width: Math.min(rect?.width ?? Infinity, window.innerWidth) * scale,
+      height: Math.min(rect?.height ?? Infinity, window.innerHeight) * scale
+    };
+  };
+
   const evaluateAdaptiveVideoQuality = (recvPayload: any, now: number) => {
     const activeElements = new Set<HTMLVideoElement>();
     for (const video of getRegisteredVideoElements()) {
@@ -1879,8 +1923,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     const hidden = typeof document !== 'undefined' && document.visibilityState === 'hidden';
     const playbackWindowValid = lastAdaptiveEvaluationAt > 0 && now - lastAdaptiveEvaluationAt <= 4500;
     const playbackByConsumer = new Map<string, { total: number; dropped: number }>();
+    const viewports = new Map<string, ReturnType<typeof videoViewport>>();
     for (const video of activeElements) {
-      if (typeof video.getVideoPlaybackQuality !== 'function') continue;
       const srcObject = video.srcObject as MediaStream | null;
       const track = srcObject && typeof (srcObject as MediaStream).getVideoTracks === 'function'
         ? (srcObject as MediaStream).getVideoTracks()[0]
@@ -1894,7 +1938,17 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         adaptivePlaybackSamples.delete(video);
         continue;
       }
-      if (video.readyState < 2) {
+      const rect = video.getBoundingClientRect();
+      const isVisible = rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0
+        && rect.top < window.innerHeight && rect.left < window.innerWidth;
+      if (isVisible) {
+        const viewport = videoViewport(rect);
+        const previous = viewports.get(consumerId);
+        if (!previous || viewport.width * viewport.height > previous.width * previous.height) {
+          viewports.set(consumerId, viewport);
+        }
+      }
+      if (video.readyState < 2 || typeof video.getVideoPlaybackQuality !== 'function') {
         adaptivePlaybackSamples.delete(video);
         continue;
       }
@@ -1907,11 +1961,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       if (!previous || previous.trackId !== track.id || total < previous.total || dropped < previous.dropped) {
         continue;
       }
-      const rect = video.getBoundingClientRect();
-      const isVisible = rect.width > 0 && rect.height > 0 && (
-        typeof window === 'undefined'
-        || (rect.bottom > 0 && rect.right > 0 && rect.top < window.innerHeight && rect.left < window.innerWidth)
-      );
       // Offscreen tiles may be decoder-throttled by the browser; only treat drops on visible
       // video elements as local display/CPU pressure.
       if (!isVisible) continue;
@@ -1963,6 +2012,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       const playback = playbackByConsumer.get(consumerId) ?? null;
       const decision = controller.evaluate({
         now,
+        viewport: viewports.get(consumerId) ?? videoViewport(),
         capacityBps: transportBudget,
         receiverEstimatedMaxBitrateBps: typeof stat.receiver_estimated_max_bitrate_bps === 'number'
           ? stat.receiver_estimated_max_bitrate_bps
@@ -2398,6 +2448,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     const preserveCamera = options.preserveCameraCapture === true
       && (Boolean(cameraProducer.value) || cameraShareDetached.value || cameraSharePreviewing.value);
 
+    const leavingTransport = sendTransport.value;
+    sendTransport.value = null;
     if (!options.takenOver) chatStore.send('leave_voice_channel', { channel_id: leavingChannelId });
     
     stopLocalInput();
@@ -2416,10 +2468,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       producer.value = null;
     }
     
-    if (sendTransport.value) {
-      sendTransport.value.close();
-      sendTransport.value = null;
-    }
+    leavingTransport?.close();
     
     if (recvTransport.value) {
       recvTransport.value.close();
@@ -2438,6 +2487,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     voiceAudioConsumersByUser.clear();
     
     producerToUser.clear();
+    offers.clear();
     producerToSource.clear();
     consumerToProducer.clear();
     adaptiveVideoControllers.clear();
@@ -2695,6 +2745,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
         if (payload.channel_id === activeVoiceChannelId.value) {
           voiceParticipants.value = voiceParticipants.value.filter(u => u.id !== payload.user_id);
+          for (const [key, offer] of offers) if (offer.userId === payload.user_id) offers.delete(key);
           
           const producersToRemove = new Set<string>();
           for (const [prodId, userId] of producerToUser.entries()) {
@@ -2848,6 +2899,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             };
 
             const onProduced = (msg: any) => {
+              if (msg.type === 'webrtc_error' && msg.payload?.request_id === requestId) {
+                cleanupProducedWait();
+                errback(new Error(msg.payload.message));
+                return;
+              }
               if (
                 msg.type === 'produced'
                 && msg.payload.channel_id === payload.channel_id
@@ -2900,6 +2956,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               rtpParameters,
               source,
               simulcast: appData?.simulcast,
+              offer_id: appData?.offerId,
               request_id: requestId
             });
           });
@@ -2922,12 +2979,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
                 addSpeakingDetector('local', chatStore.currentUser.id, localStream.value, true);
               }
 
-              producer.value = await sendTransport.value.produce(microphoneProducerOptions(audioTrack));
+              producer.value = publish('mic', sendTransport.value, audioTrack);
               syncTransmission();
-              webrtcLog('produce', 'local audio producer created', {
+              webrtcLog('produce', 'local microphone announced', {
                 channelId: payload.channel_id,
-                producerId: producer.value?.id ?? null,
-                kind: producer.value?.kind ?? null,
+                offerId: producer.value.offerId,
                 paused: producer.value?.paused ?? null,
                 trackEnabled: audioTrack.enabled,
                 trackMuted: audioTrack.muted,
@@ -2991,6 +3047,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         const errorChannelId = typeof payload?.channel_id === 'string' ? payload.channel_id : null;
 
         if (errorStage === 'consume' && payload?.producer_id) {
+          failSubscription(payload.producer_id);
           pendingConsumerProducerIds.delete(payload.producer_id);
           cameraProducersPendingSubscription.delete(payload.producer_id);
           webrtcWarn('consume', 'consume request failed on server', {
@@ -3044,6 +3101,32 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         });
         break;
         
+      case 'media_demand': {
+        if (payload.channel_id !== activeVoiceChannelId.value) return;
+        const publication = [producer.value, screenProducer.value, screenAudioProducer.value, cameraProducer.value]
+          .find(item => item?.offerId === payload.offer_id);
+        void publication?.setDemand(payload.enabled);
+        break;
+      }
+
+      case 'media_offer': {
+        if (payload.channel_id !== activeVoiceChannelId.value || payload.user_id === chatStore.currentUser?.id) return;
+        const source = resolveMediaSource(payload.source);
+        const key = `${payload.user_id}:${source}`;
+        const previous = offers.get(key);
+        if (payload.available) {
+          if (previous?.id === payload.offer_id) break;
+          if (previous) releaseOffer(previous);
+          const placeholder = source === 'screen' || source === 'camera' ? new MediaStream() : undefined;
+          offers.set(key, { id: payload.offer_id, userId: payload.user_id, source, requested: false, placeholder });
+          if (source === 'screen') playScreenShareNotificationSound();
+        } else if (previous && previous.id === payload.offer_id) {
+          releaseOffer(previous);
+          offers.delete(key);
+        }
+        break;
+      }
+
       case 'new_producer': {
         webrtcLog('consume', 'received new_producer', {
           channelId: payload?.channel_id ?? null,
@@ -3058,6 +3141,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
         const producerId = payload.producer_id as string;
         const source = resolveMediaSource(payload.source, payload.kind);
+        if (payload.offer_id) {
+          const offer = offers.get(`${payload.user_id}:${source}`);
+          if (!offer?.requested || offer.id !== payload.offer_id) return;
+          offer.producerId = producerId;
+        }
         producerToUser.set(producerId, payload.user_id);
         producerToSource.set(producerId, source);
 
@@ -3127,6 +3215,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             kind: payload.kind,
             rtpParameters: payload.rtpParameters,
           });
+          if (!pendingConsumerProducerIds.has(payload.producer_id) || !producerToUser.has(payload.producer_id)) {
+            consumer.close();
+            chatStore.send('close_consumer', { channel_id: payload.channel_id, consumer_id: consumer.id });
+            return;
+          }
           applyLowLatencyVideoReceiveHints(consumer);
 
           pendingConsumerProducerIds.delete(payload.producer_id);
@@ -3138,6 +3231,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           const simulcastInfo = normalizeSimulcastVideoInfo(payload?.simulcast);
           if (consumer.kind === 'video' && simulcastInfo && simulcastInfo.spatialLayers > 1) {
             const controller = new AdaptiveVideoQualityController(consumer.id, simulcastInfo);
+            const initial = controller.limitToViewport(videoViewport(visibleVideoTiles.value.get(`${remoteUserId}:${remoteSource}`)));
+            if (initial) chatStore.send('set_preferred_layers', {
+              channel_id: payload.channel_id, consumer_id: consumer.id,
+              spatial_layer: initial.spatialLayer, temporal_layer: initial.temporalLayer
+            });
             if (payload?.currentLayers) {
               controller.setActualLayers(payload.currentLayers);
             }
@@ -3268,7 +3366,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
           if (remoteUserId) {
             if (remoteSource === 'screen' && payload.kind === 'video') {
-              if (!screenShareNotificationProducerIds.has(payload.producer_id)) {
+              if (!offers.has(`${remoteUserId}:screen`) && !screenShareNotificationProducerIds.has(payload.producer_id)) {
                 screenShareNotificationProducerIds.add(payload.producer_id);
                 playScreenShareNotificationSound();
               }
@@ -3347,6 +3445,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           }
         } catch (error) {
           pendingConsumerProducerIds.delete(payload.producer_id);
+          failSubscription(payload.producer_id);
+          chatStore.send('close_consumer', { channel_id: payload.channel_id, consumer_id: payload.id });
           webrtcError('consume', 'Failed to consume', {
             channelId: payload?.channel_id ?? null,
             payload: {
@@ -3510,8 +3610,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     speakingUserIds,
     localStream,
     remoteStreams,
-    userScreenStreams,
-    userCameraStreams,
+    userScreenStreams: listedStreams('screen'),
+    userCameraStreams: listedStreams('camera'),
     screenShareStream,
     screenShareError,
     screenProducer,

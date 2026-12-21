@@ -17,6 +17,7 @@ export type AdaptiveVideoInput = {
   playbackFramesDelta: number | null
   playbackDroppedDelta: number | null
   hidden: boolean
+  viewport?: { width: number; height: number }
 }
 
 export type AdaptiveVideoDecision = {
@@ -24,7 +25,7 @@ export type AdaptiveVideoDecision = {
   temporalLayer: number
   previousSpatial: number
   previousTemporal: number
-  reason: 'cpu' | 'bandwidth' | 'upgrade'
+  reason: 'cpu' | 'bandwidth' | 'upgrade' | 'viewport'
 }
 
 export const ADAPTIVE_VIDEO_TUNING = {
@@ -187,6 +188,25 @@ export class AdaptiveVideoQualityController {
     return clamp(bestIndex, 0, Math.max(0, this.info.spatialLayers - 1))
   }
 
+  private viewportLimit(viewport: AdaptiveVideoInput['viewport']): number {
+    const highest = this.info.spatialLayers - 1
+    if (!viewport || !(viewport.width > 0 && viewport.height > 0)) return highest
+    // A contained video fills only one axis. Allow modest upscaling rather than
+    // jumping to a much larger encoding for a few extra pixels.
+    const index = this.info.layers.findIndex(layer => layer.width && layer.height &&
+      (layer.width * 1.15 >= viewport.width || layer.height * 1.15 >= viewport.height))
+    return index < 0 ? highest : index
+  }
+
+  limitToViewport(viewport: AdaptiveVideoInput['viewport']): AdaptiveVideoDecision | null {
+    const limit = this.viewportLimit(viewport)
+    const previousSpatial = this.preferredSpatial
+    if (previousSpatial <= limit) return null
+    this.preferredSpatial = limit
+    this.goodStreak = this.badStreak = 0
+    return { ...this.preferredLayers, previousSpatial, previousTemporal: this.preferredTemporal, reason: 'viewport' }
+  }
+
   evaluate(input: AdaptiveVideoInput): AdaptiveVideoDecision | null {
     const maxSpatial = Math.max(0, this.info.spatialLayers - 1)
     const maxTemporal = Math.max(0, this.info.temporalLayers - 1)
@@ -200,6 +220,8 @@ export class AdaptiveVideoQualityController {
     const framesDecodedDelta = this.diffCounter('framesDecoded', input.framesDecoded)
     const framesDroppedDelta = this.diffCounter('framesDropped', input.framesDropped)
     const freezeDurationDelta = this.diffCounter('totalFreezesDurationMs', input.totalFreezesDurationMs)
+    const resized = this.limitToViewport(input.viewport)
+    if (resized) return resized
 
     const hasFreshNetworkCounters = packetsReceivedDelta != null || framesDecodedDelta != null || freezeDurationDelta != null
     const hasFreshPlayback = input.playbackFramesDelta != null
@@ -340,7 +362,7 @@ export class AdaptiveVideoQualityController {
     const previousSpatial = this.preferredSpatial
     const previousTemporal = this.preferredTemporal
 
-    if (previousSpatial < maxSpatial) {
+    if (previousSpatial < this.viewportLimit(input.viewport)) {
       const nextLayer = this.info.layers[previousSpatial + 1]
       if (capacity != null && nextLayer && nextLayer.targetBitrate > 0
         && capacity < nextLayer.targetBitrate * ADAPTIVE_VIDEO_TUNING.upgradeHeadroom) {

@@ -1937,7 +1937,7 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
       return;
     }
 
-    if (['create_webrtc_transport', 'connect_webrtc_transport', 'produce', 'close_producer', 'consume', 'close_consumer', 'pause_consumer', 'resume_consumer', 'set_preferred_layers', 'update_producer_simulcast', 'get_producers'].includes(type)) {
+    if (['create_webrtc_transport', 'connect_webrtc_transport', 'media_offer', 'media_subscription', 'produce', 'close_producer', 'consume', 'close_consumer', 'pause_consumer', 'resume_consumer', 'set_preferred_layers', 'update_producer_simulcast', 'get_producers'].includes(type)) {
       const channelId = payload?.channel_id;
       const room = rooms.get(channelId);
       const channel = !room?.type && typeof channelId === 'string' ? await getChannelById(channelId) : undefined;
@@ -2158,6 +2158,10 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
         }
         break;
       }
+      case 'media_offer':
+      case 'media_subscription':
+        await handleMediaInterest(client, type, payload);
+        break;
       case 'create_webrtc_transport':
         await handleCreateWebRtcTransport(client, payload);
         break;
@@ -4481,6 +4485,25 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
   
   peer.transports.set(transport.id, transport);
   peer.transportDirections.set(transport.id, direction);
+  transport.observer?.on('close', () => {
+    peer.transports.delete(transport.id);
+    peer.transportDirections.delete(transport.id);
+    if (direction === 'recv') {
+      for (const owner of room.peers.values()) {
+        for (const [source, offer] of owner.offers ?? []) {
+          if (offer.viewers.get(peer) === transport.id) setViewer(room, owner, source, peer, false);
+        }
+      }
+    } else {
+      for (const [source, offer] of peer.offers ?? []) {
+        if (offer.transportId !== transport.id) continue;
+        peer.offers?.delete(source);
+        for (const viewer of room.peers.values()) {
+          if (viewer !== peer) sendOffer(room, peer, viewer, source, offer.id, false);
+        }
+      }
+    }
+  });
 
   client.ws.send(JSON.stringify({
     type: 'webrtc_transport_created',
@@ -4552,7 +4575,64 @@ const handleConnectWebRtcTransport = async (client: ClientConnection, payload: {
   }));
 };
 
-const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: MediaSource, simulcast?: unknown, request_id?: string }) => {
+const sendOffer = (room: Room, owner: Peer, viewer: Peer, source: string, id: string, available: boolean) => {
+  viewer.ownerClient?.ws.send(JSON.stringify({ type: 'media_offer', payload: {
+    channel_id: room.id, user_id: owner.id, source, offer_id: id, available
+  } }));
+};
+
+const setViewer = (room: Room, owner: Peer, source: string, viewer: Peer, enabled: boolean, transportId = '') => {
+  const offer = owner.offers?.get(source);
+  if (!offer || owner === viewer || offer.viewers.has(viewer) === enabled) return;
+  if (enabled) offer.viewers.set(viewer, transportId);
+  else offer.viewers.delete(viewer);
+  if (offer.viewers.size === (enabled ? 1 : 0)) {
+    owner.ownerClient?.ws.send(JSON.stringify({ type: 'media_demand', payload: {
+      channel_id: room.id, source, offer_id: offer.id, enabled
+    } }));
+  }
+  if (!enabled) return;
+  for (const producer of owner.producers.values()) {
+    if (producer.closed || producer.appData.offerId !== offer.id || producer.appData.source !== source) continue;
+    viewer.ownerClient?.ws.send(JSON.stringify({ type: 'new_producer', payload: {
+      channel_id: room.id, producer_id: producer.id, user_id: owner.id, kind: producer.kind, source, offer_id: offer.id
+    } }));
+  }
+};
+
+const handleMediaInterest = async (client: ClientConnection, type: string, payload: any) => {
+  const { channel_id, source, offer_id, transport_id } = payload;
+  const room = rooms.get(channel_id);
+  const peer = client.userId && room?.peers.get(client.userId);
+  if (!room || !peer || !isRoomPeerOwned(room, client, peer)) return;
+  if (!['camera', 'screen', 'screen-audio', 'mic'].includes(source)
+    || typeof offer_id !== 'string' || !offer_id || offer_id.length > 100
+    || (room.type === 'drive' && source.startsWith('screen'))) return;
+  if (type === 'media_subscription') {
+    const owner = room.peers.get(payload.user_id);
+    if (!owner || owner.offers?.get(source)?.id !== offer_id) return;
+    if (payload.enabled && peer.transportDirections.get(transport_id) !== 'recv') return;
+    setViewer(room, owner, source, peer, payload.enabled === true, transport_id);
+    return;
+  }
+  peer.offers ??= new Map();
+  if (payload.available === true) {
+    if (peer.transportDirections.get(transport_id) !== 'send' || peer.offers.has(source)) return;
+    peer.offers.set(source, { id: offer_id, transportId: transport_id, viewers: new Map() });
+  } else {
+    if (peer.offers.get(source)?.id !== offer_id) return;
+    peer.offers.delete(source);
+  }
+  for (const viewer of room.peers.values()) {
+    if (peer !== viewer) sendOffer(room, peer, viewer, source, offer_id, payload.available === true);
+  }
+  if (source === 'camera' && room.type === 'drive') {
+    const runs = await driveTracksStore.getActiveRuns(channel_id, peer.id).catch(() => []);
+    if (isRoomPeerOwned(room, client, peer)) trackRecordings.sync(channel_id, peer.id, runs);
+  }
+};
+
+const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: MediaSource, simulcast?: unknown, request_id?: string, offer_id?: string }) => {
   if (!client.userId) return;
   const { channel_id, transport_id, kind, rtpParameters, source = 'mic', request_id } = payload;
   const normalizedSource: MediaSource = normalizeMediaSource(source, kind);
@@ -4586,6 +4666,11 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
   }
 
 
+  const offer = peer.offers?.get(normalizedSource);
+  if ((offer || payload.offer_id) && (!offer || offer.id !== payload.offer_id || offer.transportId !== transport_id || !offer.viewers.size)) {
+    client.ws.send(JSON.stringify({ type: 'webrtc_error', payload: { channel_id, stage: 'produce', request_id, message: 'No active subscription' } }));
+    return;
+  }
   let producer;
   try {
     producer = await transport.produce({
@@ -4594,6 +4679,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
       appData: {
         source: normalizedSource,
         userId: client.userId,
+        ...(offer ? { offerId: offer.id } : {}),
         ...(simulcast ? { simulcast } : {})
       }
     });
@@ -4610,7 +4696,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     });
     client.ws.send(JSON.stringify({
       type: 'webrtc_error',
-      payload: { channel_id, transport_id, stage: 'produce', kind, source: normalizedSource, message: (error as Error).message }
+      payload: { channel_id, transport_id, stage: 'produce', kind, source: normalizedSource, request_id, message: (error as Error).message }
     }));
     return;
   }
@@ -4651,6 +4737,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     producer.on('videoorientationchange', (orientation) => {
     });
     producer.on('transportclose', () => {
+      peer.producers.delete(producer.id);
     });
   }
   if (typeof producer.observer?.on === 'function') {
@@ -4699,7 +4786,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     return;
   }
 
-  if (normalizedSource === 'camera' && room.type === 'drive') {
+  if (!offer && normalizedSource === 'camera' && room.type === 'drive') {
     // A camera turned on mid-run should begin recording for the driver's timed run.
     const runs = await driveTracksStore.getActiveRuns(channel_id, client.userId).catch(() => []);
     if (!isRoomPeerOwned(room, client, peer)) {
@@ -4710,6 +4797,11 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
   }
 
 
+  if (offer && (peer.offers?.get(normalizedSource) !== offer || !offer.viewers.size)) {
+    cleanupProduced();
+    client.ws.send(JSON.stringify({ type: 'webrtc_error', payload: { channel_id, stage: 'produce', request_id, message: 'Subscription ended' } }));
+    return;
+  }
   client.ws.send(JSON.stringify({
     type: 'produced',
     payload: { channel_id, id: producer.id, source: normalizedSource, request_id: request_id || null }
@@ -4717,7 +4809,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
 
   // Broadcast new producer to others
   for (const [otherPeerId] of room.peers) {
-    if (otherPeerId !== client.userId) {
+    if (otherPeerId !== client.userId && (!offer || offer.viewers.has(room.peers.get(otherPeerId)!))) {
       connectionManager.sendToUser(otherPeerId, {
         type: 'new_producer',
         payload: {
@@ -4725,7 +4817,8 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
           producer_id: producer.id,
           user_id: client.userId,
           kind: producer.kind,
-          source: normalizedSource
+          source: normalizedSource,
+          offer_id: offer?.id
         }
       });
     }
@@ -4772,7 +4865,7 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
     }
   });
 
-  if (source === 'camera' && room.type === 'drive') {
+  if (!producer.appData?.offerId && source === 'camera' && room.type === 'drive') {
     // Turning the camera off ends any in-progress recording for this driver's active run.
     const runs = await driveTracksStore.getActiveRuns(channel_id, client.userId).catch(() => []);
     if (!isRoomPeerOwned(room, client, peer)) return;
@@ -5088,6 +5181,13 @@ const reconcileProducerActiveLayers = (room: any, producer: any) => {
 };
 
 const reconcileAllProducerActiveLayers = (room: any) => {
+  for (const owner of (room as Room).peers.values()) {
+    for (const [source, offer] of owner.offers ?? []) {
+      for (const viewer of offer.viewers.keys()) {
+        if (room.peers.get(viewer.id) !== viewer) setViewer(room, owner, source, viewer, false);
+      }
+    }
+  }
   for (const roomPeer of room.peers.values()) {
     for (const producer of roomPeer.producers.values()) {
       reconcileProducerActiveLayers(room, producer);
@@ -5289,7 +5389,9 @@ const handleGetProducers = async (client: ClientConnection, payload: { channel_i
   let sentCount = 0;
   for (const [peerId, peer] of room.peers) {
     if (peerId !== client.userId) {
+      for (const [source, offer] of peer.offers ?? []) sendOffer(room, peer, clientPeer, source, offer.id, true);
       for (const [producerId, producer] of peer.producers) {
+        if (producer.appData?.offerId) continue;
         sentCount += 1;
         client.ws.send(JSON.stringify({
           type: 'new_producer',

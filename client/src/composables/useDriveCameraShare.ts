@@ -27,6 +27,7 @@ type CameraShareOptions = {
   getChannelId: () => string | null
   isDriveChannel: () => boolean
   getSendTransport: () => any | null
+  publishCamera?: (transport: any, track: MediaStreamTrack, plan: (current: MediaStreamTrack) => VideoProducerOptions) => Promise<any>
   getDevice: () => { canProduce: (kind: 'video') => boolean } | null
   waitForSendTransport: () => Promise<any | null>
   getUserId: () => string | null | undefined
@@ -233,6 +234,13 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     return { stream: null, track: null }
   }
 
+  const publishCamera = (transport: any, track: MediaStreamTrack) => {
+    const plan = (current: MediaStreamTrack) => getProducerOptions(current, stream.value?.getVideoTracks()[0] ?? null)
+    return options.publishCamera?.(transport, track, plan) ?? produceVideoWithSimulcast(transport, {
+      track, producerOptions: plan(track), appData: { source: 'camera' }
+    })
+  }
+
   const publish = async (
     requestGeneration: number,
     channelId: string,
@@ -240,11 +248,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
     outputStream: MediaStream,
     outputTrack: MediaStreamTrack
   ): Promise<boolean> => {
-    const produce = (track: MediaStreamTrack) => produceVideoWithSimulcast(sendTransport, {
-      track,
-      producerOptions: getProducerOptions(track, stream.value?.getVideoTracks()[0] ?? null),
-      appData: { source: 'camera' }
-    })
+    const produce = (track: MediaStreamTrack) => publishCamera(sendTransport, track)
 
     let activeTrack = outputTrack
     let activeStream = outputStream
@@ -455,11 +459,7 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       const sourceTrack = beforeProduce.track && beforeProduce.track.readyState === 'live'
         ? beforeProduce.track
         : outputTrack
-      cameraProducer = await produceVideoWithSimulcast(sendTransport, {
-        track: sourceTrack,
-        producerOptions: getProducerOptions(sourceTrack, stream.value?.getVideoTracks()[0] ?? null),
-        appData: { source: 'camera' }
-      })
+      cameraProducer = await publishCamera(sendTransport, sourceTrack)
       if (!isCurrent(sendTransport)) {
         discardProducer(cameraProducer, channelId)
         return false

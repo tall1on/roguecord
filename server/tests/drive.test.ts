@@ -178,7 +178,7 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
   t.mock.method(Date, 'now', () => 10000);
   // Isolate handlers from the persisted database and mediasoup worker.
   const modelPath = require.resolve('../src/models');
-  const users = new Map(['owner', 'viewer'].map((id) => [id, { id, username: id, avatar_url: null }]));
+  const users = new Map(['owner', 'viewer', 'spectator'].map((id) => [id, { id, username: id, avatar_url: null }]));
   let server: { id: string } | undefined;
   let driveExists = true;
   let deleteDuringLookup = false;
@@ -357,12 +357,34 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
     assert.equal(owner.messages.at(-1).type, 'error');
     assert.equal(owner.messages.at(-1).payload.request_id, kind);
   }
-  for (const type of ['produce', 'consume', 'pause_consumer', 'resume_consumer', 'connect_webrtc_transport', 'create_webrtc_transport', 'close_producer', 'get_producers', 'voice_state_update']) {
+  for (const type of ['media_offer', 'media_subscription', 'produce', 'consume', 'pause_consumer', 'resume_consumer', 'connect_webrtc_transport', 'create_webrtc_transport', 'close_producer', 'get_producers', 'voice_state_update']) {
     await send(tab.client, type, { channel_id: 'drive', transport_id: 'transport', request_id: type });
     assert.equal(tab.messages.at(-1).type, 'error');
     assert.equal(tab.messages.at(-1).payload.request_id, type);
   }
   assert.equal(produces, 0);
+  peer.transportDirections.set('transport', 'send');
+  getPeer(room, 'viewer').transportDirections.set('receive', 'recv');
+  const offer = { channel_id: 'drive', source: 'camera', offer_id: 'camera-1', transport_id: 'transport' };
+  await send(owner.client, 'media_offer', { ...offer, available: true });
+  assert.equal(viewer.messages.at(-1).type, 'media_offer');
+  await send(viewer.client, 'get_producers', { channel_id: 'drive' });
+  assert.equal(viewer.messages.at(-1).payload.offer_id, offer.offer_id);
+  await send(owner.client, 'produce', { ...offer, kind: 'video' });
+  assert.equal(produces, 0);
+  const request = { ...offer, user_id: 'owner', transport_id: 'receive', enabled: true };
+  await send(viewer.client, 'media_subscription', request);
+  await send(viewer.client, 'media_subscription', request);
+  await send(spectator.client, 'join_voice_channel', { channel_id: 'drive' });
+  getPeer(room, 'spectator').transportDirections.set('receive', 'recv');
+  await send(spectator.client, 'media_subscription', request);
+  assert.equal(peer.offers?.get('camera')?.viewers.size, 2);
+  await send(viewer.client, 'media_subscription', { ...request, enabled: false });
+  assert.deepEqual(owner.messages.filter(m => m.type === 'media_demand').map(m => m.payload.enabled), [true]);
+  handleClientDisconnect(spectator.client);
+  assert.deepEqual(owner.messages.filter(m => m.type === 'media_demand').map(m => m.payload.enabled), [true, false]);
+  await send(owner.client, 'media_offer', { ...offer, available: false });
+  assert.equal(viewer.messages.at(-1).payload.available, false);
   await send(tab.client, 'join_voice_channel', { channel_id: 'drive' });
   assert.equal(tab.messages.at(-1).type, 'error');
   await send(tab.client, 'leave_voice_channel', { channel_id: 'drive' });
