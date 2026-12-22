@@ -78,6 +78,7 @@ model dm_prekeys {
   batch     String
   signature String
   used      Int    @default(0)
+  seen      BigInt @default(0)
   @@id([owner, device])
 }
 

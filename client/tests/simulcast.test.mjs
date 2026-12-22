@@ -295,7 +295,8 @@ test('screen and camera viewport caps apply before playback and block healthy up
     const expanded = controller.evaluate(makeInput(14000, {
       viewport: { width: 3840, height: 2160 }, packetsReceived: 700, capacityBps: 100_000_000
     }))
-    assert.equal(expanded.spatialLayer, 1)
+    assert.equal(expanded.spatialLayer, info.spatialLayers - 1)
+    assert.equal(expanded.reason, 'viewport')
     assert.equal(controller.evaluate(makeInput(15000, { viewport })).reason, 'viewport')
   }
 })
@@ -334,6 +335,75 @@ test('idle camera and screen publications announce without producing, restart, a
     assert.deepEqual(stops, [1, 2, 3])
     assert.equal(messages.at(-1).available, false)
   }
+})
+
+test('a failed publication starts again while it is wanted, and only then', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const { createMediaPublication } = await server.ssrLoadModule('/src/utils/mediaPublication.ts')
+  let attempts = 0
+  const errors = []
+  const started = []
+  const publication = createMediaPublication({
+    source: 'mic', channelId: 'room', transport: { id: 'send' }, track: { readyState: 'live' }, send() {}, onStop() {},
+    produce: async () => { if (++attempts < 3) throw new Error('timeout'); return { id: attempts, close() {} } },
+    onStart: producer => started.push(producer.id), onError: error => errors.push(error.message)
+  })
+  const settle = async () => { for (let i = 0; i < 10; i++) await Promise.resolve() }
+  await publication.setDemand(true)
+  assert.equal(attempts, 1)
+  t.mock.timers.tick(1000); await settle()
+  assert.equal(attempts, 2)
+  t.mock.timers.tick(1999); await settle()
+  assert.equal(attempts, 2)
+  t.mock.timers.tick(1); await settle()
+  assert.deepEqual(started, [3])
+  assert.equal(errors.length, 2)
+
+  attempts = 0
+  publication.setDemand(false)
+  await publication.setDemand(true)
+  publication.setDemand(false)
+  t.mock.timers.tick(60_000); await settle()
+  assert.equal(attempts, 1)
+  publication.close()
+})
+
+test('a still shared screen is not mistaken for a bad connection', () => {
+  const still = (tick, overrides) => makeInput(tick * 2000, { screen: true, packetsReceived: tick * 3, playbackFramesDelta: 0, ...overrides })
+  const paused = new AdaptiveVideoQualityController('paused', makeSimulcastInfo())
+  for (let tick = 0; tick < 5; tick++) assert.equal(paused.evaluate(still(tick)), null)
+  // The first change after a pause counts the whole pause as a freeze.
+  for (let tick = 5; tick < 10; tick++) assert.equal(paused.evaluate(still(tick, { totalFreezesDurationMs: tick * 6000 })), null)
+  assert.equal(paused.preferredLayers.spatialLayer, 2)
+
+  const lossy = new AdaptiveVideoQualityController('lossy', makeSimulcastInfo())
+  let lowered = null
+  for (let tick = 0; tick < 4 && !lowered; tick++) {
+    lowered = lossy.evaluate(still(tick, { packetsReceived: tick * 900, packetsLost: tick * 100, totalFreezesDurationMs: tick * 1500 }))
+  }
+  assert.equal(lowered?.reason, 'bandwidth')
+  let raised = null
+  for (let tick = 4; tick < 14 && raised?.reason !== 'upgrade'; tick++) {
+    raised = lossy.evaluate(still(tick, { packetsReceived: 2700 + tick, packetsLost: 300, totalFreezesDurationMs: 4500 }))
+  }
+  assert.equal(raised?.reason, 'upgrade')
+
+  const camera = new AdaptiveVideoQualityController('camera', makeSimulcastInfo())
+  camera.evaluate(makeInput(0))
+  camera.evaluate(makeInput(2000, { packetsReceived: 100, totalFreezesDurationMs: 1300 }))
+  assert.ok(camera.preferredLayers.spatialLayer < 2)
+})
+
+test('a view that grows gets its layer back at once, unless the connection cannot carry it', () => {
+  const small = { width: 320, height: 180 }, large = { width: 1920, height: 1080 }
+  const info = makeSimulcastInfo()
+  const weak = { bitrateBps: info.layers[0].targetBitrate / 2, capacityBps: info.layers[0].targetBitrate, frameWidth: info.layers[0].width, frameHeight: info.layers[0].height }
+  const controller = new AdaptiveVideoQualityController('grown', info)
+  controller.limitToViewport(small)
+  assert.equal(controller.preferredLayers.spatialLayer, 0)
+  controller.evaluate(makeInput(0, { viewport: small }))
+  assert.equal(controller.evaluate(makeInput(2000, { viewport: large, ...weak })), null)
+  assert.equal(controller.evaluate(makeInput(4000, { viewport: large, capacityBps: null })).spatialLayer, 2)
 })
 
 test('adaptive controller downgrades on sustained packet loss and upgrades after a healthy cooldown', () => {

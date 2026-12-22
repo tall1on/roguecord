@@ -23,6 +23,8 @@ type TrackRecordingOptions = {
 /** One in-flight MediaRecorder plus everything owned by that recording. */
 type RecordingSession = {
   runId: string
+  /** Where the run is. The user may already be on another server when the clip is ready. */
+  connectionId: string | null
   recorder: MediaRecorder
   chunks: Blob[]
   startedAt: number
@@ -137,8 +139,7 @@ export const useTrackRecording = (options: TrackRecordingOptions) => {
     target.chunks = []
     const blob = new Blob(recordedChunks, { type: mimeType })
     if (blob.size > 0 && durationMs >= MIN_UPLOAD_DURATION_MS) {
-      let connectionId: string | null = null
-      try { connectionId = options.getConnectionId?.() ?? null } catch { connectionId = null }
+      const { connectionId } = target
       uploadsInFlight++
       isUploading.value = true
       const uploadFinished = () => {
@@ -202,6 +203,7 @@ export const useTrackRecording = (options: TrackRecordingOptions) => {
       const nextRecorder = new MediaRecorder(stream, recorderOptions)
       const created: RecordingSession = {
         runId,
+        connectionId: options.getConnectionId?.() ?? null,
         recorder: nextRecorder,
         chunks: [],
         startedAt: Date.now(),

@@ -494,6 +494,8 @@ watch(() => chatStore.activeConnectionId, (serverId) => {
 }, { immediate: true })
 
 watch(() => chatStore.activeServerCategories, (categories) => {
+  // Empty while another server loads: that says nothing about which categories exist.
+  if (!categories.length) return
   const validCategoryIds = new Set(categories.map((category) => category.id))
   const nextCollapsedCategoryIds = collapsedCategoryIds.value.filter((categoryId) => validCategoryIds.has(categoryId))
 

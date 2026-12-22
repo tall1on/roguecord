@@ -16,6 +16,7 @@ import ServerListSidebar from '../components/layout/ServerListSidebar.vue'
 import ChannelListSidebar from '../components/layout/ChannelListSidebar.vue'
 import MemberListSidebar from '../components/layout/MemberListSidebar.vue'
 import { isTauri } from '../utils/isTauri'
+import { setDesktopBusy } from '../utils/desktop'
 import { isCachyOS } from '../utils/isCachyOS'
 import { imageBlobToDataUrl } from '../utils/imageWorkerClient'
 import { usePhoneLayout } from '../composables/usePhoneLayout'
@@ -35,6 +36,9 @@ type SettingsSection = 'general' | 'audio' | 'connections' | 'drive' | 'identity
 
 const chatStore = useChatStore()
 const webrtcStore = useWebRtcStore()
+watch(() => !!webrtcStore.activeVoiceChannelId || !!chatStore.pendingMessageUploadProgress?.length, busy => {
+  void setDesktopBusy(busy)
+}, { immediate: true })
 const trackRecordingUploads = useTrackRecordingUploadsStore()
 useDriveStore()
 const isPhone = usePhoneLayout()
@@ -182,16 +186,8 @@ const createChannelNamePlaceholder = computed(() => creatingCategory.value ? 'ne
 const createChannelSubmitLabel = computed(() => creatingCategory.value ? 'Create Category' : 'Create Channel')
 
 const activeServer = computed(() => {
-  if (chatStore.server?.title) {
-    return { name: chatStore.server.title }
-  }
-  if (chatStore.activeConnectionId) {
-    const connection = chatStore.savedConnections.find((c) => c.id === chatStore.activeConnectionId)
-    if (connection) {
-      return { name: connection.name }
-    }
-  }
-  return { name: 'RougeCord' }
+  const connection = chatStore.savedConnections.find((c) => c.id === chatStore.activeConnectionId)
+  return { name: chatStore.server?.title || connection?.name || 'RougeCord', address: connection?.address ?? '' }
 })
 
 const populateServerSettingsStorageForm = () => {
@@ -1056,6 +1052,7 @@ onUnmounted(() => {
     <InviteModal
       v-model:visible="showInviteModal"
       :server-name="activeServer.name"
+      :server-address="activeServer.address"
     />
 
     <dialog v-if="webrtcStore.cameraChoices.length" aria-labelledby="camera-choice-title"

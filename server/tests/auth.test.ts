@@ -22,6 +22,9 @@ function pq() {
   return { key, sign: (text: string) => Buffer.from(ml_dsa87.sign(Buffer.from(text), pair.secretKey)).toString('hex') };
 }
 
+const host = 'chat.example';
+const loginText = (payload: any, key: string, name = host) => JSON.stringify(['roguecord:auth:v2', name, payload.serverId, payload.challenge, key]);
+
 const original = legacy();
 let models: typeof import('../src/models');
 let handleMessage: typeof import('../src/ws/handlers').handleMessage;
@@ -59,7 +62,8 @@ function connection() {
   return {
     client, send, messages,
     request: (publicKey: string, previousKeyIds?: string[]) => send('auth:request', { username: 'Bob', publicKey, previousKeyIds }),
-    respond: (signature: string, previousSignature?: string) => send('auth:response', { signature, previousSignature })
+    respond: (signature: string, previousSignature?: string, name: string | undefined = host) =>
+      send('auth:response', { signature, previousSignature, host: name })
   };
 }
 
@@ -70,13 +74,13 @@ test('backfills the exact PEM including trailing newline; legacy login defers pr
   const c = connection();
   const { payload } = await c.request(original.key);
   assert.match(payload.challenge, /^[0-9a-f]{64}$/);
-  assert.deepEqual(Object.keys(payload), ['challenge']);
-  const sig = original.sign(payload.challenge);
+  assert.deepEqual(Object.keys(payload), ['challenge', 'serverId']);
+  const sig = original.sign(loginText(payload, original.key));
   assert.equal((await c.respond(sig + 'zz')).type, 'error');
   assert.equal((await c.respond(sig)).type, 'error');
   assert.equal((await models.getUserById('legacy'))?.username, 'Alice');
   const next = await c.request(original.key);
-  assert.equal((await c.respond(original.sign(next.payload.challenge))).type, 'authenticated');
+  assert.equal((await c.respond(original.sign(loginText(next.payload, original.key)))).type, 'authenticated');
   assert.equal(c.client.userId, 'legacy');
 });
 
@@ -89,7 +93,7 @@ test('private inbox: signed keys, offline ciphertext, recipient ACK, receipts an
     const box = await createMailbox({ algorithm: 'ML-DSA-87', publicKey, seed: seed.toString('base64') });
     const guild = connection();
     const { payload } = await guild.request(publicKey);
-    const signature = ml_dsa87.sign(Buffer.from(payload.challenge), pair.secretKey);
+    const signature = ml_dsa87.sign(Buffer.from(loginText(payload, publicKey)), pair.secretKey);
     assert.equal((await guild.respond(Buffer.from(signature).toString('hex'))).type, 'authenticated');
     assert.equal((await guild.send('dm:register', box.registration)).payload.id, box.id);
     return box;
@@ -97,8 +101,8 @@ test('private inbox: signed keys, offline ciphertext, recipient ACK, receipts an
   async function login(box: Awaited<ReturnType<typeof enroll>>) {
     const socket = connection();
     const { payload } = await socket.send('dm:hello', {});
-    const signature = await box.login(payload.nonce);
-    assert.equal((await socket.send('dm:login', { id: box.id, signature })).type, 'dm:directory');
+    const { device, ...proof } = await box.login(payload, 'wss://chat.example', null as any);
+    assert.equal((await socket.send('dm:login', proof)).type, 'dm:directory');
     return socket;
   }
   const alice = await enroll();
@@ -144,13 +148,12 @@ test('v2 inbox: relay claims distinct signed prekeys, retries survive restart an
     const state = await openRatchet(box.id);
     const guild = connection();
     const { payload } = await guild.request(publicKey);
-    await guild.respond(Buffer.from(ml_dsa87.sign(Buffer.from(payload.challenge), pair.secretKey)).toString('hex'));
+    await guild.respond(Buffer.from(ml_dsa87.sign(Buffer.from(loginText(payload, publicKey)), pair.secretKey)).toString('hex'));
     await guild.send('dm:register', box.registration);
     const socket = connection();
     const hello = await socket.send('dm:hello', {});
     const { device } = state;
-    const signature = await box.login(hello.payload.nonce, device);
-    await socket.send('dm:login', { id: box.id, device, signature });
+    await socket.send('dm:login', await box.login(hello.payload, 'wss://chat.example', device));
     assert.ok(socket.messages.some(m => m.type === 'dm:refill'));
     const publication = await box.publish(device, await state.prekeys());
     assert.equal((await socket.send('dm:publish', publication)).payload.device, device);
@@ -202,8 +205,7 @@ test('v2 inbox: relay claims distinct signed prekeys, retries survive restart an
   async function loginSecond() {
     const socket = connection();
     const hello = await socket.send('dm:hello', {});
-    const signature = await b.box.login(hello.payload.nonce, secondDevice);
-    await socket.send('dm:login', { id: b.id, device: secondDevice, signature });
+    await socket.send('dm:login', await b.box.login(hello.payload, 'wss://chat.example', secondDevice));
     return socket;
   }
   const other = await loginSecond();
@@ -244,11 +246,11 @@ test('validates history and key encoding; no creation until ML-DSA proof', async
   assert.equal((await c.request(legacy().key, [hash(original.key)])).type, 'error');
   const { payload } = await c.request(target.key, Array(128).fill(hash('unknown')));
   assert.equal(await models.getUserByPublicKey(target.key), undefined);
-  assert.equal((await c.respond(target.sign(payload.challenge))).type, 'authenticated');
+  assert.equal((await c.respond(target.sign(loginText(payload, target.key)))).type, 'authenticated');
   const login = connection();
   const result = await login.request(target.key, [hash(original.key)]);
   assert.equal(result.payload.previousKeyId, undefined);
-  assert.equal((await login.respond(target.sign(result.payload.challenge))).type, 'authenticated');
+  assert.equal((await login.respond(target.sign(loginText(result.payload, target.key)))).type, 'authenticated');
   assert.equal(login.client.userId, c.client.userId);
 });
 
@@ -256,7 +258,7 @@ async function rotation(old: ReturnType<typeof legacy>, target = pq(), ids = [ha
   const c = connection();
   const { payload } = await c.request(target.key, ids);
   assert.equal(payload.previousKeyId, hash(old.key));
-  const text = JSON.stringify(['roguecord:rotate:v1', payload.challenge, payload.previousKeyId, target.key]);
+  const text = JSON.stringify(['roguecord:rotate:v2', host, payload.serverId, payload.challenge, payload.previousKeyId, target.key]);
   const sign = () => c.respond(target.sign(text), old.sign(text));
   return { c, target, text, sign, challenge: payload.challenge };
 }
@@ -303,4 +305,132 @@ test('rechecks bans on both keys, identity and IP before rotation', async () => 
     assert.equal((await models.getUserById('legacy'))?.public_key, original.key);
     await models.dbRun('DELETE FROM ban_rules');
   }
+});
+
+test('login proofs are bound to this server and to an address it accepts', async () => {
+  const attempt = async (sign: (payload: any) => string, name?: string) => {
+    const c = connection();
+    const { payload } = await c.request(original.key);
+    return c.send('auth:response', { signature: original.sign(sign(payload)), host: name });
+  };
+  const proof = (name: string) => (payload: any) => loginText(payload, original.key, name);
+  assert.equal((await attempt(proof(host), host)).type, 'authenticated');
+  // The victim signed for the hostile server they were connected to.
+  assert.equal((await attempt(payload => loginText({ ...payload, serverId: 'hostile' }, original.key), host)).type, 'error');
+  assert.equal((await attempt(proof('hostile.example'), host)).type, 'error');
+  assert.match((await attempt(payload => payload.challenge)).payload.message, /Update Roguecord/);
+
+  process.env.ROGUECORD_PUBLIC_HOSTS = 'wss://chat.example:1337, 203.0.113.7';
+  try {
+    assert.equal((await attempt(proof(host), host)).type, 'authenticated');
+    assert.equal((await attempt(proof('203.0.113.7'), '203.0.113.7')).type, 'authenticated');
+    assert.equal((await attempt(proof('localhost'), 'localhost')).type, 'authenticated');
+    assert.match((await attempt(proof('hostile.example'), 'hostile.example')).payload.message, /ROGUECORD_PUBLIC_HOSTS/);
+  } finally { delete process.env.ROGUECORD_PUBLIC_HOSTS; }
+
+  process.env.ROGUECORD_ALLOW_LEGACY_LOGIN = 'true';
+  try {
+    assert.equal((await attempt(payload => payload.challenge)).type, 'authenticated');
+  } finally { delete process.env.ROGUECORD_ALLOW_LEGACY_LOGIN; }
+});
+
+test('inbox logins cannot be relayed from another server', async () => {
+  const { createMailbox } = await import('../../client/src/utils/inboxCrypto');
+  const seed = crypto.randomBytes(32);
+  const pair = ml_dsa87.keygen(seed);
+  const publicKey = 'ml-dsa-87:' + Buffer.from(pair.publicKey).toString('base64');
+  const box = await createMailbox({ algorithm: 'ML-DSA-87', publicKey, seed: seed.toString('base64') });
+  const guild = connection();
+  const { payload } = await guild.request(publicKey);
+  await guild.respond(Buffer.from(ml_dsa87.sign(Buffer.from(loginText(payload, publicKey)), pair.secretKey)).toString('hex'));
+  await guild.send('dm:register', box.registration);
+  const device = crypto.randomBytes(32).toString('base64').slice(0, 43);
+  for (const [serverId, expected] of [[payload.serverId, 1], ['hostile', 3], [undefined, 3]] as const) {
+    const socket = connection();
+    const hello = await socket.send('dm:hello', {});
+    await socket.send('dm:login', await box.login({ nonce: hello.payload.nonce, serverId }, 'wss://chat.example', device));
+    assert.equal(socket.client.ws.readyState, expected, String(serverId));
+  }
+});
+
+test('one sender or one abandoned device cannot fill an inbox; stale devices are forgotten', async () => {
+  const { pruneInbox } = await import('../src/ws/inbox');
+  const { createMailbox, randomId } = await import('../../client/src/utils/inboxCrypto');
+  const { prisma } = database;
+  async function enroll() {
+    const seed = crypto.randomBytes(32);
+    const pair = ml_dsa87.keygen(seed);
+    const publicKey = 'ml-dsa-87:' + Buffer.from(pair.publicKey).toString('base64');
+    const box = await createMailbox({ algorithm: 'ML-DSA-87', publicKey, seed: seed.toString('base64') });
+    const guild = connection();
+    const { payload } = await guild.request(publicKey);
+    await guild.respond(Buffer.from(ml_dsa87.sign(Buffer.from(loginText(payload, publicKey)), pair.secretKey)).toString('hex'));
+    await guild.send('dm:register', box.registration);
+    async function login(device: string) {
+      const socket = connection();
+      const hello = await socket.send('dm:hello', {});
+      await socket.send('dm:login', await box.login(hello.payload, 'wss://chat.example', device));
+      const keys = Array.from({ length: 16 }, () => crypto.randomBytes(32).toString('base64').slice(0, 43));
+      await socket.send('dm:publish', await box.publish(device, keys));
+      return socket;
+    }
+    return { id: box.id, login };
+  }
+  const newDevice = () => crypto.randomBytes(32).toString('base64').slice(0, 43);
+  const [victim, friend, stranger] = [await enroll(), await enroll(), await enroll()];
+  const [live, dead] = [newDevice(), newDevice()];
+  await victim.login(live);
+  const { disconnectInbox } = await import('../src/ws/inbox');
+  disconnectInbox((await victim.login(dead)).client);
+  const f = await friend.login(newDevice());
+  const s = await stranger.login(newDevice());
+  const accepted = async (socket: typeof f, device: string) =>
+    (await socket.send('dm:send', { peer: victim.id, device, id: randomId(), body: 'AAAA' })).payload.accepted;
+  for (let i = 0; i < 256; i++) assert.equal(await accepted(s, live), true);
+  assert.equal(await accepted(s, live), false, 'a sender is limited');
+  assert.equal(await accepted(f, live), true, 'but does not block others');
+  await prisma.$executeRawUnsafe(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2048)
+    INSERT INTO dm_queue(sender,recipient,id,body,device) SELECT 'other'||i, ?, i, 'AAAA', ? FROM n`, victim.id, dead);
+  assert.equal(await accepted(f, dead), false, 'the abandoned device is full');
+  assert.equal(await accepted(f, live), true, 'the device in use is not');
+
+  const now = Date.now() + 31 * 24 * 60 * 60 * 1000;
+  await pruneInbox(now - 2 * 24 * 60 * 60 * 1000);
+  assert.equal(await prisma.dm_queue.count({ where: { device: dead } }), 2048, 'kept for 30 days');
+  await pruneInbox(now);
+  assert.equal(await prisma.dm_queue.count({ where: { device: dead } }), 0);
+  assert.equal(await prisma.dm_prekeys.count({ where: { device: dead } }), 0);
+  assert.equal(await prisma.dm_prekeys.count({ where: { device: live } }), 1, 'connected devices stay');
+  assert.equal(await prisma.dm_queue.count({ where: { device: live } }), 258);
+});
+
+test('reactions accept emoji only', async () => {
+  const c = connection();
+  const { payload } = await c.request(original.key);
+  await c.respond(original.sign(loginText(payload, original.key)));
+  const channel = await models.createChannel(null as any, 'reactions', 'text', 9);
+  const message = await models.createMessage(channel.id, 'legacy', 'hello');
+  const react = (emoji: string) => c.send('toggle_message_reaction', { channel_id: channel.id, message_id: message.id, emoji });
+  for (const emoji of ['😀', '👍🏽', '❤️', '1️⃣', '🇩🇪', '👩‍👩‍👧‍👦', '🏴󠁧󠁢󠁥󠁮󠁧󠁿']) assert.notEqual((await react(emoji)).type, 'error', emoji);
+  for (const text of ['<img src=x onerror=alert(1)>', 'hi', '😀<b>', '12', '😀'.repeat(40)]) {
+    assert.equal((await react(text)).payload.message, 'Invalid reaction payload', text);
+  }
+});
+
+test('login works on a server with many members and does not write roles', async () => {
+  await database.prisma.$executeRawUnsafe(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<1000)
+    INSERT INTO users(id,username,public_key) SELECT 'member'||i, 'Member '||i, 'key'||i FROM n`);
+  const stamp = () => database.prisma.server_roles.findMany({ select: { key: true, updated_at: true } });
+  const before = await stamp();
+  const c = connection();
+  const { payload } = await c.request(original.key);
+  const started = Date.now();
+  assert.equal((await c.respond(original.sign(loginText(payload, original.key)))).type, 'authenticated');
+  const took = Date.now() - started;
+  const list = c.messages.find(m => m.type === 'member_list')?.payload.members;
+  assert.ok(list.length > 1000);
+  assert.ok(list.every((m: any) => m.roles.some((role: any) => role.key === 'all_users')));
+  assert.ok(!c.messages.some(m => m.type === 'error'));
+  assert.ok(took < 2000, `took ${took} ms`);
+  assert.deepEqual(await stamp(), before);
 });

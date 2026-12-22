@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch 
 import { Car } from 'lucide-vue-next'
 import EmojiPickerPanel, { preloadEmojiPicker } from '../../common/EmojiPickerPanel.vue'
 import { useChatStore } from '../../../stores/chat'
+import { getAutostart, setAutostart } from '../../../utils/desktop'
 import { useWebRtcStore } from '../../../stores/webrtc'
 import { useDriveTracksStore } from '../../../stores/driveTracks'
 import type { DriveTrack, DriveTrackVote } from '../../../utils/driveTracks'
@@ -54,6 +55,13 @@ const editedUsername = ref(chatStore.localUsername || '')
 const editedStatusEmoji = ref(chatStore.localStatusEmoji || '')
 const editedStatusText = ref(chatStore.localStatusText || '')
 const adminKeyInput = ref('')
+const autostart = ref<boolean | null>(null)
+void getAutostart().then(value => { autostart.value = value })
+const changeAutostart = async (event: Event) => {
+  const input = event.target as HTMLInputElement
+  autostart.value = await setAutostart(input.checked)
+  input.checked = autostart.value === true
+}
 const identityStatus = ref<string | null>(null)
 const identityError = ref<string | null>(null)
 const identityImportInput = ref<HTMLInputElement | null>(null)
@@ -569,6 +577,10 @@ onBeforeUnmount(() => {
                 <div class="w-11 h-6 bg-zinc-800 peer-focus:outline-hidden rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-indigo-500"></div>
               </div>
             </label>
+            <label v-if="autostart !== null" class="mt-4 flex items-center justify-between gap-4 cursor-pointer text-sm font-medium text-zinc-200">
+              Start Roguecord with Windows
+              <input type="checkbox" :checked="autostart" class="size-4 accent-indigo-500" @change="changeAutostart" />
+            </label>
           </div>
 
           <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-4">
@@ -854,6 +866,7 @@ onBeforeUnmount(() => {
               </button>
               <div v-else class="rounded-lg border border-amber-500/20 p-3 text-sm text-amber-200">
                 Only updated servers support ML-DSA-87. After migration, previous backups cannot sign in to that account. Export a new backup for your other devices.
+                Private messages on this device stay, but your contacts see a new person, and messages still on their way to your old key are lost.
                 <div class="flex gap-4 mt-3">
                   <button @click="rotateIdentity" class="font-semibold underline">Confirm key change</button>
                   <button @click="confirmRotation = false" class="text-zinc-300">Cancel</button>

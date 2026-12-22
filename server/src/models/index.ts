@@ -1,5 +1,6 @@
 import { db, prisma, normalizeStoredServerRolePositions } from '../db';
 import crypto from 'node:crypto';
+import { sqlStore } from '../sql';
 import { keyId } from '../authKeys';
 import { type MessageWithUserAndEmbeds, withMessageEmbeds } from '../messages/embeds';
 import { buildUserAvatarClientUrl } from '../storage/userAvatarStorage';
@@ -167,7 +168,7 @@ export const createServer = async (name: string, welcomeChannelId?: string): Pro
   return mapServerRow(row);
 };
 
-export const ensureDefaultRolesForServer = async (serverId: string): Promise<void> => {
+const seedDefaultRoles = async (serverId: string): Promise<void> => {
   await dbRun(
     `
       INSERT INTO server_roles (id, server_id, key, name, color, is_default, is_deletable, permissions, position)
@@ -235,24 +236,26 @@ export const ensureDefaultRolesForServer = async (serverId: string): Promise<voi
   await normalizeStoredServerRolePositions(serverId);
 };
 
+const seededRoles = new Map<string, Promise<void>>();
+
+/** Seeds the built-in roles once per process. Reads must not write: every login and permission check gets here. */
+const ensureDefaultRolesForServer = (serverId: string): Promise<void> => {
+  let seeded = seededRoles.get(serverId);
+  if (!seeded) {
+    seeded = seedDefaultRoles(serverId).catch((error) => {
+      seededRoles.delete(serverId);
+      throw error;
+    });
+    seededRoles.set(serverId, seeded);
+  }
+  return seeded;
+};
+
 export const getServerRoles = async (serverId: string): Promise<ServerRole[]> => {
   await ensureDefaultRolesForServer(serverId);
   const rows = await dbAll<any>(
     'SELECT * FROM server_roles WHERE server_id = ? ORDER BY position ASC, name COLLATE NOCASE ASC',
     [serverId]
-  );
-  return rows.map(mapServerRoleRow);
-};
-
-const getServerRolesByIds = async (serverId: string, roleIds: string[]): Promise<ServerRole[]> => {
-  if (!roleIds.length) {
-    return [];
-  }
-
-  const placeholders = roleIds.map(() => '?').join(', ');
-  const rows = await dbAll<any>(
-    `SELECT * FROM server_roles WHERE server_id = ? AND id IN (${placeholders}) ORDER BY position ASC, name COLLATE NOCASE ASC`,
-    [serverId, ...roleIds]
   );
   return rows.map(mapServerRoleRow);
 };
@@ -310,38 +313,38 @@ export const createServerRole = async (input: {
   return created;
 };
 
-export const getUserServerRoleIds = async (serverId: string, userId: string, legacyRole?: string | null): Promise<string[]> => {
-  await ensureDefaultRolesForServer(serverId);
-  const rows = await dbAll<{ id: string; key: string }>(
-    `
-      SELECT sr.id, sr.key
-      FROM user_server_roles usr
-      INNER JOIN server_roles sr ON sr.id = usr.server_role_id
-      WHERE usr.user_id = ? AND sr.server_id = ?
-      ORDER BY sr.position ASC, sr.name COLLATE NOCASE ASC
-    `,
-    [userId, serverId]
+/** Roles per user id, in two queries however many users are asked for. */
+const getRolesForUsers = async (
+  serverId: string,
+  users: Array<{ id: string; role?: string | null }>
+): Promise<Map<string, ServerRole[]>> => {
+  const serverRoles = await getServerRoles(serverId);
+  const single = users.length === 1 ? users[0].id : null;
+  const rows = await dbAll<{ user_id: string; server_role_id: string }>(
+    `SELECT user_id, server_role_id FROM user_server_roles${single ? ' WHERE user_id = ?' : ''}`,
+    single ? [single] : []
   );
-
-  const resolvedIds = rows.map((row) => row.id);
-  if (resolvedIds.length > 0) {
-    return Array.from(new Set(resolvedIds));
+  const assigned = new Map<string, Set<string>>();
+  for (const row of rows) {
+    const roleIds = assigned.get(row.user_id);
+    if (roleIds) roleIds.add(row.server_role_id);
+    else assigned.set(row.user_id, new Set([row.server_role_id]));
   }
 
-  const fallbackRoles = await getServerRoles(serverId);
-  const defaultRoleIds = fallbackRoles.filter((role) => role.key === ALL_USERS_ROLE_KEY).map((role) => role.id);
-  const legacyKey = normalizeRoleKey(legacyRole || '');
-  const legacyRoleIds = legacyKey && legacyKey !== 'user'
-    ? fallbackRoles.filter((role) => role.key === legacyKey).map((role) => role.id)
-    : [];
-
-  return Array.from(new Set([...defaultRoleIds, ...legacyRoleIds]));
+  return new Map(users.map((user) => {
+    const roleIds = assigned.get(user.id);
+    const roles = serverRoles.filter((role) => roleIds?.has(role.id));
+    if (roles.length > 0) return [user.id, roles];
+    const legacyKey = normalizeRoleKey(user.role || '');
+    return [user.id, serverRoles.filter((role) => (
+      role.key === ALL_USERS_ROLE_KEY || (legacyKey !== 'user' && role.key === legacyKey)
+    ))];
+  }));
 };
 
-export const getUserServerRoles = async (serverId: string, userId: string, legacyRole?: string | null): Promise<ServerRole[]> => {
-  const roleIds = await getUserServerRoleIds(serverId, userId, legacyRole);
-  return getServerRolesByIds(serverId, roleIds);
-};
+export const getUserServerRoles = async (serverId: string, userId: string, legacyRole?: string | null): Promise<ServerRole[]> => (
+  (await getRolesForUsers(serverId, [{ id: userId, role: legacyRole }])).get(userId)!
+);
 
 export const setUserServerRoles = async (serverId: string, userId: string, roleIds: string[]): Promise<ServerRole[]> => {
   await ensureDefaultRolesForServer(serverId);
@@ -364,24 +367,23 @@ export const setUserServerRoles = async (serverId: string, userId: string, roleI
   return getUserServerRoles(serverId, userId);
 };
 
-export const hydrateUserWithServerRoles = async (serverId: string, user: User): Promise<UserWithServerRoles> => {
-  const roles = await getUserServerRoles(serverId, user.id, user.role);
-  const highestRole = getHighestRole(roles.filter((entry) => entry.key !== ALL_USERS_ROLE_KEY));
-  return {
-    ...user,
-    role: highestRole?.key || roles.find((entry) => entry.key === ALL_USERS_ROLE_KEY)?.key || user.role || 'user',
-    role_ids: roles.map((role) => role.id),
-    roles
-  };
+export const hydrateUsersWithServerRoles = async (serverId: string, users: User[]): Promise<UserWithServerRoles[]> => {
+  const rolesByUser = await getRolesForUsers(serverId, users);
+  return users.map((user) => {
+    const roles = rolesByUser.get(user.id)!;
+    const highestRole = getHighestRole(roles.filter((entry) => entry.key !== ALL_USERS_ROLE_KEY));
+    return {
+      ...user,
+      role: highestRole?.key || roles.find((entry) => entry.key === ALL_USERS_ROLE_KEY)?.key || user.role || 'user',
+      role_ids: roles.map((role) => role.id),
+      roles
+    };
+  });
 };
 
-export const hydrateUsersWithServerRoles = async (serverId: string, users: User[]): Promise<UserWithServerRoles[]> => {
-  const hydratedUsers: UserWithServerRoles[] = [];
-  for (const user of users) {
-    hydratedUsers.push(await hydrateUserWithServerRoles(serverId, user));
-  }
-  return hydratedUsers;
-};
+export const hydrateUserWithServerRoles = async (serverId: string, user: User): Promise<UserWithServerRoles> => (
+  (await hydrateUsersWithServerRoles(serverId, [user]))[0]
+);
 
 export const userHasServerRoleKey = async (serverId: string, user: User | undefined, roleKeys: string[]): Promise<boolean> => {
   if (!user) {
@@ -431,7 +433,8 @@ export const updateServerRole = async (input: {
     ]
   );
 
-  await normalizeStoredServerRolePositions(input.serverId);
+  // Editing a built-in role must not change its fixed name or permissions.
+  await seedDefaultRoles(input.serverId);
   const updated = await getServerRoleById(input.serverId, input.roleId);
   if (!updated) {
     throw new Error('Role not found');
@@ -628,11 +631,21 @@ export interface User {
   driver_avatar_storage_name: string | null;
   status_emoji: string | null;
   status_text: string | null;
-  last_ip: string | null;
   presence_status: 'online' | 'idle' | 'dnd' | 'invisible';
   role: string;
   created_at: string;
 }
+
+// Without last_ip: user rows are sent to every member, addresses are for moderators only.
+const userColumns = `id, username, public_key, public_key_id, avatar_url, avatar_mime_type, avatar_storage_provider,
+  avatar_storage_key, avatar_storage_name, driver_avatar_url, driver_avatar_mime_type, driver_avatar_storage_provider,
+  driver_avatar_storage_key, driver_avatar_storage_name, status_emoji, status_text, presence_status, role, created_at`;
+
+export const getLastIps = async (userId?: string): Promise<Map<string, string>> => {
+  const rows = await dbAll<{ id: string; last_ip: string }>(
+    `SELECT id, last_ip FROM users WHERE last_ip IS NOT NULL${userId ? ' AND id = ?' : ''}`, userId ? [userId] : []);
+  return new Map(rows.map(row => [row.id, row.last_ip]));
+};
 
 const resolveUserAvatarForClient = async (user: User, persistedS3Config: S3StorageConfig | null): Promise<User> => {
   const avatar_url = await buildUserAvatarClientUrl({
@@ -662,7 +675,7 @@ const resolveUserAvatarForClient = async (user: User, persistedS3Config: S3Stora
   };
 };
 
-type UserAvatarClientUrlCache = Map<string, string | null>;
+type UserAvatarClientUrlCache = Map<string, Pick<User, 'avatar_url' | 'driver_avatar_url'>>;
 
 const buildUserAvatarClientUrlCacheKey = (user: User): string => {
   const storageProvider = user.avatar_storage_provider || 'none';
@@ -686,16 +699,11 @@ const resolveUserAvatarForClientWithCache = async (
   }
 
   const cacheKey = buildUserAvatarClientUrlCacheKey(user);
-  const cachedAvatarUrl = avatarUrlCache.get(cacheKey);
-  if (cachedAvatarUrl !== undefined) {
-    return {
-      ...user,
-      avatar_url: cachedAvatarUrl
-    };
-  }
+  const cached = avatarUrlCache.get(cacheKey);
+  if (cached) return { ...user, ...cached };
 
   const resolved = await resolveUserAvatarForClient(user, persistedS3Config);
-  avatarUrlCache.set(cacheKey, resolved.avatar_url);
+  avatarUrlCache.set(cacheKey, { avatar_url: resolved.avatar_url, driver_avatar_url: resolved.driver_avatar_url });
 
   return resolved;
 };
@@ -740,19 +748,19 @@ export const createUser = async (
       driverAvatar?.driver_avatar_storage_name ?? null
     ]
   );
-  return (await dbGet<User>('SELECT * FROM users WHERE id = ?', [id]))!;
+  return (await dbGet<User>(`SELECT ${userColumns} FROM users WHERE id = ?`, [id]))!;
 };
 
 export const getUserById = async (id: string): Promise<User | undefined> => {
-  return dbGet<User>('SELECT * FROM users WHERE id = ?', [id]);
+  return dbGet<User>(`SELECT ${userColumns} FROM users WHERE id = ?`, [id]);
 };
 
 export const getUserByUsername = async (username: string): Promise<User | undefined> => {
-  return dbGet<User>('SELECT * FROM users WHERE username = ?', [username]);
+  return dbGet<User>(`SELECT ${userColumns} FROM users WHERE username = ?`, [username]);
 };
 
 export const getUserByPublicKey = async (publicKey: string): Promise<User | undefined> => {
-  return dbGet<User>('SELECT * FROM users WHERE public_key = ?', [publicKey]);
+  return dbGet<User>(`SELECT ${userColumns} FROM users WHERE public_key = ?`, [publicKey]);
 };
 
 export async function findPreviousIdentity(ids: string[]) {
@@ -772,17 +780,17 @@ export function rotateUserKey(id: string, oldKey: string, newKey: string, ip: st
       AND NOT EXISTS (SELECT 1 FROM ban_rules WHERE active = 1 AND (
         (blacklist_identity = 1 AND (target_user_id = ? OR target_public_key IN (?, ?)))
         OR (blacklist_ip = 1 AND target_ip = ?)))
-    RETURNING *`, [newKey, keyId(newKey), id, oldKey, keyId(oldKey), id, oldKey, newKey, ip]);
+    RETURNING ${userColumns}`, [newKey, keyId(newKey), id, oldKey, keyId(oldKey), id, oldKey, newKey, ip]);
 }
 
 export const getUsers = async (): Promise<User[]> => {
-  return dbAll<User>('SELECT * FROM users');
+  return dbAll<User>(`SELECT ${userColumns} FROM users`);
 };
 
 export const getUsersWithLegacyDataUrlAvatars = async (): Promise<User[]> => {
   return dbAll<User>(
     `
-      SELECT *
+      SELECT ${userColumns}
       FROM users
       WHERE LOWER(COALESCE(avatar_url, '')) LIKE 'data:%'
       ORDER BY created_at ASC, id ASC
@@ -1026,13 +1034,17 @@ export const getRssChannels = async (): Promise<Channel[]> => {
   );
 };
 
-export const deleteChannel = async (id: string): Promise<void> => {
+/** Returns the records of all files the channel had, whose files the caller removes. */
+export const deleteChannel = async (id: string) => {
+  const attachments = await deleteMessagesWhere('channel_id = ?', [id]);
+  const files = await getFolderChannelFiles(id);
   await prisma.$transaction([
     prisma.rss_channel_items.deleteMany({ where: { channel_id: id } }),
     prisma.folder_channel_files.deleteMany({ where: { channel_id: id } }),
-    prisma.messages.deleteMany({ where: { channel_id: id } }),
+    prisma.channel_read_states.deleteMany({ where: { channel_id: id } }),
     prisma.channels.deleteMany({ where: { id } })
   ]);
+  return [...attachments, ...files];
 };
 
 export const reorderChannels = async (
@@ -1120,7 +1132,7 @@ export const getFolderChannelFiles = async (channelId: string): Promise<FolderCh
       FROM folder_channel_files f
       INNER JOIN users u ON u.id = f.uploader_user_id
       WHERE f.channel_id = ?
-      ORDER BY f.created_at DESC, f.id DESC
+      ORDER BY f.created_at DESC, f.rowid DESC
     `,
     [channelId]
   );
@@ -1208,6 +1220,10 @@ export interface MessageWithUser extends Message {
 export interface MessageWithUserAndEmbedData extends MessageWithUser {
   embeds: MessageWithUserAndEmbeds['embeds'];
 }
+
+// Timestamps only have seconds, so messages of the same second are told apart by rowid (insertion order).
+const latestMessage = (column: string, channel: string) =>
+  `(SELECT ${column} FROM messages WHERE channel_id = ${channel} ORDER BY created_at DESC, rowid DESC LIMIT 1)`;
 
 export interface MessagePageCursor {
   createdAt: string;
@@ -1383,7 +1399,6 @@ export const getMessageReplyReferences = async (
         u.avatar_storage_key AS reply_avatar_storage_key,
         u.avatar_storage_name AS reply_avatar_storage_name,
         u.public_key AS reply_public_key,
-        u.last_ip AS reply_last_ip,
         u.presence_status AS reply_presence_status,
         u.role AS reply_role,
         u.created_at AS reply_user_created_at
@@ -1422,7 +1437,6 @@ export const getMessageReplyReferences = async (
       status_emoji: null,
       status_text: null,
       public_key: row.reply_public_key,
-      last_ip: row.reply_last_ip,
       presence_status: row.reply_presence_status ?? 'offline',
       role: row.reply_role,
       created_at: row.reply_user_created_at
@@ -1487,7 +1501,7 @@ export const getMessageAttachments = async (messageIds: string[]): Promise<Recor
   const placeholders = messageIds.map(() => '?').join(', ');
   let rows: MessageAttachment[];
   rows = await dbAll<MessageAttachment>(
-    `SELECT * FROM message_attachments WHERE message_id IN (${placeholders}) ORDER BY created_at ASC, id ASC`,
+    `SELECT * FROM message_attachments WHERE message_id IN (${placeholders}) ORDER BY created_at ASC, rowid ASC`,
     messageIds
   );
 
@@ -1538,9 +1552,19 @@ export const updateMessageAttachmentStorage = async (input: {
   );
 };
 
-export const deleteMessageById = async (id: string): Promise<void> => {
-  await dbRun('DELETE FROM messages WHERE id = ?', [id]);
-};
+/** Deletes messages with their reactions and attachments. Returns the attachments, whose files the caller removes. */
+const deleteMessagesWhere = async (where: string, params: string[]) => prisma.$transaction(async tx => {
+  const store = sqlStore(tx);
+  const selected = `SELECT id FROM messages WHERE ${where}`;
+  const attachments = await store.all<MessageAttachment & { channel_id: string }>(`SELECT a.*, m.channel_id FROM message_attachments a
+    JOIN messages m ON m.id = a.message_id WHERE m.id IN (${selected})`, params);
+  await store.run(`DELETE FROM message_attachments WHERE message_id IN (${selected})`, params);
+  await store.run(`DELETE FROM message_reactions WHERE message_id IN (${selected})`, params);
+  await store.run(`DELETE FROM messages WHERE ${where}`, params);
+  return attachments;
+});
+
+export const deleteMessageById = (id: string) => deleteMessagesWhere('id = ?', [id]);
 
 export const ensureChannelReadState = async (userId: string, channelId: string): Promise<void> => {
   await dbRun(
@@ -1554,20 +1578,8 @@ export const ensureChannelReadState = async (userId: string, channelId: string):
       ) VALUES (
         ?,
         ?,
-        (
-          SELECT id
-          FROM messages
-          WHERE channel_id = ?
-          ORDER BY created_at DESC, id DESC
-          LIMIT 1
-        ),
-        (
-          SELECT created_at
-          FROM messages
-          WHERE channel_id = ?
-          ORDER BY created_at DESC, id DESC
-          LIMIT 1
-        ),
+        ${latestMessage('id', '?')},
+        ${latestMessage('created_at', '?')},
         CURRENT_TIMESTAMP
       )
     `,
@@ -1588,20 +1600,8 @@ export const ensureChannelReadStatesForUser = async (userId: string): Promise<vo
       SELECT
         ?,
         c.id,
-        (
-          SELECT m.id
-          FROM messages m
-          WHERE m.channel_id = c.id
-          ORDER BY m.created_at DESC, m.id DESC
-          LIMIT 1
-        ),
-        (
-          SELECT m.created_at
-          FROM messages m
-          WHERE m.channel_id = c.id
-          ORDER BY m.created_at DESC, m.id DESC
-          LIMIT 1
-        ),
+        ${latestMessage('id', 'c.id')},
+        ${latestMessage('created_at', 'c.id')},
         CURRENT_TIMESTAMP
       FROM channels c
     `,
@@ -1628,7 +1628,8 @@ export const markChannelReadUpToMessage = async (input: {
         AND (
           last_read_message_created_at IS NULL
           OR last_read_message_created_at < ?
-          OR (last_read_message_created_at = ? AND (last_read_message_id IS NULL OR last_read_message_id < ?))
+          OR (last_read_message_created_at = ? AND COALESCE((SELECT rowid FROM messages WHERE id = last_read_message_id), 0)
+            < (SELECT rowid FROM messages WHERE id = ?))
         )
     `,
     [
@@ -1655,7 +1656,7 @@ export const getChannelUnreadStatesForUser = async (userId: string): Promise<Cha
           WHEN crs.last_read_message_created_at IS NULL THEN 1
           WHEN latest_message.created_at > crs.last_read_message_created_at THEN 1
           WHEN latest_message.created_at = crs.last_read_message_created_at
-            AND latest_message.id > COALESCE(crs.last_read_message_id, '') THEN 1
+            AND latest_message.rowid > (SELECT rowid FROM messages WHERE id = crs.last_read_message_id) THEN 1
           ELSE 0
         END AS unread,
         crs.last_read_message_id,
@@ -1667,13 +1668,7 @@ export const getChannelUnreadStatesForUser = async (userId: string): Promise<Cha
         ON crs.user_id = ?
         AND crs.channel_id = c.id
       LEFT JOIN messages latest_message
-        ON latest_message.id = (
-          SELECT m.id
-          FROM messages m
-          WHERE m.channel_id = c.id
-          ORDER BY m.created_at DESC, m.id DESC
-          LIMIT 1
-        )
+        ON latest_message.id = ${latestMessage('id', 'c.id')}
       WHERE c.type IN ('text', 'rss')
       ORDER BY c.position ASC
     `,
@@ -1681,19 +1676,13 @@ export const getChannelUnreadStatesForUser = async (userId: string): Promise<Cha
   );
 };
 
-export const deleteMessagesByUser = async (userId: string, mode: MessageDeleteMode, hours?: number): Promise<void> => {
-  if (mode === 'all') {
-    await dbRun('DELETE FROM messages WHERE user_id = ?', [userId]);
-    return;
-  }
-
+export const deleteMessagesByUser = async (userId: string, mode: MessageDeleteMode, hours?: number) => {
+  if (mode === 'all') return deleteMessagesWhere('user_id = ?', [userId]);
   if (mode === 'hours') {
     const normalizedHours = Math.max(1, Math.floor(hours || 0));
-    await dbRun(
-      "DELETE FROM messages WHERE user_id = ? AND created_at >= datetime('now', ?)",
-      [userId, `-${normalizedHours} hours`]
-    );
+    return deleteMessagesWhere("user_id = ? AND created_at >= datetime('now', ?)", [userId, `-${normalizedHours} hours`]);
   }
+  return [];
 };
 
 export const createModerationAction = async (input: {
@@ -1847,7 +1836,9 @@ export const getChannelMessages = async (
   const queryParams: Array<string | number> = [channel_id];
   let whereCursorClause = '';
   if (before) {
-    whereCursorClause = 'AND (created_at < ? OR (created_at = ? AND id < ?))';
+    // If the message at the cursor is gone, repeat its second: clients skip what they already have.
+    whereCursorClause = `AND (created_at < ? OR (created_at = ?
+      AND rowid < COALESCE((SELECT rowid FROM messages WHERE id = ?), 9223372036854775807)))`;
     queryParams.push(before.createdAt, before.createdAt, before.id);
   }
 
@@ -1859,7 +1850,7 @@ export const getChannelMessages = async (
       FROM messages
       WHERE channel_id = ?
       ${whereCursorClause}
-      ORDER BY created_at DESC, id DESC
+      ORDER BY created_at DESC, rowid DESC
       LIMIT ?
     `,
     queryParams
@@ -1872,15 +1863,17 @@ export const getChannelMessages = async (
   const messagesWithReactions = await enrichMessagesWithReactions(pageMessages);
   const persistedS3Config = await getPersistedS3ConfigForMessageSerialization();
   
-  // Fetch users for messages (could be done with a JOIN, but this is fine for now)
-  const messagesWithUsers: MessageWithUserAndEmbedData[] = [];
-  for (const msg of messagesWithReactions) {
-    const user = await getUserById(msg.user_id);
-    if (user) {
-      const resolvedUser = await resolveUserAvatarForClientWithCache(user, persistedS3Config, avatarUrlCache);
-      messagesWithUsers.push(await withMessageEmbeds({ ...msg, user: resolvedUser, reply_to_message: replyMap[msg.id] || null }));
-    }
-  }
+  const authorIds = [...new Set(messagesWithReactions.map(message => message.user_id))];
+  const authors = authorIds.length ? await dbAll<User>(
+    `SELECT ${userColumns} FROM users WHERE id IN (${authorIds.map(() => '?').join(',')})`, authorIds) : [];
+  const resolved = await Promise.all(authors.map(user => resolveUserAvatarForClientWithCache(user, persistedS3Config, avatarUrlCache)));
+  const server = await getServer();
+  // With roles, like live messages, so that names keep their colour after a reload.
+  const hydrated: User[] = server ? await hydrateUsersWithServerRoles(server.id, resolved) : resolved;
+  const users = new Map(hydrated.map(user => [user.id, user]));
+  const messagesWithUsers: MessageWithUserAndEmbedData[] = await Promise.all(messagesWithReactions
+    .filter(message => users.has(message.user_id))
+    .map(message => withMessageEmbeds({ ...message, user: users.get(message.user_id)!, reply_to_message: replyMap[message.id] || null })));
 
   return {
     messages: messagesWithUsers.reverse(), // Return in chronological order

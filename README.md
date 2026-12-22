@@ -227,7 +227,7 @@ Client scripts are defined in `client/package.json`:
 
 ## Releases and auto-updates
 
-Release builds of the desktop client update themselves from GitHub Releases. The auto-updater applies to the Windows NSIS release builds published by `.github/workflows/release.yml`; non-Windows CI artifacts from `tauri-client-build.yml` are not part of the auto-update feed. On start and then every six hours they check `https://github.com/tall1on/roguecord/releases/latest/download/latest.json`, download the signed NSIS installer when a newer version is published, install it in quiet mode, and relaunch. Check results and failures are appended to `%LOCALAPPDATA%\com.roguecord.client\logs\updater.log` (under the app log directory), so problems are visible even though release builds have no console.
+Release builds of the desktop client update themselves from GitHub Releases. The auto-updater applies to the Windows NSIS release builds published by `.github/workflows/release.yml`; non-Windows CI artifacts from `tauri-client-build.yml` are not part of the auto-update feed. On start and then every six hours they check `https://github.com/tall1on/roguecord/releases/latest/download/latest.json`, download the signed NSIS installer when a newer version is published, wait until the app is neither in use, uploading nor in a call, install it in quiet mode, and relaunch. Check results and failures are appended to `%LOCALAPPDATA%\com.roguecord.client\logs\updater.log` (under the app log directory), so problems are visible even though release builds have no console.
 
 Debug builds skip update checks unless `ROGUECORD_UPDATE_CHECK` is set (for example `ROGUECORD_UPDATE_CHECK=1`). `ROGUECORD_UPDATE_INTERVAL_SECS` overrides the check interval in seconds. The updater endpoint and public key live in `client/tauri/tauri.conf.json` (and `client/tauri/tauri.conf.cachyos.json`); the public key matches Clubify's updater keypair.
 
@@ -262,6 +262,23 @@ All variables are optional and have safe code defaults. The defaults below are t
 | `MEDIASOUP_ANNOUNCED_IP` | Public IP/host that clients use to reach Mediasoup. | `127.0.0.1` |
 | `MEDIASOUP_LOG_LEVEL` | Mediasoup worker log level: `debug`, `warn`, `error`, or `none`. `debug` prints detailed ICE/DTLS/RTP logs. | `debug` |
 
+**Sign-in protection** (read in [`authKeys.ts`](server/src/authKeys.ts))
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `ROGUECORD_PUBLIC_HOSTS` | Comma-separated addresses people use to reach this server, e.g. `chat.example.com,203.0.113.7` (ports are ignored; localhost always works). When set, sign-ins through any other address are refused. | empty (every address) |
+| `ROGUECORD_ALLOW_LEGACY_LOGIN` | `1` also accepts sign-ins from app versions that do not name the server they sign in to. A hostile server can pass those on and act as that user here. | off |
+
+Sign-ins are signed for one server id and the address the app connected to. **Release the updated app before updating servers:** the updated app still works with older servers, but an updated server refuses older apps with "Update Roguecord to sign in to this server." If people cannot update in time, set `ROGUECORD_ALLOW_LEGACY_LOGIN=1` for the transition.
+
+The app remembers at which address it saw a server id and asks before signing in to the same id elsewhere. It cannot warn before it has seen the real server once; `ROGUECORD_PUBLIC_HOSTS` closes that gap.
+
+**Reverse proxy** (read in [`clientAddress.ts`](server/src/clientAddress.ts))
+
+| Variable | Description | Default |
+|----------|-------------|---------|
+| `TRUSTED_PROXIES` | Comma-separated IPs or CIDR ranges of your reverse proxy. Connections from them use the last `X-Forwarded-For` address for IP bans. Without it, everyone behind the proxy shares one address, so an IP ban locks everybody out. Never list addresses clients can connect from directly. | empty (Docker Compose trusts private ranges, because only its nginx can reach the server) |
+
 **Media / WebRTC bitrate** (all parsed as positive integers; invalid values log a warning and fall back to the default)
 
 | Variable | Description | Default |
@@ -282,7 +299,7 @@ All variables are optional and have safe code defaults. The defaults below are t
 | `TURN_URLS` | Comma-separated UDP-only TURN URLs, e.g. `turn:turn.example.com:3478?transport=udp`. When empty and `MEDIASOUP_ANNOUNCED_IP` is a public host/IP, defaults to `turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp`. Set `off` to disable TURN. Only `turn:` URLs with UDP transport are accepted; `turns:` and `transport=tcp` entries are ignored (no TCP fallback). | derived from `MEDIASOUP_ANNOUNCED_IP` |
 | `TURN_USERNAME` | TURN long-term credential username; must match `user=` in Coturn's config. | `roguecord` |
 | `TURN_PASSWORD` | TURN long-term credential password; must match `user=` in Coturn's config. | `change-me` |
-| `TURN_ICE_TRANSPORT_POLICY` | `relay` forces all media through Coturn; `all` prefers direct UDP and uses Coturn's UDP relay as fallback. | `relay` |
+| `TURN_ICE_TRANSPORT_POLICY` | `relay` forces all media through Coturn; `all` prefers direct UDP and uses Coturn's UDP relay as fallback. | `relay` when `TURN_URLS` is set, otherwise `all` |
 
 **RSS** (read in [`rssPolling.ts`](server/src/rssPolling.ts:227); not present in `.env.example`)
 
@@ -384,7 +401,7 @@ TURN_ICE_TRANSPORT_POLICY=relay
 - `TURN_URLS` accepts a comma-separated list of `turn:` URLs. Only UDP transport is allowed; `turns:` and `transport=tcp` entries are ignored.
 - When `TURN_URLS` is empty and `MEDIASOUP_ANNOUNCED_IP` is a public host/IP, the default URL is `turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp`. If Coturn runs on the same public host on port `3478`, no URL config is needed. Set `TURN_URLS` explicitly when Coturn is on another host/port, or `TURN_URLS=off` to disable TURN. Loopback announced addresses (`127.0.0.1`, `localhost`) do not auto-enable TURN.
 - `TURN_USERNAME` and `TURN_PASSWORD` default to `roguecord` / `change-me`, matching `coturn/turnserver.conf`. Change both together in production.
-- `TURN_ICE_TRANSPORT_POLICY=relay` (the default when TURN is configured) forces all media through Coturn. Set it to `all` to prefer direct UDP and fall back to Coturn's UDP relay.
+- `TURN_ICE_TRANSPORT_POLICY=relay` (the default when `TURN_URLS` is set) forces all media through Coturn. With only the derived default URL, the policy is `all`, so calls also work without Coturn. Set it to `all` to prefer direct UDP and fall back to Coturn's UDP relay.
 - `MEDIASOUP_ANNOUNCED_IP` must be reachable from the Coturn host (and from clients when the policy is `all`).
 - Restart the server. On startup it logs `TURN relay enabled (UDP only, policy=relay): ...` when TURN is active.
 
@@ -433,7 +450,7 @@ The HTTP/WS port (`1337`) and the WebRTC media range (`10000–10100`, UDP only)
 
 ### Prebuilt image (CI)
 
-The [`docker-publish`](.github/workflows/docker-publish.yml:1) workflow builds and pushes the image to **Docker Hub** **only when a new release/tag is published** (or via manual dispatch). Each release produces:
+The [`docker-publish`](.github/workflows/docker-publish.yml:1) workflow builds and pushes the image to **Docker Hub** **only when a new release is published** (the release workflow calls it), or via manual dispatch. Each release produces:
 
 ```
 <dockerhub-username>/roguecord-server:<tag>   # e.g. v1.2.3

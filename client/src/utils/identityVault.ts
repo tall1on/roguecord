@@ -153,8 +153,20 @@ export function useIdentityVault() {
     await ready;
     const next = await parseVault(text);
     await locked(async () => {
-      if (identityLoadError.value) raw = await read();
-      await save(next);
+      let unreadable = false;
+      if (identityLoadError.value) {
+        try { raw = await read(); } catch (error) {
+          if (!desktop) throw error;
+          unreadable = true;
+        }
+      }
+      if (unreadable) {
+        // For example after a Windows password reset. The app keeps the old file next to the new one.
+        const contents = JSON.stringify(next);
+        const { invoke } = await import('@tauri-apps/api/core');
+        await invoke('replace_identity_vault', { contents });
+        await adopt(next, contents);
+      } else await save(next);
       localStorage.removeItem('privateKey');
       localStorage.removeItem('publicKey');
     });
@@ -172,21 +184,29 @@ export function useIdentityVault() {
     const publicKey = current.publicKey;
     return {
       publicKey, previousKeyIds,
-      async respond({ challenge, previousKeyId }: { challenge: string; previousKeyId?: string }) {
+      // `address` must be what this app connected to, never something the server sent.
+      async respond({ challenge, previousKeyId, serverId }: { challenge: string; previousKeyId?: string; serverId?: string }, address: string) {
         if (typeof challenge !== 'string' || !/^[0-9a-f]{64}$/.test(challenge) || current !== vault?.current) {
           throw new Error('Invalid or expired identity challenge.');
         }
-        if (previousKeyId === undefined) return { signature: await sign(current, challenge) };
+        // Servers without an id predate bound proofs. Updated servers refuse the unbound form.
+        const host = serverId ? new URL(address).hostname : undefined;
+        if (previousKeyId === undefined) {
+          const proof = serverId ? JSON.stringify(['roguecord:auth:v2', host, serverId, challenge, publicKey]) : challenge;
+          return { host, signature: await sign(current, proof) };
+        }
         const old = previous[previousKeyIds.indexOf(previousKeyId)];
         if (!old) throw new Error('Server requested an unknown previous key.');
-        const proof = JSON.stringify(['roguecord:rotate:v1', challenge, previousKeyId, publicKey]);
-        return { signature: await sign(current, proof), previousSignature: await sign(old, proof) };
+        const proof = JSON.stringify(serverId
+          ? ['roguecord:rotate:v2', host, serverId, challenge, previousKeyId, publicKey]
+          : ['roguecord:rotate:v1', challenge, previousKeyId, publicKey]);
+        return { host, signature: await sign(current, proof), previousSignature: await sign(old, proof) };
       }
     };
   }
 
   return {
-    inboxKey: () => vault?.current,
+    inboxKeys: () => vault ?? undefined,
     identityInfo, identityLocation, identityLoadError, rotateIdentity, prepareAuthentication, importStoredIdentity,
     hasStoredIdentity: computed(() => !!identityInfo.value),
     canUpgradeIdentity: computed(() => !!identityInfo.value && identityInfo.value.algorithm !== latest),

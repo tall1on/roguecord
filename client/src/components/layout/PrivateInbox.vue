@@ -40,6 +40,15 @@ const draft = computed({
 })
 const names = computed(() => new Map(inbox.contacts.map(c => [c.id, c.name])))
 const name = (id: string, letter?: Letter) => id === me.value ? 'You' : names.value.get(id) || letter?.names[id] || id.slice(0, 10)
+// Names come from servers, so they can be wrong or taken by somebody else.
+const caution = (id: string) => {
+  const contact = inbox.contacts.find(c => c.id === id)
+  if (!contact) return ''
+  return [
+    ...contact.others.map(other => `Called “${other.name}” on ${other.server}.`),
+    ...(inbox.contacts.some(c => c.id !== id && c.name === contact.name) ? ['Somebody else has the same name. Compare the fingerprint.'] : [])
+  ].join(' ')
+}
 const title = (members: string[], letter?: Letter) => members.filter(id => id !== me.value).map(id => name(id, letter)).join(', ')
 const heading = computed(() => title(roster.value, latest.value))
 const people = computed(() => {
@@ -226,7 +235,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
               <label class="flex flex-1 min-w-0 gap-3 items-center cursor-pointer">
                 <input v-model="picked" type="checkbox" :value="peer.id" :disabled="picked.length >= 9 && !picked.includes(peer.id)" class="accent-indigo-500 size-4 shrink-0" />
                 <span class="avatar">{{ peer.name.charAt(0).toUpperCase() }}</span>
-                <span class="min-w-0"><bdi class="block font-semibold truncate">{{ peer.name }}</bdi><code class="block text-xs text-zinc-400 truncate" :title="peer.id">{{ peer.id.slice(0, 16) }}</code></span>
+                <span class="min-w-0"><bdi class="block font-semibold truncate">{{ peer.name }}</bdi><code class="block text-xs text-zinc-400 truncate" :title="peer.id">{{ peer.id.slice(0, 16) }}</code><span v-if="caution(peer.id)" class="block text-xs text-amber-300">{{ caution(peer.id) }}</span></span>
               </label>
               <button v-if="!picked.length" class="p-2.5 bg-zinc-950 rounded-full text-zinc-300 hover:text-indigo-300" :aria-label="`Message ${peer.name}`" :title="`Message ${peer.name}`" @click="start([peer.id])"><MessageSquare :size="17" /></button>
             </div>
@@ -281,6 +290,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
           <h3 class="uppercase tracking-wider font-bold text-zinc-400 text-[11px] mb-3">Participants ({{ roster.length }})</h3>
           <details v-for="peer in roster" :key="peer" class="py-2">
             <summary class="flex items-center gap-2 cursor-pointer text-zinc-300 hover:text-white"><span class="avatar">{{ name(peer, latest).charAt(0).toUpperCase() }}</span><span class="truncate">{{ name(peer, latest) }}</span></summary>
+            <p v-if="caution(peer)" class="mt-2 text-xs text-amber-300">{{ caution(peer) }}</p>
             <code class="block mt-2 text-xs text-indigo-300 break-all select-all">{{ peer }}</code>
           </details>
           <p class="mt-3 text-xs text-zinc-500">Select a participant to verify their identity fingerprint.</p>

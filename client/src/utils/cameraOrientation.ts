@@ -246,8 +246,6 @@ const createWorkerOrientationStream = (
   if (!canUseCameraWorker()) return null
   const sourceTrack = source.getVideoTracks()[0]
   if (!sourceTrack || sourceTrack.readyState !== 'live') return null
-  const initialProcessor = createTrackProcessor(sourceTrack)
-  if (!initialProcessor) return null
   const generator = createTrackGenerator()
   if (!generator) return null
 
@@ -987,7 +985,10 @@ export const createOrientationAwareStream = (
       if (!disposed) active?.pipeline.refresh()
     },
     replaceSource: (next: MediaStream) => {
-      if (!disposed) active?.pipeline.replaceSource(next)
+      if (disposed) return
+      // A later fallback must start from this camera, not from the ended one.
+      source = next
+      active?.pipeline.replaceSource(next)
     },
     dispose: () => {
       if (disposed) return

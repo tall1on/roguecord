@@ -1,15 +1,14 @@
 import { defineStore } from 'pinia';
 import { useIdentityVault } from '../utils/identityVault';
+import { forgetServerAddress, rememberServer, unexpectedAddress } from '../utils/knownServers';
 import { useInbox } from './inbox';
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { useWebRtcStore } from './webrtc';
 import { readStoredAvatar, readStoredDriverAvatar, removeLegacyStoredAvatar, saveStoredAvatar, saveStoredDriverAvatar } from '../utils/avatarStorage';
 import { cacheServerIcon, getCachedServerIcon, removeCachedServerIcon } from '../utils/serverIconCache';
 import {
-  blobToBase64,
   buildRawJsonMessage,
-  decodeBase64ToArrayBuffer,
-  stringifyRawJson
+  decodeBase64ToArrayBuffer
 } from '../utils/uploadWorkerClient';
 import {
   ADMIN_ROLE_KEY,
@@ -521,7 +520,9 @@ export const useChatStore = defineStore('chat', () => {
     pendingMessageUploadProgress.value = null;
   };
 
-  const MAX_UPLOAD_CHUNK_SIZE_BYTES = 8 * 1024 * 1024;
+  // Small enough that a slow connection can still answer pings and confirm chunks in time.
+  const MAX_UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024;
+  const UPLOAD_ACK_TIMEOUT_MS = 120_000;
   const normalizeUploadChunkSize = (sizeBytes: number) => {
     const boundedSize = Math.min(sizeBytes > 0 ? sizeBytes : MAX_UPLOAD_CHUNK_SIZE_BYTES, MAX_UPLOAD_CHUNK_SIZE_BYTES);
     return Math.max(3, Math.floor(boundedSize / 3) * 3);
@@ -770,28 +771,6 @@ export const useChatStore = defineStore('chat', () => {
     });
   };
 
-  const readFileAsDataBase64WithProgress = async (file: File, onProgress?: (loadedBytes: number, totalBytes: number) => void) => {
-    const parts: string[] = [];
-    let offset = 0;
-
-    while (offset < file.size) {
-      const end = Math.min(offset + uploadChunkSizeBytes, file.size);
-      const chunk = file.slice(offset, end);
-      let dataBase64: string;
-      try {
-        dataBase64 = await blobToBase64(chunk);
-      } catch {
-        const arrayBuffer = await readBlobAsArrayBuffer(chunk);
-        dataBase64 = arrayBufferToBase64(arrayBuffer);
-      }
-      parts.push(dataBase64);
-      offset = end;
-      onProgress?.(offset, file.size);
-    }
-
-    return parts.join('');
-  };
-
   const buildUploadChunkRawMessage = async (
     messageType: 'upload_file_chunk' | 'drive_recording_chunk',
     uploadId: string,
@@ -831,6 +810,7 @@ export const useChatStore = defineStore('chat', () => {
           window.clearTimeout(timeout);
           timeout = null;
         }
+        stopWatching();
         removeMessageListener(listener);
       };
 
@@ -863,6 +843,8 @@ export const useChatStore = defineStore('chat', () => {
 
       addMessageListener(listener);
 
+      const stopWatching = watch(ws, () => fail(new Error('Connection lost')), { flush: 'sync' });
+
       cancelWait = (reason?: unknown) => {
         const error = reason instanceof Error
           ? reason
@@ -883,14 +865,18 @@ export const useChatStore = defineStore('chat', () => {
     throw error;
   };
 
+  type UploadedFile = { uploadId: string; multiple: boolean };
+
+  // An error belongs to an upload if it names it. Older servers never do, so there any error counts.
+  const isUploadError = (message: any, upload: UploadedFile) => message?.type === 'error'
+    && (message.payload?.upload_id === upload.uploadId || (!upload.multiple && !message.payload?.upload_id));
+
   const uploadFileOverWebSocket = async (input: {
     kind: 'message_attachment' | 'folder_file';
     channelId: string;
     file: File;
     onProgress?: (loadedBytes: number, totalBytes: number) => void;
-    content?: string;
-    replyToMessageId?: string | null;
-  }) => {
+  }): Promise<UploadedFile> => {
     if (!isSocketOpen()) {
       throw new Error('WebSocket not connected');
     }
@@ -903,7 +889,7 @@ export const useChatStore = defineStore('chat', () => {
 
     const readyPromise = waitForSocketMessage((message) => {
       if (message?.type === 'file_upload_ready' && message?.payload?.channel_id === input.channelId) {
-        return message.payload as { upload_id: string; chunk_size_bytes?: number };
+        return message.payload as { upload_id: string; chunk_size_bytes?: number; multiple?: boolean };
       }
       if (message?.type === 'error') {
         throw makeUploadError(message?.payload, 'Upload initialization failed');
@@ -923,6 +909,7 @@ export const useChatStore = defineStore('chat', () => {
 
     const ready = await readyPromise;
     const uploadId = ready.upload_id;
+    const upload: UploadedFile = { uploadId, multiple: ready.multiple === true };
     const chunkSize = typeof ready.chunk_size_bytes === 'number' && ready.chunk_size_bytes > 0
       ? normalizeUploadChunkSize(ready.chunk_size_bytes)
       : uploadChunkSizeBytes;
@@ -947,11 +934,11 @@ export const useChatStore = defineStore('chat', () => {
         if (message?.type === 'file_upload_chunk_ack' && message?.payload?.upload_id === uploadId) {
           return message.payload as { received_bytes: number };
         }
-        if (message?.type === 'error') {
+        if (isUploadError(message, upload)) {
           throw makeUploadError(message?.payload, 'Upload chunk failed');
         }
         return null;
-      });
+      }, UPLOAD_ACK_TIMEOUT_MS);
 
       if (!sendRaw(rawMessage)) {
         return await failSocketWait(ackPromise, new Error('WebSocket not connected'));
@@ -962,13 +949,26 @@ export const useChatStore = defineStore('chat', () => {
       input.onProgress?.(offset, input.file.size);
     }
 
-    if (!send('complete_file_upload', {
-      upload_id: uploadId,
-      content: input.content,
-      reply_to_message_id: input.replyToMessageId || null
-    })) {
-      throw new Error('WebSocket not connected');
-    }
+    return upload;
+  };
+
+  const completeUploads = async (uploads: UploadedFile[], content?: string, replyToMessageId?: string | null) => {
+    const upload = uploads[0]!;
+    // Copying large files to S3 can take the server a while.
+    const completed = upload.multiple ? waitForSocketMessage((message) => {
+      if (isUploadError(message, upload)) throw new Error(message.payload?.message || 'Upload failed');
+      return message?.type === 'file_upload_completed' && message.payload?.upload_id === upload.uploadId ? true : null;
+    }, 10 * 60_000) : null;
+    const sent = send('complete_file_upload', {
+      upload_id: upload.uploadId,
+      ...(uploads.length > 1 ? { upload_ids: uploads.map(({ uploadId }) => uploadId) } : {}),
+      content,
+      reply_to_message_id: replyToMessageId || null
+    });
+    if (sent) return void await completed;
+    const error = new Error('WebSocket not connected');
+    if (completed) await failSocketWait(completed, error);
+    throw error;
   };
 
   const uploadTrackRecording = async (input: {
@@ -1038,7 +1038,7 @@ export const useChatStore = defineStore('chat', () => {
           throw makeRecordingError(message.payload, 'Recording upload chunk failed');
         }
         return null;
-      });
+      }, UPLOAD_ACK_TIMEOUT_MS);
 
       if (!sendRaw(rawMessage)) {
         return await failSocketWait(ackPromise, new Error('WebSocket not connected'));
@@ -1058,7 +1058,7 @@ export const useChatStore = defineStore('chat', () => {
         throw makeRecordingError(message.payload, 'Recording upload failed');
       }
       return null;
-    });
+    }, UPLOAD_ACK_TIMEOUT_MS);
 
     if (!send('drive_recording_complete', { upload_id: uploadId, duration_ms: input.durationMs })) {
       return await failSocketWait(savedPromise, new Error('WebSocket not connected'));
@@ -1330,7 +1330,10 @@ export const useChatStore = defineStore('chat', () => {
 
   const removeSavedConnection = (id: string) => {
     const removed = savedConnections.value.find(c => c.id === id);
-    if (removed) inbox.leave(removed.address);
+    if (removed) {
+      inbox.leave(removed.address);
+      forgetServerAddress(removed.address);
+    }
     savedConnections.value = savedConnections.value.filter(c => c.id !== id);
     localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
     
@@ -1340,8 +1343,8 @@ export const useChatStore = defineStore('chat', () => {
     }
   };
 
-  const { prepareAuthentication, inboxKey, ...identity } = useIdentityVault();
-  const inbox = useInbox(identity.identityInfo, inboxKey, ws, () => playNewMessageNotificationSound());
+  const { prepareAuthentication, inboxKeys, ...identity } = useIdentityVault();
+  const inbox = useInbox(identity.identityInfo, inboxKeys, ws, () => playNewMessageNotificationSound());
   const pendingAuth = new WeakMap<WebSocket, Awaited<ReturnType<typeof prepareAuthentication>>>();
 
   const scheduleReconnect = (url: string) => {
@@ -1360,6 +1363,8 @@ export const useChatStore = defineStore('chat', () => {
       connect(url, false); 
     }, delay);
   };
+
+  let connectedUrl: string | null = null;
 
   const connect = (address?: string, isAutoStartup: boolean = false) => {
     isIntentionalDisconnect = false;
@@ -1384,10 +1389,11 @@ export const useChatStore = defineStore('chat', () => {
 
     wsUrl = normalizeServerAddress(wsUrl);
 
-    if (ws.value) {
-      if (ws.value.url === wsUrl) return;
-      disconnect();
-    }
+    // Browsers add a slash to ws.url, so compare what we asked for.
+    if (ws.value && connectedUrl === wsUrl && (currentUser.value || isConnecting.value || isAuthPending.value)) return;
+    // While reconnecting there is no socket, but the state still belongs to the previous server.
+    if (ws.value || (connectedUrl && connectedUrl !== wsUrl)) disconnect();
+    connectedUrl = wsUrl;
     
     isIntentionalDisconnect = false;
     lastDisconnectWasIntentional.value = false;
@@ -1496,13 +1502,21 @@ export const useChatStore = defineStore('chat', () => {
 
         if (!send('ping', {})) return;
 
-        pongTimeout = window.setTimeout(() => {
+        let unsent = socket.bufferedAmount;
+        const onTimeout = () => {
           pongTimeout = null;
           if (ws.value !== socket || socket.readyState !== WebSocket.OPEN) return;
           if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+          // The ping waits behind an upload. As long as that moves, the connection works.
+          if (socket.bufferedAmount > 0 && socket.bufferedAmount < unsent) {
+            unsent = socket.bufferedAmount;
+            pongTimeout = window.setTimeout(onTimeout, PONG_TIMEOUT_MS);
+            return;
+          }
           console.warn('WebSocket pong timeout, reconnecting...');
           socket.close();
-        }, PONG_TIMEOUT_MS);
+        };
+        pongTimeout = window.setTimeout(onTimeout, PONG_TIMEOUT_MS);
       }, PING_INTERVAL_MS);
     };
     
@@ -1556,6 +1570,7 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const disconnect = () => {
+    connectedUrl = null;
     isIntentionalDisconnect = true;
     lastDisconnectWasIntentional.value = true;
     isAuthPending.value = false;
@@ -1686,7 +1701,10 @@ export const useChatStore = defineStore('chat', () => {
     }
 
     const currentConnection = savedConnections.value.find((c) => c.id === removedConnectionId);
-    if (currentConnection) inbox.leave(currentConnection.address);
+    if (currentConnection) {
+      inbox.leave(currentConnection.address);
+      forgetServerAddress(currentConnection.address);
+    }
     removeCachedServerIcon(removedConnectionId);
     savedConnections.value = savedConnections.value.filter((c) => c.id !== removedConnectionId);
     localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
@@ -1720,6 +1738,9 @@ export const useChatStore = defineStore('chat', () => {
     oldestMessageId: null,
     initialized: false
   });
+
+  /** Per channel whose newest page is on its way: messages that were added (true) or deleted (false) meanwhile. */
+  const changedWhileLoading = new Map<string, Map<string, boolean>>();
 
   const ensureMessagePageState = (channelId: string): ChannelMessagePageState => {
     if (!messagePageState.value[channelId]) {
@@ -1762,6 +1783,7 @@ export const useChatStore = defineStore('chat', () => {
       return;
     }
 
+    changedWhileLoading.get(channelId)?.set(messageId, false);
     const existingMessages = messages.value[channelId];
     if (!existingMessages?.length) {
       return;
@@ -1890,8 +1912,18 @@ export const useChatStore = defineStore('chat', () => {
         if (!socket || !auth || !isAuthPending.value) break;
         pendingAuth.delete(socket);
         try {
-          const response = await auth.respond(payload);
-          if (ws.value === socket) send('auth:response', response);
+          const serverId = typeof payload.serverId === 'string' ? payload.serverId : '';
+          const known = serverId ? unexpectedAddress(serverId, socket.url) : null;
+          if (known && !window.confirm(`${new URL(socket.url).host} says it is the server you already use at ${known.join(', ')}.\n\nOnly continue if you know that this server has a second address or has moved. Otherwise someone may be trying to sign in there as you.`)) {
+            isAuthPending.value = false;
+            isConnecting.value = false;
+            lastError.value = 'Sign-in cancelled: this server uses the identity of another server you know.';
+            break;
+          }
+          const response = await auth.respond(payload, socket.url);
+          if (ws.value !== socket) break;
+          if (serverId) rememberServer(serverId, socket.url);
+          send('auth:response', response);
         } catch {
           if (ws.value !== socket) break;
           isAuthPending.value = false;
@@ -2340,7 +2372,12 @@ export const useChatStore = defineStore('chat', () => {
 
           messages.value[channelId] = merged;
         } else {
-          messages.value[channelId] = incomingMessages;
+          // Messages that arrived while the server was still preparing this page are newer than it.
+          const listed = new Set(incomingMessages.map((message) => message.id));
+          const changed = changedWhileLoading.get(channelId);
+          messages.value[channelId] = [...incomingMessages.filter((message) => changed?.get(message.id) !== false),
+            ...(messages.value[channelId] || []).filter((message) => changed?.get(message.id) && !listed.has(message.id))];
+          changedWhileLoading.delete(channelId);
         }
 
         pageState.hasMore = payload.has_more === true;
@@ -2362,7 +2399,12 @@ export const useChatStore = defineStore('chat', () => {
           messages.value[msg.channel_id] = [];
         }
         if (!alreadyPresent) {
-          messages.value[msg.channel_id]?.push(msg);
+          // A message whose link preview took longer can arrive after a newer one.
+          const list = messages.value[msg.channel_id]!;
+          let index = list.length;
+          while (index > 0 && list[index - 1]!.created_at > msg.created_at) index--;
+          list.splice(index, 0, msg);
+          changedWhileLoading.get(msg.channel_id)?.set(msg.id, true);
           if (msg.user_id !== currentUser.value?.id) {
             playNewMessageNotificationSound();
           }
@@ -2438,16 +2480,6 @@ export const useChatStore = defineStore('chat', () => {
 
   const send = (type: string, payload: any = {}): boolean => {
     return sendRaw(JSON.stringify({ type, payload }));
-  };
-
-  const sendSerializedMessage = async (type: string, payload: Record<string, unknown>) => {
-    let rawMessage: string;
-    try {
-      rawMessage = await stringifyRawJson({ type, payload });
-    } catch {
-      rawMessage = JSON.stringify({ type, payload });
-    }
-    return sendRaw(rawMessage);
   };
 
   const authenticate = async (username: string) => {
@@ -2733,12 +2765,14 @@ export const useChatStore = defineStore('chat', () => {
     });
   };
 
-  const assignMemberRoles = (serverId: string, userId: string, roleIds: string[]) => {
-    send('assign_member_roles', {
-      serverId,
-      userId,
-      roleIds
-    });
+  /** Resolves when the server has applied the roles. It replaces all of them, so changes must not overlap. */
+  const assignMemberRoles = async (serverId: string, userId: string, roleIds: string[]) => {
+    const applied = waitForSocketMessage((message) => {
+      if (message?.type === 'error') throw new Error(message.payload?.message || 'Could not change the roles');
+      return message?.type === 'member_roles_updated' && message.payload?.user?.id === userId ? true : null;
+    }, 10_000);
+    if (!send('assign_member_roles', { serverId, userId, roleIds })) await failSocketWait(applied, new Error('Not connected'));
+    await applied;
   };
 
   const updateServerRoles = async (roles: ServerRoleFormInput[]) => {
@@ -2795,6 +2829,7 @@ export const useChatStore = defineStore('chat', () => {
   const getMessages = (channel_id: string) => {
     const pageState = ensureMessagePageState(channel_id);
     pageState.isLoading = true;
+    changedWhileLoading.set(channel_id, new Map());
     send('get_messages', { channel_id });
   };
 
@@ -2832,7 +2867,7 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const sendMessage = (channel_id: string, content: string, reply_to_message_id?: string | null) => {
-    send('send_message', { channel_id, content, reply_to_message_id: reply_to_message_id || null });
+    return send('send_message', { channel_id, content, reply_to_message_id: reply_to_message_id || null });
   };
 
   const deleteMessage = (channel_id: string, message_id: string) => {
@@ -2855,64 +2890,30 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const sendMessageWithAttachments = async (channel_id: string, content: string, files: File[], reply_to_message_id?: string | null) => {
-    const initialProgress = files.map((file) => ({
-      fileName: file.name,
-      loadedBytes: 0,
-      totalBytes: file.size
-    }));
-    setPendingMessageUploadProgress(initialProgress);
-
+    const progress = files.map((file) => ({ fileName: file.name, loadedBytes: 0, totalBytes: file.size }));
+    setPendingMessageUploadProgress(progress);
+    const uploads: UploadedFile[] = [];
     try {
-      if (files.length === 1) {
-        const [file] = files;
-        if (!file) {
-          return;
-        }
-        await uploadFileOverWebSocket({
+      for (const [index, file] of files.entries()) {
+        const upload = await uploadFileOverWebSocket({
           kind: 'message_attachment',
           channelId: channel_id,
           file,
-          content,
-          replyToMessageId: reply_to_message_id || null,
-          onProgress: (loadedBytes, totalBytes) => {
-            const currentProgress = pendingMessageUploadProgress.value || initialProgress;
-            const nextProgress = currentProgress.map((entry, entryIndex) => entryIndex === 0
-              ? { fileName: file.name, loadedBytes, totalBytes }
-              : entry);
-            setPendingMessageUploadProgress(nextProgress);
+          onProgress: (loadedBytes) => {
+            progress[index]!.loadedBytes = loadedBytes;
+            setPendingMessageUploadProgress(progress.map((entry) => ({ ...entry })));
           }
         });
-      } else {
-        const attachments = await Promise.all(files.map(async (file, index) => {
-          const dataBase64 = await readFileAsDataBase64WithProgress(file, (loadedBytes, totalBytes) => {
-            const currentProgress = pendingMessageUploadProgress.value || initialProgress;
-            const nextProgress = currentProgress.map((entry, entryIndex) => entryIndex === index
-              ? {
-                  fileName: file.name,
-                  loadedBytes,
-                  totalBytes
-                }
-              : entry);
-            setPendingMessageUploadProgress(nextProgress);
-          });
-
-          return {
-            file_name: file.name,
-            mime_type: file.type || 'application/octet-stream',
-            data_base64: dataBase64
-          };
-        }));
-
-        await sendSerializedMessage('send_message', {
-          channel_id,
-          content,
-          attachments,
-          reply_to_message_id: reply_to_message_id || null
-        });
+        // Older servers can only attach one file to a message.
+        if (upload.multiple) uploads.push(upload);
+        else await completeUploads([upload], index ? '' : content, index ? null : reply_to_message_id);
       }
+      if (uploads.length) await completeUploads(uploads, content, reply_to_message_id);
     } catch (error) {
-      clearPendingMessageUploadProgress();
+      for (const { uploadId } of uploads) send('abort_file_upload', { upload_id: uploadId });
       throw error;
+    } finally {
+      clearPendingMessageUploadProgress();
     }
   };
 
@@ -3008,11 +3009,7 @@ export const useChatStore = defineStore('chat', () => {
     if (blockedExtension) {
       throw new Error(`Upload blocked: .${blockedExtension} files are not allowed in folder channels.`);
     }
-    await uploadFileOverWebSocket({
-      kind: 'folder_file',
-      channelId: channel_id,
-      file
-    });
+    await completeUploads([await uploadFileOverWebSocket({ kind: 'folder_file', channelId: channel_id, file })]);
   };
 
   const downloadFolderFile = (channel_id: string, file_id: string) => {

@@ -25,6 +25,7 @@ test('startup waits for schema before listening and never logs GPS payloads', as
     dotenv: { config: () => {} },
     './db': { databaseReady: () => channelsSchemaReady, dataDir: process.cwd() },
     './mediasoup': { logMediasoupNetworkConfig: async () => {} },
+    './clientAddress': { clientAddress: () => '127.0.0.1' },
     './turn': { getClientIceConfig: () => ({}) },
     './turnProbe': { probeTurnServerConfig: async () => {} },
     './ws/connectionManager': { connectionManager: { addClient: (ws: EventEmitter) => ({ ws, userId: 'user', isAlive: true }) } },

@@ -1,7 +1,9 @@
-import { checkBundle, createMailbox, randomId, verifyPrekey, type Bundle, type Stock } from '../utils/inboxCrypto';
-import { openRatchet, type Changes, type Envelope } from '../utils/inboxRatchet';
+import type { Key } from '../utils/identityVault';
+import { checkBundle, createMailbox, identityId, randomId, verifyPrekey, type Bundle, type Stock } from '../utils/inboxCrypto';
+import { openRatchet, readHistory, type Changes, type Envelope } from '../utils/inboxRatchet';
 
-export type Contact = { id: string; name: string };
+/** `others` lists servers that call this person something else than we first learned. */
+export type Contact = { id: string; name: string; others: { name: string; server: string }[] };
 type Delivery = { state: string };
 type Copy = Delivery & { device: string; route?: string };
 import { validContent } from '../utils/inboxContent';
@@ -11,6 +13,8 @@ export type Letter = {
   id: string; sender: string; members: string[]; names: Record<string, string>; text: string;
   time: number; read: boolean; delivery: Record<string, Delivery>; receipt?: string;
   copies?: Record<string, Copy[]>;
+  /** Sent while no server could tell us about the user's other devices. */
+  unsynced?: boolean;
 };
 type Route = {
   url: string; socket: WebSocket; members: Map<string, string>;
@@ -22,8 +26,12 @@ const routes = new Map<string, Route>();
 const enrolled = new Set<string>();
 const leaving = new Set<string>();
 const keys = new Map<string, Bundle>();
+/** The name we first learned for each person, and from where. Only that server may change it. */
+let pins: Record<string, { name: string; url: string }> = {};
 const history = new Map<string, Letter>();
 const receipts = new Map<string, Letter>();
+// Waiting until the page has checked that the server is the one we know at this address.
+const challenges = new Map<string, { nonce: string; serverId?: string }>();
 let mailbox: Awaited<ReturnType<typeof createMailbox>>;
 let ratchet: Awaited<ReturnType<typeof openRatchet>>;
 const outbox = (peer: string, id: string) => `out:${peer}:${id}`;
@@ -45,11 +53,63 @@ async function save(letter: Letter, changes: Changes = new Map()) {
   post('letter', letter);
 }
 function contacts() {
-  const all = new Map<string, string>();
+  const all = new Map<string, Contact>();
+  let changed = false;
   for (const route of routes.values()) for (const [id, name] of route.members) {
-    if (id !== mailbox.id) all.set(id, name);
+    if (id === mailbox.id || pins[id]?.name === name || (pins[id] && pins[id].url !== route.url)) continue;
+    pins[id] = { name, url: route.url };
+    changed = true;
   }
-  post('contacts', Array.from(all, ([id, name]) => ({ id, name })).sort((a, b) => a.name.localeCompare(b.name)));
+  for (const route of routes.values()) for (const [id, name] of route.members) {
+    if (id === mailbox.id) continue;
+    if (!all.has(id)) all.set(id, { id, name: pins[id].name, others: [] });
+    if (pins[id].name !== name) all.get(id)!.others.push({ name, server: new URL(route.url).host });
+  }
+  post('contacts', [...all.values()].sort((a, b) => a.name.localeCompare(b.name)));
+  if (changed) enqueue(() => ratchet.commit(new Map([['names', pins]])));
+}
+const online = () => [...routes.values()].some(route => route.devices.get(mailbox.id)?.has(ratchet.device));
+const failed = (state: string) => !['Pending', 'Accepted', 'Delivered', 'Read'].includes(state);
+const firstRetry = 30_000;
+let retryDelay = firstRetry;
+let retryTimer: ReturnType<typeof setTimeout> | undefined;
+/** A full inbox empties when its owner comes online, which nobody tells us. */
+function retryLater() {
+  retryTimer ??= setTimeout(() => {
+    retryTimer = undefined;
+    retryDelay = Math.min(retryDelay * 2, 15 * 60_000);
+    enqueue(async () => {
+      for (const letter of history.values()) for (const [peer, copies] of Object.entries(letter.copies ?? {})) {
+        for (const copy of copies) {
+          if (failed(copy.state) && [...routes.values()].some(r => r.devices.get(peer)?.has(copy.device))) await dispatch(letter, peer, copy);
+        }
+      }
+    });
+  }, retryDelay);
+}
+/** Brings the conversations along when the user changed their identity key. */
+async function importHistory(previous: Key[]) {
+  const done = new Set<string>();
+  for (const key of previous) {
+    const id = await identityId(key);
+    if (done.has(id) || await ratchet.load(`imported:${id}`)) continue;
+    let old: Awaited<ReturnType<typeof createMailbox>> | undefined;
+    const found = await readHistory(id, async (name, value) => (old ??= await createMailbox(key)).load(name, value));
+    for (const included of found.imported) done.add(included);
+    const own = (member: string) => member === id ? mailbox.id : member;
+    const letters = (found.letters as Letter[]).map(({ copies: _copies, receipt: _receipt, ...letter }): Letter => ({
+      ...letter, sender: own(letter.sender), members: letter.members.map(own).sort(),
+      names: Object.fromEntries(Object.entries(letter.names).map(([member, name]) => [own(member), name]))
+    })).filter(letter => !history.has(`${letter.sender}:${letter.id}`));
+    pins = { ...(found.names as typeof pins | undefined), ...pins };
+    for (let i = 0; i < letters.length; i += 100) {
+      await ratchet.commit(new Map(), letters.slice(i, i + 100).map(value => ({ name: `${value.sender}:${value.id}`, value })));
+    }
+    for (const letter of letters) index(letter);
+    // Kept, so that conversations deleted from now on do not come back.
+    await ratchet.commit(new Map<string, unknown>([['names', pins], [`imported:${id}`, true],
+      ...found.imported.map((included): [string, unknown] => [`imported:${included}`, true])]));
+  }
 }
 function send(route: Route, type: string, payload = {}) {
   if (route.socket.readyState !== WebSocket.OPEN) throw new Error('Offline');
@@ -93,7 +153,7 @@ async function dispatch(letter: Letter, peer: string, retry?: Copy) {
   const receipt = letter.sender !== mailbox.id;
   const id = receipt ? letter.receipt! : letter.id;
   const content = receipt ? { kind: letter.read ? 'Read' : 'Delivered', ref: letter.id }
-    : { kind: 'text', members: letter.members, text: letter.text, image: letter.image };
+    : { kind: 'text', members: letter.members, text: letter.text, image: letter.image, time: letter.time };
   const targets = new Map<string, Route[]>();
   for (const route of routes.values()) {
     if (!route.members.has(peer) || !route.devices.get(mailbox.id)?.has(ratchet.device)) continue;
@@ -107,14 +167,20 @@ async function dispatch(letter: Letter, peer: string, retry?: Copy) {
   if (!retry) for (const device of targets.keys()) {
     if (!copies.some(c => c.device === device)) copies.push({ device, state: 'Pending' });
   }
+  const unsynced = peer === mailbox.id && !retry && !online();
   if (!copies.length) {
+    delete letter.copies[peer];
     if (letter.delivery[peer]) {
       letter.delivery[peer] = { state: [...routes.values()].some(r => r.members.has(peer))
-        ? 'Waiting for a secure device' : 'No route to user' };
+        ? 'Waiting for a secure device' : online() ? 'No route to user' : 'Pending' };
+      await save(letter);
+    } else if (peer === mailbox.id && unsynced !== !!letter.unsynced) {
+      letter.unsynced = unsynced;
       await save(letter);
     }
     return;
   }
+  if (peer === mailbox.id && !retry) letter.unsynced = unsynced;
   const legacy = outbox(peer, id);
   const previous = await ratchet.load<Envelope>(legacy);
   for (const copy of retry ? [retry] : copies) {
@@ -155,6 +221,7 @@ async function dispatch(letter: Letter, peer: string, retry?: Copy) {
     if (copy.state !== 'Pending') {
       summarize(letter, peer);
       await save(letter);
+      if (targets.has(device)) retryLater();
     }
   }
 }
@@ -166,9 +233,12 @@ async function receive(route: Route, sender: string, id: string, body: string) {
   };
   const seen = `seen:${sender}:${id}`;
   if (await ratchet.load(seen)) return ack();
+  let frame;
+  // Not signed by its sender, so no device can ever read it. Drop it instead of keeping it queued.
+  try { frame = await mailbox.open(key, id, body); } catch { return ack(); }
   let result;
   try {
-    result = await ratchet.incoming(sender, id, await mailbox.open(key, id, body));
+    result = await ratchet.incoming(sender, id, frame);
   } catch {
     post('error', 'A private message could not be verified on this device. No delivery receipt was sent.');
     return;
@@ -177,11 +247,13 @@ async function receive(route: Route, sender: string, id: string, body: string) {
   changes.set(seen, true);
   if (data?.kind === 'text') {
     const { members, text, image } = data;
+    // The sender's clock may be wrong, but nothing was sent in the future.
+    const time = Number.isSafeInteger(data.time) && data.time > 0 ? Math.min(data.time, Date.now()) : Date.now();
     if (!Array.isArray(members) || members.length > 10 || !members.every(valid) || !members.includes(sender)
       || !members.includes(mailbox.id) || new Set(members).size !== members.length
       || !validContent(text, image)) return ack();
     const existing = history.get(`${sender}:${id}`);
-    const letter = existing ?? makeLetter(sender, id, members, text, image);
+    const letter = existing ?? makeLetter(sender, id, members, text, image, time);
     // A sent copy from another local device is already read and needs no receipt.
     if (sender === mailbox.id) {
       await save(letter, changes);
@@ -211,13 +283,13 @@ async function receive(route: Route, sender: string, id: string, body: string) {
   await ratchet.commit(changes);
   ack();
 }
-function makeLetter(sender: string, id: string, members: string[], text: string, image?: string): Letter {
+function makeLetter(sender: string, id: string, members: string[], text: string, image?: string, time = Date.now()): Letter {
   const names: Record<string, string> = {};
-  for (const peer of members) for (const route of routes.values()) {
-    const name = route.members.get(peer);
+  for (const peer of members) {
+    const name = pins[peer]?.name ?? [...routes.values()].map(route => route.members.get(peer)).find(Boolean);
     if (name) names[peer] = name;
   }
-  return { sender, id, members: members.sort(), names, text, image, time: Date.now(), read: sender === mailbox.id,
+  return { sender, id, members: members.sort(), names, text, image, time, read: sender === mailbox.id,
     receipt: sender === mailbox.id ? undefined : randomId(), delivery: {} };
 }
 async function status(route: Route, p: any) {
@@ -229,13 +301,19 @@ async function status(route: Route, p: any) {
   const copy = copies?.find(c => c.device === p.device || (!p.device && c.route === route.url));
   if (!letter || !copies || !copy || copy.route !== route.url || copy.state !== 'Pending') return;
   if (p.error === 'No route to user') {
-    route.members.delete(p.peer);
-    route.devices.delete(p.peer);
-    contacts();
+    // Perhaps only this device is gone.
+    const devices = route.devices.get(p.peer);
+    devices?.delete(copy.device);
+    if (!devices?.size) {
+      route.members.delete(p.peer);
+      route.devices.delete(p.peer);
+      contacts();
+    }
     return dispatch(letter, p.peer, copy);
   }
   const accepted = p.accepted === true || (!p.error && Number.isFinite(p.expires));
   copy.state = accepted ? 'Accepted' : 'Inbox full';
+  if (!accepted) retryLater();
   summarize(letter, p.peer);
   const changes: Changes = new Map();
   const delivered = ['Delivered', 'Read'].includes(letter.delivery[p.peer]?.state);
@@ -256,7 +334,7 @@ async function refresh(route: Route, removed?: string, published?: string) {
   for (const letter of history.values()) {
     for (const [peer, copies] of Object.entries(letter.copies ?? {})) {
       for (const copy of copies) {
-        if ((copy.state === 'Waiting for a secure device' || (copy.state === 'Pending' && !copy.route))
+        if ((failed(copy.state) || (copy.state === 'Pending' && !copy.route))
           && route.devices.get(peer)?.has(copy.device)
           && (!published || published === peer)) {
           await dispatch(letter, peer, copy);
@@ -274,6 +352,7 @@ async function refresh(route: Route, removed?: string, published?: string) {
       if (!letter.copies?.[peer]?.length && ['Pending', 'Waiting for a secure device'].includes(delivery.state)
         && route.devices.has(peer)) await dispatch(letter, peer);
     }
+    if (letter.unsynced && !removed && !published && online()) await dispatch(letter, mailbox.id);
   }
   if (!removed) for (const letter of receipts.values()) {
     if (route.members.has(letter.sender) && !letter.copies?.[letter.sender]?.length) await dispatch(letter, letter.sender);
@@ -291,7 +370,7 @@ function connect(url: string) {
     for (const reject of route.claims.values()) reject();
     contacts();
     if (event.code === 4004) {
-      post('error', 'A shared server needs an update for multiple inbox devices.');
+      post('error', event.reason || 'A shared server needs an update for multiple inbox devices.');
       return;
     }
     if (event.code === 4003) {
@@ -313,7 +392,8 @@ function connect(url: string) {
         enrolled.delete(url);
         return;
       }
-      send(route, 'login', { id: mailbox.id, device: ratchet.device, signature: await mailbox.login(p.nonce, ratchet.device) });
+      challenges.set(url, p);
+      post('challenge', { url, serverId: p.serverId });
     });
     if (type === 'dm:key') route.requests.get(p?.peer)?.(p.bundle);
     if (type === 'dm:claimed') route.claims.get(p?.peer)?.(p.stock);
@@ -327,6 +407,7 @@ function connect(url: string) {
     if (type === 'dm:directory' || type === 'dm:member') {
       const list = type === 'dm:directory' ? p : [p];
       if (!Array.isArray(list)) return;
+      if (type === 'dm:directory') retryDelay = firstRetry;
       for (const member of list) if (valid(member?.id) && typeof member.name === 'string') {
         route.members.set(member.id, member.name);
         if (typeof member.device === 'string' && /^[a-zA-Z0-9+/]{43}$/.test(member.device)) {
@@ -363,7 +444,12 @@ self.onmessage = ({ data }) => enqueue(async () => {
         }).catch(reject);
       });
       ratchet = await openRatchet(mailbox.id);
+      pins = await ratchet.load('names') ?? {};
       for (const letter of await ratchet.history(mailbox.load)) index(letter);
+      try { await importHistory(data.previous ?? []); } catch (error) {
+        console.error('Could not import earlier private messages', error);
+        post('error', 'Private messages from before your key change could not be loaded. They are still on this device.');
+      }
       post('history', [...history.values()].sort((a, b) => a.time - b.time));
       for (const url of data.leaving) leaving.add(url);
       for (const url of data.urls) { enrolled.add(url); connect(url); }
@@ -371,6 +457,21 @@ self.onmessage = ({ data }) => enqueue(async () => {
     }
     case 'register': if (ratchet) post('register', mailbox.registration); break;
     case 'join': leaving.delete(data.url); enrolled.add(data.url); connect(data.url); break;
+    case 'login': {
+      const route = routes.get(data.url);
+      const challenge = challenges.get(data.url);
+      challenges.delete(data.url);
+      if (!route || !challenge || challenge.serverId !== data.serverId) break;
+      if (!data.trusted) {
+        post('error', `Private messages through ${new URL(data.url).host} are paused, because it uses the identity of another server you know. Open that server to check it, then restart the app.`);
+        enrolled.delete(data.url);
+        route.socket.close(4000);
+        break;
+      }
+      const proof = await mailbox.login(challenge, data.url, ratchet.device);
+      if (route.socket.readyState === WebSocket.OPEN) send(route, 'login', proof);
+      break;
+    }
     case 'leave': {
       leaving.add(data.url);
       const route = routes.get(data.url);

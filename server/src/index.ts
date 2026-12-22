@@ -4,6 +4,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import {WebSocketServer} from 'ws';
 import dotenv from 'dotenv';
+import {clientAddress} from './clientAddress';
 import {databaseReady, dataDir} from './db';
 import {createWorker, logMediasoupNetworkConfig} from './mediasoup';
 import {getClientIceConfig} from './turn';
@@ -43,6 +44,10 @@ const emojiAssetsRootDir = path.resolve(process.cwd(), 'client', 'public', 'svg'
 const DEFAULT_FILE_CACHE_CONTROL = 'public, max-age=300';
 const EMOJI_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 
+// Members upload these files: opened directly, SVG and HTML could otherwise run scripts on this address.
+const protectContent = (contentType: string): Record<string, string> => /svg|html|xml/i.test(contentType)
+    ? { 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src data:; sandbox" } : {};
+
 const streamS3File = async (req: http.IncomingMessage, res: http.ServerResponse, key: string, config: S3StorageConfig, fallbackContentType: string | null = null) => {
     const rangeHeader = req.headers.range?.trim() || null;
     const normalizedRange = rangeHeader && /^bytes=(\d*)-(\d*)$/i.test(rangeHeader) ? rangeHeader : null;
@@ -67,7 +72,7 @@ const streamS3File = async (req: http.IncomingMessage, res: http.ServerResponse,
         headers['Content-Range'] = response.contentRange;
     }
 
-    res.writeHead(isPartial ? 206 : 200, headers);
+    res.writeHead(isPartial ? 206 : 200, { ...headers, ...protectContent(contentType) });
     await pipeline(response.body, res);
 };
 
@@ -168,6 +173,7 @@ const buildBaseFileHeaders = (contentType: string, contentLength: number, cacheC
     'Content-Length': contentLength,
     'Accept-Ranges': MEDIA_RANGE_HEADER,
     'Cache-Control': cacheControl,
+    ...protectContent(contentType),
     ...(contentDisposition ? { 'Content-Disposition': contentDisposition } : {})
 });
 
@@ -383,7 +389,7 @@ async function startServer() {
     const server = http.createServer(async (req, res) => {
         const requestUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
 
-        if (req.method === 'GET' && requestUrl.pathname.startsWith('/server-icons/')) {
+        if (req.method === 'GET' && /^(\/files)?\/server-icons\//.test(requestUrl.pathname)) {
             try {
                 const serverInfo = await getServer();
                 if (!serverInfo?.iconPath) {
@@ -391,6 +397,8 @@ async function startServer() {
                     return;
                 }
 
+                // Apps on other addresses keep a small copy for the server list.
+                res.setHeader('Access-Control-Allow-Origin', '*');
                 if (requestUrl.pathname.startsWith('/server-icons/s3/')) {
                     const encodedKey = requestUrl.pathname.slice('/server-icons/s3/'.length);
                     const key = decodeURIComponent(encodedKey || '');
@@ -409,7 +417,7 @@ async function startServer() {
                     return;
                 }
 
-                const segments = requestUrl.pathname.split('/').filter(Boolean);
+                const segments = requestUrl.pathname.replace(/^\/files\//, '/').split('/').filter(Boolean);
                 if (segments.length !== 3) {
                     sendNotFound(res);
                     return;
@@ -423,8 +431,9 @@ async function startServer() {
                     return;
                 }
 
-                const expectedPath = `/server-icons/${serverId}/${storageName}`;
-                if (serverInfo.iconPath !== expectedPath) {
+                // Stored with a leading /files since icons were moved into the file area.
+                const iconPath = `/server-icons/${serverId}/${storageName}`;
+                if (serverInfo.iconPath !== iconPath && serverInfo.iconPath !== `/files${iconPath}`) {
                     sendNotFound(res);
                     return;
                 }
@@ -651,9 +660,10 @@ async function startServer() {
     }
 
     wss.on('connection', (ws, req) => {
-        console.log(`[WS DEBUG] New WebSocket connection from ${req.socket.remoteAddress}`);
+        const address = clientAddress(req);
+        console.log(`[WS DEBUG] New WebSocket connection from ${address}`);
 
-        const client = connectionManager.addClient(ws, req.socket.remoteAddress || undefined);
+        const client = connectionManager.addClient(ws, address);
 
         ws.on('pong', () => {
             client.isAlive = true;

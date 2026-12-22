@@ -40,6 +40,7 @@ import {
 import { useWakeLock } from '../composables/useWakeLock';
 import type { Meter, Microphone } from '../audio/AudioProcessingPipeline';
 import { loadSettings, settingsKey } from '../audio/voiceSettings';
+import { applyElementVolume } from '../utils/audioVolume';
 import speakingDetectorProcessorSource from '../audio/speakingDetectorProcessor.js?raw';
 import {
   attachTransportDebugLogging,
@@ -249,7 +250,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   let voiceRejoinTimer: ReturnType<typeof setTimeout> | null = null;
   let voiceRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let lastVoiceRecoveryAt: number | null = null;
-  const voiceTransportStates = new Map<any, string>();
+  const voiceTransportStates = new WeakMap<any, string>();
+  /** Lets the server see that a rejoin comes from this app, not from another tab. */
+  const voiceSessionId = crypto.randomUUID?.() ?? `${Date.now()}-${Math.random()}`;
   const voiceParticipants = ref<any[]>([]);
   const channelParticipants = ref<Map<string, any[]>>(new Map());
   const callStartedAt = ref<Map<string, number>>(new Map());
@@ -418,9 +421,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     for (const consumerId of consumerIds) {
       const audio = audioElements.get(consumerId);
-      if (!audio) continue;
-      audio.volume = effectiveVolume;
-      audio.muted = muted;
+      if (audio) applyElementVolume(audio, effectiveVolume, muted);
     }
   };
 
@@ -453,9 +454,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     for (const consumerId of consumerIds) {
       const audio = audioElements.get(consumerId);
-      if (!audio) continue;
-      audio.volume = effectiveVolume;
-      audio.muted = muted;
+      if (audio) applyElementVolume(audio, effectiveVolume, muted);
     }
   };
 
@@ -473,8 +472,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       const userId = producerId ? producerToUser.get(producerId) : null;
       const source = producerId ? producerToSource.get(producerId) : null;
       if ((source === 'screen' || source === 'screen-audio' || source === 'mic') && userId) continue;
-      audio.volume = outputVolume.value / 100;
-      audio.muted = isDeafened.value;
+      applyElementVolume(audio, outputVolume.value / 100, isDeafened.value);
     }
   };
 
@@ -1033,6 +1031,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   function publish(source: MediaSourceType, transport: any, track: MediaStreamTrack,
     plan?: (current: MediaStreamTrack) => VideoProducerOptions) {
     if (!activeVoiceChannelId.value || transport !== sendTransport.value || transport.closed) throw new Error('Stale send transport');
+    const failure = source === 'mic' ? micWarning : source === 'camera' ? cameraShareError : screenShareError;
+    const retrying = `${{ mic: 'Your microphone', camera: 'Your camera', screen: 'Your screen', 'screen-audio': 'Your screen audio' }[source]} could not be sent. Trying again…`;
     return createMediaPublication({
       channelId: activeVoiceChannelId.value, source, transport, track,
       send: (type, payload) => {
@@ -1049,12 +1049,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         };
         return transport.produce({ ...audio, stopTracks: false, appData });
       },
-      onStart: local => { if (plan) scheduleProducerActiveLayers(local); },
+      onStart: local => {
+        if (plan) scheduleProducerActiveLayers(local);
+        if (failure.value === retrying) failure.value = '';
+      },
       onStop: id => desiredProducerActiveLayers.delete(id),
       onError: error => {
         console.error(`Failed to publish ${source}`, error);
-        if (source === 'camera') cameraShareError.value = 'Camera share did not start. Please retry.';
-        else if (source !== 'mic') screenShareError.value = `Failed to publish ${source}. Please retry.`;
+        failure.value = retrying;
       }
     });
   }
@@ -1087,7 +1089,19 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     await setCameraStreamPreference(userId, { resolution });
   };
 
+  let screenShareStarting = false;
+  // Both share buttons end up here, and the browser's picker can stay open for long.
   const startScreenShare = async () => {
+    if (screenShareStarting) return;
+    screenShareStarting = true;
+    try {
+      await beginScreenShare();
+    } finally {
+      screenShareStarting = false;
+    }
+  };
+
+  const beginScreenShare = async () => {
     if (!activeVoiceChannelId.value) {
       screenShareError.value = 'Join a voice channel before sharing your screen.';
       return;
@@ -1295,8 +1309,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const wantsOffer = ({ source, userId }: RemoteOffer) => {
     if (source === 'mic') return !isDeafened.value && outputVolume.value > 0 && !isVoiceParticipantMuted(userId) && getVoiceParticipantVolume(userId) > 0;
     if (source === 'camera' && isDriveChannel.value && !cameraReceivingEnabled.value) return false;
-    if (source === 'screen-audio' && (isDeafened.value || !outputVolume.value || isScreenStreamMuted(userId) || !getScreenStreamVolume(userId))) return false;
-    return visibleVideoTiles.value.has(`${userId}:${source === 'screen-audio' ? 'screen' : source}`);
+    // Sound keeps playing while the video is out of sight, for example in a background tab.
+    if (source === 'screen-audio') return !isDeafened.value && outputVolume.value > 0 && !isScreenStreamMuted(userId) && getScreenStreamVolume(userId) > 0;
+    return visibleVideoTiles.value.has(`${userId}:${source}`);
   };
 
   function releaseOffer(offer: RemoteOffer) {
@@ -2012,6 +2027,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       const playback = playbackByConsumer.get(consumerId) ?? null;
       const decision = controller.evaluate({
         now,
+        screen: producerToSource.get(consumerToProducer.get(consumerId) ?? '') === 'screen',
         viewport: viewports.get(consumerId) ?? videoViewport(),
         capacityBps: transportBudget,
         receiverEstimatedMaxBitrateBps: typeof stat.receiver_estimated_max_bitrate_bps === 'number'
@@ -2251,21 +2267,22 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     chatStore.send('get_voice_room_analytics', { channel_id: targetChannelId });
   };
 
+  // The mic goes first: trouble with the playback of others must never leave it open.
+  const applyMuteState = async () => {
+    const mic = isMicSuppressed() ? releaseLocalMic() : acquireLocalMic();
+    applyAllRemoteAudioState();
+    await mic;
+  };
+
   const toggleMute = async () => {
     if (isDeafened.value) {
       // If deafened, clicking mute will undeafen but keep muted
       isDeafened.value = false;
       isMuted.value = true;
-      applyAllRemoteAudioState();
     } else {
       isMuted.value = !isMuted.value;
     }
-
-    if (isMicSuppressed()) {
-      await releaseLocalMic();
-    } else {
-      await acquireLocalMic();
-    }
+    await applyMuteState();
 
     if (activeVoiceChannelId.value) {
       chatStore.send('voice_state_update', {
@@ -2278,13 +2295,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const toggleDeafen = async () => {
     isDeafened.value = !isDeafened.value;
-    applyAllRemoteAudioState();
-
-    if (isMicSuppressed()) {
-      await releaseLocalMic();
-    } else {
-      await acquireLocalMic();
-    }
+    await applyMuteState();
 
     if (activeVoiceChannelId.value) {
       chatStore.send('voice_state_update', {
@@ -2414,6 +2425,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       isMuted: isMuted.value,
       isDeafened: isDeafened.value,
       takeover,
+      session_id: voiceSessionId,
     });
   };
 
@@ -2664,7 +2676,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           callStartedAt.value.set(payload.channel_id, payload.started_at);
           callStartedAt.value = new Map(callStartedAt.value);
         }
-        if (payload.channel_id !== activeVoiceChannelId.value) return;
+        if (payload.channel_id !== activeVoiceChannelId.value) {
+          // Left while the server was still letting us in.
+          chatStore.send('leave_voice_channel', { channel_id: payload.channel_id });
+          return;
+        }
         chatStore.send('voice_state_update', {
           channel_id: payload.channel_id,
           isMuted: isMuted.value,
@@ -2890,6 +2906,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
             let settled = false;
             let producedTimeout: number | null = null;
+            let timedOut = false;
             const cleanupProducedWait = () => {
               if (producedTimeout !== null) {
                 window.clearTimeout(producedTimeout);
@@ -2901,7 +2918,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             const onProduced = (msg: any) => {
               if (msg.type === 'webrtc_error' && msg.payload?.request_id === requestId) {
                 cleanupProducedWait();
-                errback(new Error(msg.payload.message));
+                if (!timedOut) errback(new Error(msg.payload.message));
                 return;
               }
               if (
@@ -2911,6 +2928,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               ) {
                 settled = true;
                 cleanupProducedWait();
+                if (timedOut) {
+                  // Too late: a new attempt has replaced this one, and viewers must not get both.
+                  chatStore.send('close_producer', { channel_id: payload.channel_id, producer_id: msg.payload.id });
+                  return;
+                }
                 webrtcLog('produce', 'produce ACK received', {
                   channelId: payload.channel_id,
                   source,
@@ -2925,12 +2947,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
             producedTimeout = window.setTimeout(() => {
               if (settled) return;
-              cleanupProducedWait();
-              if (source === 'screen' || source === 'screen-audio') {
-                screenShareError.value = 'Screen share did not start (produce acknowledgement timeout). Please retry.';
-              } else if (source === 'camera') {
-                cameraShareError.value = 'Camera share did not start. Please retry.';
-              }
+              timedOut = true;
+              producedTimeout = window.setTimeout(cleanupProducedWait, 60_000);
               webrtcWarn('produce', 'produce ACK timeout', {
                 source,
                 requestId,
@@ -3387,8 +3405,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
             const audio = new Audio();
             audio.srcObject = stream;
             audio.autoplay = true;
-            audio.volume = outputVolume.value / 100;
-            audio.muted = isDeafened.value;
+            applyElementVolume(audio, outputVolume.value / 100, isDeafened.value);
             await applyOutputSettingsToAudioElement(audio as AudioElementWithSinkId);
             if (isScreenAudioSource(remoteSource, payload.kind) && remoteUserId) {
               if (!screenAudioConsumersByUser.has(remoteUserId)) {
@@ -3537,13 +3554,15 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         cameraProducersPendingSubscription.delete(producerId);
         pendingConsumerProducerIds.delete(producerId);
 
+        // Our own share goes on without viewers, so its preview stays.
+        const isOwn = payload.user_id === chatStore.currentUser?.id;
         if (source === 'screen') {
-          if (!producerToSource.has(producerId) && payload.user_id) {
+          if (!producerToSource.has(producerId) && payload.user_id && !isOwn) {
             deleteUserScreenStream(payload.user_id as string);
           }
           removeUserScreenByProducer(producerId);
         } else if (source === 'camera') {
-          if (!producerToSource.has(producerId) && payload.user_id) {
+          if (!producerToSource.has(producerId) && payload.user_id && !isOwn) {
             deleteUserCameraStream(payload.user_id as string);
           }
           removeUserCameraByProducer(producerId);
@@ -3587,6 +3606,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       channelParticipants.value = new Map();
       callStartedAt.value = new Map();
     }
+  }, { flush: 'sync' });
+
+  // Do not look for the call of the previous server on the next one.
+  watch(() => chatStore.activeConnectionId, (id) => {
+    if (!id) leaveVoiceChannel();
   }, { flush: 'sync' });
 
   watch(() => chatStore.users, () => {

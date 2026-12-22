@@ -1,8 +1,9 @@
 import { reactive, watch, type Ref } from 'vue';
 import type { Key } from '../utils/identityVault';
+import { rememberServer, unexpectedAddress } from '../utils/knownServers';
 import type { Contact, Letter } from '../workers/inboxWorker';
 
-export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: () => Key | undefined,
+export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKeys: () => { current: Key; previous: Key[] } | undefined,
   socket: Ref<WebSocket | null>, notify: () => void) {
   let worker: Worker | undefined;
   let registering: WebSocket | null = null;
@@ -48,6 +49,13 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: 
               registering.send(JSON.stringify({ type: 'dm:register', payload: value }));
             }
             break;
+          case 'challenge': {
+            const { url, serverId } = value;
+            const trusted = !serverId || !unexpectedAddress(serverId, url);
+            if (serverId && trusted) rememberServer(serverId, url);
+            current.postMessage({ type: 'login', url, serverId, trusted });
+            break;
+          }
           case 'revoked': remember(value); break;
           case 'contacts': state.contacts = value; break;
           case 'error': state.error = value; break;
@@ -76,7 +84,11 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: 
               thread.unread += delta;
               const index = positions.get(id);
               if (index === undefined) {
-                positions.set(id, thread.items.push(item) - 1);
+                // Messages can arrive long after they were sent.
+                let at = thread.items.length;
+                while (at > 0 && thread.items[at - 1]!.time > item.time) at--;
+                thread.items.splice(at, 0, item);
+                for (; at < thread.items.length; at++) positions.set(`${thread.items[at]!.sender}:${thread.items[at]!.id}`, at);
                 threads.delete(key);
                 threads.set(key, thread);
               } else thread.items[index] = item;
@@ -86,7 +98,7 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: 
             break;
         }
       };
-      current.postMessage({ type: 'init', key: getKey(), urls: [...subscriptions.keys()],
+      current.postMessage({ type: 'init', key: getKeys()?.current, previous: getKeys()?.previous ?? [], urls: [...subscriptions.keys()],
         leaving: [...subscriptions].filter(([, state]) => state === 'leaving').map(([url]) => url) });
     } catch { state.error = 'Private inbox unavailable. Check your storage permissions.'; }
   }, { flush: 'sync', immediate: true });
@@ -105,11 +117,13 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKey: 
     },
     leave(address: string) {
       const url = new URL(address).href;
-      if (socket.value?.url === url) {
-        registering = null;
-        if (socket.value.readyState === WebSocket.OPEN) socket.value.send(JSON.stringify({ type: 'dm:leave' }));
+      const active = socket.value?.url === url ? socket.value : null;
+      if (active) registering = null;
+      if (!subscriptions.has(url)) {
+        if (active?.readyState === WebSocket.OPEN) active.send(JSON.stringify({ type: 'dm:leave', payload: { unused: true } }));
+        return;
       }
-      if (!subscriptions.has(url)) return;
+      // Only this device leaves. Messages for the user's other devices stay on the server.
       remember(url, 'leaving');
       worker?.postMessage({ type: 'leave', url });
     }

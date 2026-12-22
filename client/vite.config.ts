@@ -12,6 +12,23 @@ const addEmojiCacheHeader = (req: { url?: string }, res: { setHeader: (name: str
     next()
 }
 
+// Second line of defence against injected markup: no inline scripts or event handlers. Guild servers,
+// media and embeds can be on any host, so only code is limited to what this build ships.
+const CONTENT_SECURITY_POLICY = [
+    "default-src 'self'",
+    "script-src 'self' blob: 'wasm-unsafe-eval'",
+    "worker-src 'self' blob:",
+    "style-src 'self' 'unsafe-inline'",
+    "font-src 'self' data:",
+    'img-src * data: blob:',
+    'media-src * data: blob:',
+    'connect-src * ws: wss: data: blob: ipc:',
+    'frame-src https:',
+    "object-src 'none'",
+    "base-uri 'none'",
+    "form-action 'self'"
+].join('; ')
+
 // https://vite.dev/config/
 export default defineConfig({
     optimizeDeps: { exclude: ['@dtelecom/vodozemac-wasm'] },
@@ -32,6 +49,16 @@ export default defineConfig({
         checker({
             vueTsc: true,
         }),
+        {
+            name: 'roguecord-content-security-policy',
+            // The dev server and its overlay rely on inline scripts.
+            apply: 'build',
+            transformIndexHtml: () => [{
+                tag: 'meta',
+                attrs: { 'http-equiv': 'Content-Security-Policy', content: CONTENT_SECURITY_POLICY },
+                injectTo: 'head-prepend'
+            }]
+        },
         {
             name: 'roguecord-emoji-cache-headers',
             configureServer(server) {
