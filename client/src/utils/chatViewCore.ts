@@ -1,4 +1,5 @@
 import type { MessageAttachment, MessageEmbed, MessageReaction, PresenceStatus } from '../stores/chat'
+import { escapeHtml } from './escapeHtml'
 import { isAdminRoleKey, isAllUsersRoleKey } from './serverPermissions'
 
 export type FolderFileCategory = 'image' | 'video' | 'audio' | 'archive' | 'code' | 'text' | 'pdf' | 'generic'
@@ -106,13 +107,6 @@ export const formatDateDivider = (dateString: string, nowMs: number = Date.now()
     day: 'numeric'
   })
 }
-
-export const escapeHtml = (value: string): string => value
-  .replace(/&/g, '&amp;')
-  .replace(/</g, '&lt;')
-  .replace(/>/g, '&gt;')
-  .replace(/"/g, '&quot;')
-  .replace(/'/g, '&#39;')
 
 const URL_PATTERN = /(https?:\/\/[^\s<]+)/gi
 const TRAILING_URL_PUNCTUATION_PATTERN = /[),.;:!?\]]+$/

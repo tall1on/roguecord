@@ -70,9 +70,9 @@ watch([entries, hasMore], async () => {
   if (element.scrollHeight <= element.clientHeight + 8) requestMore()
 }, { flush: 'post' })
 
+if (!driveTracksStore.trackList.length && !driveTracksStore.isLoading) void driveTracksStore.load()
 watch([() => props.activeTrackId, () => driveTracksStore.trackList], () => {
   const available = driveTracksStore.trackList
-  if (!available.length && !driveTracksStore.isLoading) void driveTracksStore.load()
   const inList = (id: string | null) => !!id && available.some((track) => track.id === id)
   selectedTrackId.value = inList(props.activeTrackId) ? props.activeTrackId : inList(selectedTrackId.value) ? selectedTrackId.value : available[0]?.id ?? null
 }, { immediate: true })

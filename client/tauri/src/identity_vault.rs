@@ -44,6 +44,12 @@ pub fn write_identity_vault(
     write(&directory(&window)?, &contents, expected.as_deref()).map_err(|e| e.to_string())
 }
 
+/// Only for an import the user confirmed: sets an unreadable vault aside and stores `contents`.
+#[tauri::command]
+pub fn replace_identity_vault(window: WebviewWindow, contents: String) -> Result<(), String> {
+    replace_unreadable(&directory(&window)?, &contents).map_err(|e| e.to_string())
+}
+
 fn metadata(path: &Path) -> io::Result<Option<fs::Metadata>> {
     let info = match path.symlink_metadata() {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
@@ -92,7 +98,7 @@ fn read(dir: &Path) -> io::Result<Option<String>> {
         .map_err(|_| io::Error::other("Invalid identity vault encoding"))
 }
 
-fn write(dir: &Path, contents: &str, expected: Option<&str>) -> io::Result<()> {
+fn lock(dir: &Path) -> io::Result<fs::File> {
     // Lock a stable sibling: the vault inode changes on each replacement.
     let path = dir.join("identity.lock");
     if metadata(&path)?.is_some_and(|info| !info.is_file()) {
@@ -107,9 +113,35 @@ fn write(dir: &Path, contents: &str, expected: Option<&str>) -> io::Result<()> {
         .truncate(false)
         .open(path)?;
     lock.lock()?;
+    Ok(lock)
+}
+
+fn write(dir: &Path, contents: &str, expected: Option<&str>) -> io::Result<()> {
+    let _lock = lock(dir)?;
     if read(dir)?.as_deref() != expected {
         return Err(io::Error::other("Identity vault conflict"));
     }
+    store(dir, contents)
+}
+
+fn replace_unreadable(dir: &Path, contents: &str) -> io::Result<()> {
+    let _lock = lock(dir)?;
+    let path = dir.join("identity.json");
+    if read(dir).is_ok() || !metadata(&path)?.is_some_and(|info| info.is_file()) {
+        return Err(io::Error::other("Identity vault conflict"));
+    }
+    // Keep the old file: Windows may be able to decrypt it again later.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default();
+    let backup = dir.join(format!("identity.json.corrupt-{}", now.as_nanos()));
+    fs::rename(&path, &backup)?;
+    store(dir, contents).inspect_err(|_| {
+        let _ = fs::rename(&backup, &path);
+    })
+}
+
+fn store(dir: &Path, contents: &str) -> io::Result<()> {
     let mut temp = tempfile::NamedTempFile::new_in(dir)?;
     #[cfg(windows)]
     serde_json::to_writer(&mut temp, &dpapi(contents.as_bytes().to_vec(), true)?)?;
@@ -259,6 +291,24 @@ mod tests {
         assert!(read(temp.path()).is_err());
         assert!(write(temp.path(), "new", None).is_err());
         assert_eq!(fs::read(file)?, [0xff]);
+        Ok(())
+    }
+
+    #[test]
+    fn replaces_only_unreadable_vaults() -> io::Result<()> {
+        let temp = tempfile::tempdir()?;
+        let dir = temp.path();
+        assert!(replace_unreadable(dir, "new").is_err());
+        fs::write(dir.join("identity.json"), [0xff])?;
+        replace_unreadable(dir, "new")?;
+        assert_eq!(read(dir)?.as_deref(), Some("new"));
+        assert!(replace_unreadable(dir, "other").is_err());
+        let backups: Vec<_> = fs::read_dir(dir)?
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert_eq!(backups.len(), 1);
+        assert_eq!(fs::read(backups[0].path())?, [0xff]);
         Ok(())
     }
 }

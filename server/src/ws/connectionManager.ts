@@ -8,7 +8,10 @@ export interface ClientConnection {
   isAlive: boolean;
   missedPongs?: number;
   identityVersion?: number;
-  pendingVoiceJoinChannelId?: string | null;
+  /** The join in progress. Leaving, or joining elsewhere, replaces it and so cancels it. */
+  pendingVoiceJoin?: { channelId: string } | null;
+  /** Identifies one running app, so that it can take over its own dropped connection. */
+  voiceSessionId?: string;
 }
 
 class ConnectionManager {

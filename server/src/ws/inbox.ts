@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { db } from '../db';
-import { keyId, verifyAuthSignature } from '../authKeys';
+import { keyId, refuseHost, verifyAuthSignature } from '../authKeys';
 import type { ClientConnection } from './connectionManager';
 
 const guild = new Map<ClientConnection, { uid: string; key: string }>();
@@ -8,7 +8,15 @@ const sessions = new Map<ClientConnection, string>();
 const devices = new WeakMap<ClientConnection, string>();
 const curveKey = (key: unknown): key is string => typeof key === 'string' && /^[a-zA-Z0-9+/]{43}$/.test(key);
 type Stock = { device: string; batch: string; signature: string; used: number };
-const challenges = new WeakMap<ClientConnection, string>();
+const stockColumns = 'device, batch, signature, used';
+const challenges = new WeakMap<ClientConnection, { nonce: string; serverId?: string }>();
+// Separate limits, so that one sender or one abandoned device cannot fill up a whole inbox.
+const maxPerSender = 256;
+const maxPerDevice = 2048;
+const maxSent = 4096;
+const deviceLifetime = 30 * 24 * 60 * 60 * 1000;
+const pruneInterval = 60 * 60 * 1000;
+let prunedAt = 0;
 const valid = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 const members = `dm_members m JOIN users u ON u.id=m.uid AND u.public_key_id=m.fingerprint`;
 const directory = `SELECT fingerprint AS id, username AS name, device FROM ${members} LEFT JOIN dm_prekeys ON owner=fingerprint`;
@@ -25,6 +33,22 @@ function send(client: ClientConnection, type: string, payload: unknown) {
 }
 function broadcast(type: string, payload: unknown) {
   for (const client of sessions.keys()) send(client, type, payload);
+}
+
+const touch = (owner: string, device: string, now: number) =>
+  run('UPDATE dm_prekeys SET seen=? WHERE owner=? AND device=?', now, owner, device);
+
+/** Forgets devices that were not used for 30 days, with the messages that still wait for them. */
+export async function pruneInbox(now = Date.now()) {
+  prunedAt = now;
+  for (const [client, owner] of sessions) {
+    const device = devices.get(client);
+    if (device) await touch(owner, device, now);
+  }
+  if (await run('DELETE FROM dm_prekeys WHERE seen<?', now - deviceLifetime)) {
+    await run(`DELETE FROM dm_queue WHERE device<>'' AND NOT EXISTS
+      (SELECT 1 FROM dm_prekeys WHERE owner=dm_queue.recipient AND dm_prekeys.device=dm_queue.device)`);
+  }
 }
 
 export async function revokeInbox(uid: string) {
@@ -70,33 +94,45 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
     }
     return;
   }
-  if (type === 'dm:leave' && auth && client.userId === auth.uid) return revokeInbox(auth.uid);
+  if (type === 'dm:leave' && auth && client.userId === auth.uid) {
+    // Updated apps remove their own device through the inbox connection. This only clears a membership without devices.
+    if (p?.unused === true && (await rows('SELECT 1 FROM dm_prekeys WHERE owner=? LIMIT 1', keyId(auth.key))).length) return;
+    return revokeInbox(auth.uid);
+  }
   if (client.userId) return;
   if (type === 'dm:hello' && !sessions.has(client)) {
     const nonce = randomBytes(32).toString('hex');
-    challenges.set(client, nonce);
-    return send(client, 'challenge', { nonce, version: 2 });
+    const serverId = (await rows<{id: string}>('SELECT id FROM servers LIMIT 1'))[0]?.id;
+    challenges.set(client, { nonce, serverId });
+    return send(client, 'challenge', { nonce, serverId, version: 2 });
   }
   if (type === 'dm:login' && valid(p?.id)) {
-    const nonce = challenges.get(client);
+    const pending = challenges.get(client);
     challenges.delete(client);
-    if (!nonce) return;
+    if (!pending) return;
+    const { nonce, serverId } = pending;
+    const refusal = refuseHost(p.host);
+    if (refusal) return client.ws.close(4004, refusal.slice(0, 120));
     const [member] = await rows<{publicKey: string}>(bundle, p.id);
     const device = curveKey(p.device) ? p.device : null;
-    const challenge = device ? `roguecord:inbox:v2:${nonce}:${device}` : `roguecord:inbox:v1:${nonce}`;
+    const challenge = p.host !== undefined ? JSON.stringify(['roguecord:inbox:v3', p.host, serverId, nonce, device])
+      : device ? `roguecord:inbox:v2:${nonce}:${device}` : `roguecord:inbox:v1:${nonce}`;
     if (!member || !await verifyAuthSignature(member.publicKey, Buffer.from(challenge), p.signature)) {
       return client.ws.close(4003, 'Not enrolled');
     }
-    const [stock] = await rows<Stock>('SELECT * FROM dm_prekeys WHERE owner=? AND device=?', p.id, device);
+    const now = Date.now();
+    if (device) await touch(p.id, device, now);
+    if (now - prunedAt > pruneInterval) await pruneInbox(now);
+    const [stock] = await rows<Stock>(`SELECT ${stockColumns} FROM dm_prekeys WHERE owner=? AND device=?`, p.id, device);
     if (client.ws.readyState !== 1) return;
     if (device) devices.set(client, device);
     sessions.set(client, p.id);
     send(client, 'directory', await rows(directory));
     if (device && (!stock || stock.used >= 12)) send(client, 'refill', {});
-    const pending = await rows(`SELECT sender, id, body FROM dm_queue WHERE recipient=? AND device=?
+    const waiting = await rows(`SELECT sender, id, body FROM dm_queue WHERE recipient=? AND device=?
       AND sender IN (SELECT fingerprint FROM ${members}) ORDER BY rowid`, p.id, device ?? '');
     if (sessions.get(client) !== p.id) return;
-    for (const packet of pending) send(client, 'packet', packet);
+    for (const packet of waiting) send(client, 'packet', packet);
     return;
   }
   const sender = sessions.get(client);
@@ -108,16 +144,31 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
     const [member] = await rows<{publicKey: string}>(bundle, sender);
     if (!member || !await verifyAuthSignature(member.publicKey, Buffer.from(`roguecord:olm:v2:${sender}:${device}:${batch}`), p.signature)
       || sessions.get(client) !== sender) return;
-    const changed = await run(`INSERT INTO dm_prekeys(owner,device,batch,signature)
-      SELECT fingerprint,?,?,? FROM dm_members WHERE fingerprint=?
+    const changed = await run(`INSERT INTO dm_prekeys(owner,device,batch,signature,seen)
+      SELECT fingerprint,?,?,?,? FROM dm_members WHERE fingerprint=?
       ON CONFLICT(owner,device) DO UPDATE SET batch=excluded.batch, signature=excluded.signature, used=0
-      WHERE used>=12 AND batch<>excluded.batch`, device, batch, p.signature, sender);
+      WHERE used>=12 AND batch<>excluded.batch`, device, batch, p.signature, Date.now(), sender);
     if (changed) {
       broadcast('member', (await rows(`${directory} WHERE fingerprint=? AND device=?`, sender, device))[0]);
     }
     return;
   }
   if (type === 'dm:leave') {
+    if (device) {
+      await run('DELETE FROM dm_prekeys WHERE owner=? AND device=?', sender, device);
+      await run('DELETE FROM dm_queue WHERE recipient=? AND device=?', sender, device);
+      const others = await rows(`${directory} WHERE fingerprint=? AND device IS NOT NULL`, sender);
+      if (others.length) {
+        // The user's other devices stay, with the messages that wait for them.
+        for (const [target, owner] of sessions) if (owner === sender && devices.get(target) === device) {
+          sessions.delete(target);
+          target.ws.close(4003, 'Membership ended');
+        }
+        broadcast('removed', { id: sender });
+        for (const other of others) broadcast('member', other);
+        return;
+      }
+    }
     const [member] = await rows<{uid: string}>('SELECT uid FROM dm_members WHERE fingerprint=?', sender);
     if (member) await revokeInbox(member.uid);
     return;
@@ -128,7 +179,7 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
   if (sender === peer && p.device === device && (type === 'dm:claim' || type === 'dm:send')) return;
   if (type === 'dm:claim' && device && curveKey(p.device)) {
     const [stock] = await rows<Stock>(`UPDATE dm_prekeys SET used=used+1 WHERE owner=? AND device=? AND used<16
-      AND (SELECT count(*) FROM ${members} WHERE fingerprint IN (?,?))=? RETURNING *`, peer, p.device, peer, sender, required);
+      AND (SELECT count(*) FROM ${members} WHERE fingerprint IN (?,?))=? RETURNING ${stockColumns}`, peer, p.device, peer, sender, required);
     if (stock?.used === 12) for (const [target, owner] of sessions) {
       if (owner === peer && devices.get(target) === p.device) send(target, 'refill', {});
     }
@@ -152,9 +203,11 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
   const inserted = await run(`INSERT OR IGNORE INTO dm_queue(sender,recipient,id,body,device) SELECT ?,?,?,?,?
     WHERE (SELECT count(*) FROM ${members} WHERE fingerprint IN (?,?))=?
     AND ${enrolled} AND ${enrolled}
-    AND (SELECT count(*) FROM dm_queue WHERE sender=?)<512
-    AND (SELECT count(*) FROM dm_queue WHERE recipient=?)<512`,
-    sender, peer, id, p.body, destination, sender, peer, required, ...endpoints, sender, peer);
+    AND (SELECT count(*) FROM dm_queue WHERE sender=?)<${maxSent}
+    AND (SELECT count(*) FROM dm_queue WHERE recipient=? AND device=?)<${maxPerDevice}
+    AND (SELECT count(*) FROM dm_queue WHERE sender=? AND recipient=? AND device=?)<${maxPerSender}`,
+    sender, peer, id, p.body, destination, sender, peer, required, ...endpoints,
+    sender, peer, destination, sender, peer, destination);
   if (!inserted) {
     const [existing] = await rows('SELECT 1 FROM dm_queue WHERE sender=? AND recipient=? AND id=? AND device=?', sender, peer, id, destination);
     const full = (await rows(`SELECT 1 FROM ${members} WHERE fingerprint IN (?,?)`, sender, peer)).length === required;

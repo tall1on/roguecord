@@ -1,5 +1,6 @@
 import type { App, DirectiveBinding, ObjectDirective, Plugin } from 'vue'
-import { parseTwemojiTextAsync } from '../utils/twemojiWorkerClient'
+import { escapeHtml } from '../utils/escapeHtml.ts'
+import { parseTwemojiTextAsync } from '../utils/twemojiWorkerClient.ts'
 
 type TwemojiParser = {
   parse(node: Node, options?: Record<string, unknown>): void
@@ -202,10 +203,12 @@ const renderTwemojiInternal = async (
     (!wasConnected || element.isConnected)
   )
   const parseOptions = getParseOptions(options)
+  // Twemoji returns everything that is not an emoji unchanged, and the text comes from other users.
+  const escapedText = escapeHtml(text)
 
   let nextHtml: string | null = null
   try {
-    nextHtml = await parseTwemojiTextAsync(text, parseOptions)
+    nextHtml = await parseTwemojiTextAsync(escapedText, parseOptions)
   } catch (_error) {
     nextHtml = null
   }
@@ -222,7 +225,7 @@ const renderTwemojiInternal = async (
       return
     }
 
-    nextHtml = twemoji.parse(text, parseOptions)
+    nextHtml = twemoji.parse(escapedText, parseOptions)
   }
 
   if (!isCurrent()) return

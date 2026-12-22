@@ -17,8 +17,9 @@ test('TURN URLs default to turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp', ()
       username: 'roguecord',
       credential: 'change-me'
     }],
-    iceTransportPolicy: 'relay'
+    iceTransportPolicy: 'all' // Nobody said that Coturn exists, so direct connections must stay possible.
   });
+  assert.equal(getClientIceConfig({ MEDIASOUP_ANNOUNCED_IP: 'rc.example.de', TURN_ICE_TRANSPORT_POLICY: 'relay' }).iceTransportPolicy, 'relay');
   assert.deepEqual(getClientIceConfig({ MEDIASOUP_ANNOUNCED_IP: '2001:db8::1' }).iceServers?.[0].urls, [
     'turn:[2001:db8::1]:3478?transport=udp'
   ]);

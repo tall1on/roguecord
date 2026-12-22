@@ -17,6 +17,8 @@ export type AdaptiveVideoInput = {
   playbackFramesDelta: number | null
   playbackDroppedDelta: number | null
   hidden: boolean
+  /** A shared screen sends almost nothing while it does not change, which says nothing about the network. */
+  screen?: boolean
   viewport?: { width: number; height: number }
 }
 
@@ -76,6 +78,8 @@ export class AdaptiveVideoQualityController {
   private lastChangeAt = 0
   private goodStreak = 0
   private badStreak = 0
+  /** Layer in use before a small view made it pointless. */
+  private spatialBeforeViewport: number | null = null
   private previousCounters: Record<CounterKey, number | null> = {
     packetsReceived: null,
     packetsLost: null,
@@ -202,7 +206,24 @@ export class AdaptiveVideoQualityController {
     const limit = this.viewportLimit(viewport)
     const previousSpatial = this.preferredSpatial
     if (previousSpatial <= limit) return null
+    this.spatialBeforeViewport ??= previousSpatial
     this.preferredSpatial = limit
+    this.goodStreak = this.badStreak = 0
+    return { ...this.preferredLayers, previousSpatial, previousTemporal: this.preferredTemporal, reason: 'viewport' }
+  }
+
+  /** A view that grew gets its layer back at once: the network was not why it was lowered. */
+  private restoreFromViewport(input: AdaptiveVideoInput, capacity: number | null): AdaptiveVideoDecision | null {
+    if (this.spatialBeforeViewport == null) return null
+    const previousSpatial = this.preferredSpatial
+    const target = Math.min(this.spatialBeforeViewport, this.info.spatialLayers - 1)
+    let next = Math.min(target, this.viewportLimit(input.viewport))
+    while (next > previousSpatial && capacity != null
+      && capacity < (this.info.layers[next]?.targetBitrate ?? 0) * ADAPTIVE_VIDEO_TUNING.upgradeHeadroom) next--
+    if (next <= previousSpatial) return null
+    if (next === target) this.spatialBeforeViewport = null
+    this.preferredSpatial = next
+    this.lastChangeAt = input.now
     this.goodStreak = this.badStreak = 0
     return { ...this.preferredLayers, previousSpatial, previousTemporal: this.preferredTemporal, reason: 'viewport' }
   }
@@ -222,6 +243,9 @@ export class AdaptiveVideoQualityController {
     const freezeDurationDelta = this.diffCounter('totalFreezesDurationMs', input.totalFreezesDurationMs)
     const resized = this.limitToViewport(input.viewport)
     if (resized) return resized
+    const capacity = minPositive(input.capacityBps, input.receiverEstimatedMaxBitrateBps)
+    const restored = this.restoreFromViewport(input, capacity)
+    if (restored) return restored
 
     const hasFreshNetworkCounters = packetsReceivedDelta != null || framesDecodedDelta != null || freezeDurationDelta != null
     const hasFreshPlayback = input.playbackFramesDelta != null
@@ -259,7 +283,6 @@ export class AdaptiveVideoQualityController {
     const activeLayer = this.info.layers.length > 0
       ? this.info.layers[clamp(actualSpatial, 0, this.info.layers.length - 1)]
       : null
-    const capacity = minPositive(input.capacityBps, input.receiverEstimatedMaxBitrateBps)
     const currentBitrate = input.bitrateBps != null && input.bitrateBps > 0 ? input.bitrateBps : null
 
     const cpuStrain = !hidden && (
@@ -273,7 +296,9 @@ export class AdaptiveVideoQualityController {
 
     const lossStrain = lossPercent != null && lossPercent >= ADAPTIVE_VIDEO_TUNING.lossPercent
     const severeLoss = lossPercent != null && lossPercent >= ADAPTIVE_VIDEO_TUNING.severeLossPercent
-    const freezeStrain = !hidden
+    // The browser counts the pause between two changes of a shared screen as a freeze.
+    const freezesCount = !input.screen || (packetsLostDelta ?? 0) > 0
+    const freezeStrain = !hidden && freezesCount
       && freezeDurationDelta != null
       && freezeDurationDelta >= ADAPTIVE_VIDEO_TUNING.freezeStrainMs
 
@@ -330,6 +355,7 @@ export class AdaptiveVideoQualityController {
         return null
       }
 
+      this.spatialBeforeViewport = null
       this.preferredSpatial = nextSpatial
       this.preferredTemporal = nextTemporal
       this.actualSpatial = Math.min(actualSpatial, nextSpatial)
@@ -346,10 +372,12 @@ export class AdaptiveVideoQualityController {
     }
 
     this.badStreak = 0
-    const healthyLoss = lossPercent != null && lossPercent < ADAPTIVE_VIDEO_TUNING.healthyLossPercent
+    const healthyLoss = lossPercent != null
+      ? lossPercent < ADAPTIVE_VIDEO_TUNING.healthyLossPercent
+      : Boolean(input.screen) && packetsLostDelta === 0
     const healthyDrops = (playbackDropRatio == null || playbackDropRatio < ADAPTIVE_VIDEO_TUNING.healthyDropRatio)
       && (statsDropRatio == null || statsDropRatio < ADAPTIVE_VIDEO_TUNING.healthyDropRatio)
-    const healthyFreezes = freezeDurationDelta == null || freezeDurationDelta <= 0
+    const healthyFreezes = !freezesCount || freezeDurationDelta == null || freezeDurationDelta <= 0
     if (!healthyLoss || !healthyDrops || !healthyFreezes) {
       this.goodStreak = 0
       return null

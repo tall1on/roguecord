@@ -210,7 +210,8 @@ const isRoleAssignedToMember = (user: User | null, roleId: string) => {
 }
 
 const toggleRoleAssignment = async (roleId: string) => {
-  const member = contextMenu.value.member
+  const listed = contextMenu.value.member
+  const member = chatStore.users.find((user) => user.id === listed?.id) ?? listed
   if (!member || !chatStore.server?.id || isAssigningRoles.value || !canAssignRolesToMember(member)) return
 
   const role = assignableRoles.value.find((entry) => entry.id === roleId)
@@ -224,12 +225,13 @@ const toggleRoleAssignment = async (roleId: string) => {
   isAssigningRoles.value = true
   try {
     await chatStore.assignMemberRoles(chatStore.server.id, member.id, nextRoleIds)
-    const updatedMember = chatStore.users.find((user) => user.id === member.id) || null
-    contextMenu.value = {
-      ...contextMenu.value,
-      member: updatedMember
-    }
+  } catch (error) {
+    console.warn('Could not change the roles:', error)
   } finally {
+    // The menu may have been closed or opened for somebody else meanwhile.
+    if (contextMenu.value.member?.id === member.id) {
+      contextMenu.value = { ...contextMenu.value, member: chatStore.users.find((user) => user.id === member.id) ?? null }
+    }
     isAssigningRoles.value = false
   }
 }

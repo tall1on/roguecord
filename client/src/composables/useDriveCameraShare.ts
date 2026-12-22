@@ -489,6 +489,11 @@ export const useDriveCameraShare = (options: CameraShareOptions) => {
       detached.value = false
       resumeAttempts = 0
       clearResumeRetry()
+      // The camera can end while disconnected (a locked phone). The picture then stays frozen.
+      if (orientationStream && stream.value?.getVideoTracks()[0]?.readyState !== 'live') {
+        recoveryAttempts = 0
+        scheduleCaptureRecovery()
+      }
       return true
     } catch (_cause) {
       if (cameraProducer) discardProducer(cameraProducer, channelId)

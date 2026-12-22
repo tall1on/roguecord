@@ -13,6 +13,35 @@ function request<T>(req: IDBRequest<T>) {
   });
 }
 
+/**
+ * Reads the messages that an earlier identity of this user left on this device, without changing them.
+ * `imported` names the identities whose messages these already include.
+ */
+export async function readHistory(id: string, legacy: (name: string, value: string) => Promise<unknown>) {
+  const found = { letters: [] as unknown[], names: undefined as unknown, imported: [] as string[] };
+  const open = indexedDB.open(`roguecord.inbox.${id}`);
+  let missing = false;
+  open.onupgradeneeded = () => { missing = true; open.transaction!.abort(); };
+  let db: IDBDatabase;
+  try { db = await request(open); } catch (error) { if (missing) return found; throw error; }
+  try {
+    let key: CryptoKey | undefined;
+    if (db.objectStoreNames.contains('ratchet')) {
+      const store = db.transaction('ratchet').objectStore('ratchet');
+      const [stored, names, keys] = await Promise.all([request(store.get('key')), request(store.get('names')), request(store.getAllKeys())]);
+      key = stored;
+      if (key && names) found.names = await decrypt(key, 'names', names);
+      found.imported = keys.map(String).filter(name => name.startsWith('imported:')).map(name => name.slice(9));
+    }
+    if (!db.objectStoreNames.contains('letters')) return found;
+    for (const row of await request(db.transaction('letters').objectStore('letters').getAll())) {
+      if (row.version !== 2) found.letters.push(await legacy(row.name, row.value));
+      else if (key) found.letters.push(await decrypt(key, row.name, row.value));
+    }
+    return found;
+  } finally { db.close(); }
+}
+
 // Every operation restores a disposable copy. Only a successful commit advances it.
 export async function openRatchet(id: string) {
   if (typeof init === 'function') await init();
@@ -29,11 +58,13 @@ export async function openRatchet(id: string) {
     const value = await get(name);
     return value === undefined ? undefined : decrypt(key, name, value);
   }
-  async function commit(changes: Changes, letter?: { name: string; value: unknown },
+  type Row = { name: string; value: unknown };
+  async function commit(changes: Changes, letter?: Row | Row[],
     options: { first?: boolean; deleteLetters?: string[] } = {}) {
     const updates = await Promise.all([...changes].map(async ([name, value]) => ({ name,
       data: value === undefined ? undefined : await encrypt(key, name, value) })));
-    const row = letter && { name: letter.name, version: 2, value: await encrypt(key, letter.name, letter.value) };
+    const rows = await Promise.all((letter ? [letter].flat() : []).map(async ({ name, value }) =>
+      ({ name, version: 2, value: await encrypt(key, name, value) })));
     await new Promise<void>((resolve, reject) => {
       const tx = db.transaction(['ratchet', 'letters'], 'readwrite', { durability: 'strict' });
       tx.oncomplete = () => resolve();
@@ -45,7 +76,7 @@ export async function openRatchet(id: string) {
       }
       const letters = tx.objectStore('letters');
       for (const name of options.deleteLetters ?? []) letters.delete(name);
-      if (row) letters.put(row, row.name);
+      for (const row of rows) letters.put(row, row.name);
     });
   }
   async function account() {

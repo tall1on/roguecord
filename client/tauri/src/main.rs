@@ -21,6 +21,10 @@ use tauri_plugin_updater::UpdaterExt;
 use tauri_plugin_autostart::ManagerExt;
 
 const UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(6 * 60 * 60);
+const UPDATE_IDLE_CHECK_INTERVAL: Duration = Duration::from_secs(10);
+/// Tells the first start after an update whether the window was open.
+const UPDATE_WINDOW_FILE: &str = "window-before-update";
+const AUTOSTART_FILE: &str = "autostart-configured";
 const UPDATE_LOG_LIMIT_BYTES: u64 = 256 * 1024;
 const MAIN_WINDOW_LABEL: &str = "main";
 const TRAY_ICON_ID: &str = "main-tray";
@@ -30,6 +34,8 @@ const START_MINIMIZED_ARG: &str = "--minimized";
 
 static QUITTING: AtomicBool = AtomicBool::new(false);
 static TRAY_AVAILABLE: AtomicBool = AtomicBool::new(false);
+/// In a call or uploading. An update would cut that off.
+static BUSY: AtomicBool = AtomicBool::new(false);
 
 fn main() {
     // On CachyOS (and other Linux distros using WebKitGTK), disable the
@@ -42,6 +48,10 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             identity_vault::read_identity_vault,
             identity_vault::write_identity_vault,
+            identity_vault::replace_identity_vault,
+            set_busy,
+            get_autostart,
+            set_autostart,
             open_twitch_player,
         ])
         .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
@@ -72,8 +82,11 @@ fn main() {
                 }
             };
             register_window_handlers(app);
-            enable_autostart(app);
+            configure_autostart(app);
 
+            let start_minimized = window_before_update(app.handle())
+                .map(|visible| !visible)
+                .unwrap_or(start_minimized);
             if !start_minimized || !tray_available {
                 show_main_window(app.handle());
             }
@@ -92,6 +105,44 @@ fn main() {
         #[cfg(not(target_os = "macos"))]
         let _ = (app_handle, event);
     });
+}
+
+#[tauri::command]
+fn set_busy(window: tauri::WebviewWindow, busy: bool) {
+    if window.label() == MAIN_WINDOW_LABEL {
+        BUSY.store(busy, Ordering::SeqCst);
+    }
+}
+
+/// `None` where the app does not manage autostart.
+#[tauri::command]
+fn get_autostart(app: tauri::AppHandle) -> Option<bool> {
+    #[cfg(windows)]
+    return app.autolaunch().is_enabled().ok();
+    #[cfg(not(windows))]
+    {
+        let _ = app;
+        None
+    }
+}
+
+#[tauri::command]
+fn set_autostart(window: tauri::WebviewWindow, enabled: bool) -> Result<(), String> {
+    if window.label() != MAIN_WINDOW_LABEL {
+        return Err("Unexpected autostart caller".into());
+    }
+    #[cfg(windows)]
+    {
+        let autolaunch = window.autolaunch();
+        let result = if enabled {
+            autolaunch.enable()
+        } else {
+            autolaunch.disable()
+        };
+        return result.map_err(|error| error.to_string());
+    }
+    #[cfg(not(windows))]
+    Err(format!("Autostart is not available here ({enabled})"))
 }
 
 #[tauri::command]
@@ -245,19 +296,72 @@ fn quit_app(app: &tauri::AppHandle) {
     app.exit(0);
 }
 
+/// Enables autostart once. Afterwards the choice made in the app or in Windows counts.
 #[cfg(windows)]
-fn enable_autostart(app: &tauri::App) {
+fn configure_autostart(app: &tauri::App) {
     if cfg!(debug_assertions) && env::var_os("ROGUECORD_ENABLE_AUTOSTART").is_none() {
         return;
     }
-    let autolaunch = app.autolaunch();
-    if let Err(error) = autolaunch.enable() {
-        eprintln!("[roguecord] failed to enable autostart: {error}");
+    let Ok(dir) = app.path().app_config_dir() else {
+        return;
+    };
+    let configured = dir.join(AUTOSTART_FILE);
+    if configured.exists() {
+        return;
+    }
+    // Earlier versions enabled it on every start, so there it is already set, or was turned off.
+    let updated = app
+        .path()
+        .app_log_dir()
+        .is_ok_and(|logs| logs.join("updater.log").exists());
+    if !updated {
+        if let Err(error) = app.autolaunch().enable() {
+            eprintln!("[roguecord] failed to enable autostart: {error}");
+            return;
+        }
+    }
+    if let Err(error) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&configured, b""))
+    {
+        eprintln!("[roguecord] failed to remember the autostart setup: {error}");
     }
 }
 
 #[cfg(not(windows))]
-fn enable_autostart(_app: &tauri::App) {}
+fn configure_autostart(_app: &tauri::App) {}
+
+fn window_before_update(app: &tauri::AppHandle) -> Option<bool> {
+    let path = app.path().app_config_dir().ok()?.join(UPDATE_WINDOW_FILE);
+    let state = std::fs::read_to_string(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    Some(state == "visible")
+}
+
+fn main_window_is(
+    app: &tauri::AppHandle,
+    state: fn(&tauri::WebviewWindow) -> tauri::Result<bool>,
+) -> bool {
+    app.get_webview_window(MAIN_WINDOW_LABEL)
+        .is_some_and(|window| state(&window).unwrap_or(false))
+}
+
+/// Installing restarts the app, so wait until nobody is using it.
+fn wait_until_idle(app: &tauri::AppHandle) {
+    while BUSY.load(Ordering::SeqCst) || main_window_is(app, |window| window.is_focused()) {
+        std::thread::sleep(UPDATE_IDLE_CHECK_INTERVAL);
+    }
+}
+
+fn remember_window(app: &tauri::AppHandle) {
+    let state = if main_window_is(app, |window| window.is_visible()) {
+        "visible"
+    } else {
+        "hidden"
+    };
+    if let Ok(dir) = app.path().app_config_dir() {
+        let _ = std::fs::create_dir_all(&dir)
+            .and_then(|_| std::fs::write(dir.join(UPDATE_WINDOW_FILE), state));
+    }
+}
 
 fn spawn_update_check(app: tauri::AppHandle) {
     if cfg!(debug_assertions) && env::var_os("ROGUECORD_UPDATE_CHECK").is_none() {
@@ -294,13 +398,20 @@ fn check_for_update(app: &tauri::AppHandle) {
             log_update(
                 app,
                 &format!(
-                    "installing update {} (current {})",
+                    "downloading update {} (current {})",
                     update.version, update.current_version
                 ),
             );
-            let install =
-                tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {}));
+            let install = tauri::async_runtime::block_on(update.download(|_, _| {}, || {}))
+                .and_then(|bytes| {
+                    wait_until_idle(app);
+                    log_update(app, &format!("installing update {}", update.version));
+                    remember_window(app);
+                    update.install(bytes)
+                });
             if let Err(error) = install {
+                // Nothing restarted, so the next start is an ordinary one.
+                let _ = window_before_update(app);
                 log_update(
                     app,
                     &format!("update to {} failed: {error}", update.version),

@@ -123,11 +123,29 @@ const parseXHtml = (html: string) => {
   };
 };
 
-const fetchXEmbedMetadata = async (canonicalUrl: string) => {
+type XMetadata = Awaited<ReturnType<typeof loadXEmbedMetadata>>;
+const xMetadata = new Map<string, Promise<XMetadata>>();
+
+// Kept in memory, so that opening a channel does not wait for X again for every old link.
+const fetchXEmbedMetadata = (canonicalUrl: string): Promise<XMetadata> => {
+  const known = xMetadata.get(canonicalUrl);
+  if (known) return known;
+  const request = loadXEmbedMetadata(canonicalUrl);
+  xMetadata.set(canonicalUrl, request);
+  if (xMetadata.size > 500) xMetadata.delete(xMetadata.keys().next().value!);
+  void request.then(result => {
+    // Failures may be temporary, but a slow or blocked X must not delay every request either.
+    if (!result) setTimeout(() => xMetadata.delete(canonicalUrl), 60_000).unref();
+  });
+  return request;
+};
+
+const loadXEmbedMetadata = async (canonicalUrl: string) => {
   const requestUrl = `${X_OEMBED_ENDPOINT}?omit_script=true&dnt=true&url=${encodeURIComponent(canonicalUrl)}`;
 
   try {
     const response = await fetch(requestUrl, {
+      signal: AbortSignal.timeout(3000),
       headers: {
         'User-Agent': 'RogueCord/1.0 (+https://publish.x.com/oembed)'
       }
@@ -382,15 +400,8 @@ export const extractEmbedsFromContent = async (content: string): Promise<Message
     if (uniqueUrls.length >= MAX_EMBEDS_PER_MESSAGE) break;
   }
 
-  const embeds: MessageEmbed[] = [];
-  for (const url of uniqueUrls) {
-    const embed = await buildEmbedFromUrl(url);
-    if (embed) {
-      embeds.push(embed);
-    }
-  }
-
-  return embeds;
+  const embeds = await Promise.all(uniqueUrls.map(buildEmbedFromUrl));
+  return embeds.filter(embed => embed !== null);
 };
 
 export const withMessageEmbeds = async <T extends Pick<Message, 'content'>>(message: T) => {

@@ -16,7 +16,7 @@ import {
   getTrackRecordingFileExtension,
   normalizeTrackRecordingMimeType
 } from '../storage/trackRecordingStorage';
-import { validHistory, validPublicKey, verifyAuthSignature, isMlDsaKey } from '../authKeys';
+import { validHistory, validPublicKey, verifyAuthSignature, isMlDsaKey, refuseHost } from '../authKeys';
 import {
   createUser,
   findPreviousIdentity,
@@ -41,9 +41,9 @@ import {
   updateUserProfile,
   updateUserPresenceStatus,
   getUsers,
+  getLastIps,
   hasAdminUser,
   getServer,
-  createServer,
   updateServerSettings,
   updateUserLastIp,
   getMatchingActiveBan,
@@ -64,16 +64,12 @@ import {
   updateServerStorageSettings,
   updateServerStorageLastError,
   updateServerStorageMigrationState,
-  updateFolderChannelFileStorage,
-  getAllFolderChannelFiles,
-  getAllMessageAttachments,
   getMessageAttachments,
   getMessageById,
   deleteMessageAttachmentById,
   deleteMessageById,
   toggleMessageReaction,
   getMessageReactionSummary,
-  updateMessageAttachmentStorage,
   getServerRoles,
   getServerRoleById,
   createServerRole,
@@ -82,6 +78,7 @@ import {
   reorderServerRoles,
   getUserServerRoles,
   hydrateUserWithServerRoles,
+  hydrateUsersWithServerRoles,
   setUserServerRoles,
   userHasServerRoleKey,
   registerPersistedS3ConfigResolver
@@ -175,20 +172,18 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { dataDir } from '../db';
 import {
-  buildS3ManagedFilesPrefix,
   createPresignedReadUrlForS3,
   buildS3StorageKey,
-  clearS3KeysByPrefix,
-  deleteS3Keys,
   deleteFileFromS3,
   downloadFileFromS3,
-  downloadFileFromS3ForMigration,
-  isMissingS3ObjectError,
   listS3KeysByPrefix,
   type S3StorageConfig,
   uploadFileToS3,
   validateS3Configuration
 } from '../storage/s3Storage';
+import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../storage/localFiles';
+import { StorageBusyError, isStorageMoving, withStorageMove, withStorageWrite } from '../storage/storageGate';
+import { runStorageMigration, type StorageMigrationProgressState, type StorageMigrationTarget } from '../storage/storageMigration';
 import { withMessageEmbeds } from '../messages/embeds';
 import {
   MAX_UPLOAD_CHUNK_SIZE_BYTES,
@@ -244,7 +239,6 @@ type StorageSettingsInput = {
   prefix?: string;
 };
 
-const filesRootDir = path.join(dataDir, 'files');
 const MAX_FOLDER_FILE_SIZE_BYTES = MAX_UPLOAD_FILE_SIZE_BYTES;
 const MAX_SERVER_ICON_SIZE_BYTES = 2 * 1024 * 1024;
 const MAX_USER_AVATAR_SIZE_BYTES = 10 * 1024 * 1024;
@@ -260,12 +254,6 @@ const BLOCKED_FOLDER_UPLOAD_EXTENSIONS = new Set([
   'vbs', 'vbe', 'wsf', 'wsh',
   'jar', 'appimage'
 ]);
-
-const ensureFilesRootDir = () => {
-  if (!fs.existsSync(filesRootDir)) {
-    fs.mkdirSync(filesRootDir, { recursive: true });
-  }
-};
 
 const sanitizeServerIdForPath = (serverId: string) => (serverId || '').replace(/[^a-zA-Z0-9-]/g, '');
 
@@ -621,25 +609,6 @@ const getNormalizedFileExtension = (name: string) => {
   return extension.replace('.', '').trim().toLowerCase();
 };
 
-const getSafeChannelFilesDir = (channelId: string) => {
-  ensureFilesRootDir();
-  const safeChannelId = (channelId || '').replace(/[^a-zA-Z0-9-]/g, '');
-  const dir = path.resolve(filesRootDir, safeChannelId);
-  const root = path.resolve(filesRootDir);
-  if (!dir.startsWith(root)) {
-    throw new Error('Unsafe channel path');
-  }
-  return dir;
-};
-
-const ensureChannelFilesDir = (channelId: string) => {
-  const dir = getSafeChannelFilesDir(channelId);
-  if (!fs.existsSync(dir)) {
-    fs.mkdirSync(dir, { recursive: true });
-  }
-  return dir;
-};
-
 const buildStoredFileUrl = (storageProvider: 'data_dir' | 's3', channelId: string, storageName: string, storageKey: string | null) => {
   if (storageProvider === 's3' && storageKey) {
     return null;
@@ -703,19 +672,6 @@ const enrichMessageAttachmentsForClient = async <T extends { id: string; channel
         }
       : null
   })));
-};
-
-const resolveSafeStoredFilePath = (channelId: string, storageName: string) => {
-  const channelDir = getSafeChannelFilesDir(channelId);
-  const safeStorageName = path.basename(storageName || '').replace(/[<>:"/\\|?*\u0000-\u001F]/g, '_').trim();
-  if (!safeStorageName) {
-    throw new Error('Invalid storage name');
-  }
-  const fullPath = path.resolve(channelDir, safeStorageName);
-  if (!fullPath.startsWith(channelDir)) {
-    throw new Error('Unsafe file path');
-  }
-  return fullPath;
 };
 
 const getActiveServerId = async () => {
@@ -1082,6 +1038,17 @@ const deleteStoredMessageAttachment = async (channelId: string, attachment: {
   }
 };
 
+/** For records that are already gone: a file that cannot be removed must not stop the rest. */
+const deleteStoredFiles = async (files: Array<Parameters<typeof deleteStoredMessageAttachment>[1] & { channel_id: string }>) => {
+  for (const file of files) {
+    try {
+      await deleteStoredMessageAttachment(file.channel_id, file);
+    } catch (error) {
+      console.warn('Failed to remove a stored file:', { channelId: file.channel_id, storageName: file.storage_name, error });
+    }
+  }
+};
+
 const sanitizeStoragePrefix = (prefix: string | null | undefined) => {
   const trimmed = (prefix || '').trim().replace(/^\/+/, '').replace(/\/+$/, '');
   return trimmed.length > 0 ? trimmed : null;
@@ -1302,46 +1269,6 @@ const buildMergedS3ConfigFromInput = (
   prefix: storageInput.prefix ?? currentS3?.prefix ?? null
 });
 
-type StorageMigrationTarget = 'data_dir' | 's3';
-
-type StorageMigrationProgressState = {
-  total: number;
-  done: number;
-  startedAt: string;
-};
-
-type ManagedStorageRecord = {
-  kind: 'folder_file' | 'message_attachment';
-  id: string;
-  channelId: string;
-  storageName: string;
-  mimeType: string | null;
-  storageProvider: 'data_dir' | 's3';
-  storageKey: string | null;
-  migratedToS3At: string | null;
-};
-
-type ManagedStorageMigrationResult = {
-  progress: StorageMigrationProgressState;
-  migratedRecordIds: string[];
-};
-
-type ManagedStorageMigrationCheckpoint = {
-  record: ManagedStorageRecord;
-  targetStorageKey: string | null;
-};
-
-const areS3ConfigsEquivalent = (left: S3StorageConfig, right: S3StorageConfig) => {
-  return left.provider === right.provider
-    && (left.providerUrl || '') === (right.providerUrl || '')
-    && left.endpoint === right.endpoint
-    && left.region === right.region
-    && left.bucket === right.bucket
-    && left.accessKey === right.accessKey
-    && left.secretKey === right.secretKey
-    && (left.prefix || '') === (right.prefix || '');
-};
-
 const broadcastServerStorageSettings = async () => {
   const settings = await getServerStorageSettings();
   const authenticatedConnections = Array.from(connectionManager.getClients()).filter((connection) => Boolean(connection.userId));
@@ -1386,532 +1313,14 @@ const persistMigrationProgress = async (
   await broadcastServerStorageSettings();
 };
 
-const incrementMigrationProgress = async (
-  serverId: string,
-  target: StorageMigrationTarget,
-  progress: StorageMigrationProgressState
-) => {
-  progress.done += 1;
-  await persistMigrationProgress(serverId, target, progress, null, 'running');
-};
-
-const mapFolderFileToManagedRecord = (file: Awaited<ReturnType<typeof getAllFolderChannelFiles>>[number]): ManagedStorageRecord => ({
-  kind: 'folder_file',
-  id: file.id,
-  channelId: file.channel_id,
-  storageName: file.storage_name,
-  mimeType: file.mime_type || null,
-  storageProvider: file.storage_provider,
-  storageKey: file.storage_key,
-  migratedToS3At: file.migrated_to_s3_at || null
-});
-
-const mapAttachmentToManagedRecord = (attachment: Awaited<ReturnType<typeof getAllMessageAttachments>>[number]): ManagedStorageRecord => ({
-  kind: 'message_attachment',
-  id: attachment.id,
-  channelId: attachment.channel_id,
-  storageName: attachment.storage_name,
-  mimeType: attachment.mime_type || null,
-  storageProvider: attachment.storage_provider,
-  storageKey: attachment.storage_key,
-  migratedToS3At: null
-});
-
-const updateManagedStorageRecord = async (record: ManagedStorageRecord) => {
-  if (record.kind === 'folder_file') {
-    await updateFolderChannelFileStorage({
-      fileId: record.id,
-      storageProvider: record.storageProvider,
-      storageKey: record.storageKey,
-      migratedToS3At: record.migratedToS3At
-    });
-    return;
-  }
-
-  await updateMessageAttachmentStorage({
-    attachmentId: record.id,
-    storageProvider: record.storageProvider,
-    storageKey: record.storageKey
-  });
-};
-
-const listManagedStorageRecords = async (): Promise<ManagedStorageRecord[]> => {
-  const folderFiles = await getAllFolderChannelFiles();
-  const attachments = await getAllMessageAttachments();
-  return [
-    ...folderFiles.map(mapFolderFileToManagedRecord),
-    ...attachments.map(mapAttachmentToManagedRecord)
-  ];
-};
-
-const clearManagedLocalFilesArea = () => {
-  ensureFilesRootDir();
-  if (!fs.existsSync(filesRootDir)) {
-    return;
-  }
-
-  for (const entry of fs.readdirSync(filesRootDir, { withFileTypes: true })) {
-    const fullPath = path.join(filesRootDir, entry.name);
-    fs.rmSync(fullPath, { recursive: true, force: true });
-  }
-};
-
-const clearManagedS3FilesArea = async (s3Config: S3StorageConfig) => {
-  return clearS3KeysByPrefix({
-    config: s3Config,
-    prefix: buildS3ManagedFilesPrefix(s3Config.prefix)
-  });
-};
-
-const rollbackManagedStorageMigration = async (input: {
-  target: StorageMigrationTarget;
-  s3Config: S3StorageConfig;
-  checkpoints: ManagedStorageMigrationCheckpoint[];
-  clearedTargetS3Keys: string[];
-}) => {
-  if (input.target === 'data_dir') {
-    clearManagedLocalFilesArea();
-  }
-
-  for (let index = input.checkpoints.length - 1; index >= 0; index -= 1) {
-    const checkpoint = input.checkpoints[index];
-    const previous = checkpoint.record;
-    const localPath = resolveSafeStoredFilePath(previous.channelId, previous.storageName);
-
-    if (input.target === 's3') {
-      if (checkpoint.targetStorageKey) {
-        try {
-          const buffer = await downloadFileFromS3({ config: input.s3Config, key: checkpoint.targetStorageKey });
-          ensureChannelFilesDir(previous.channelId);
-          fs.writeFileSync(localPath, buffer);
-        } finally {
-          await deleteS3Keys({ config: input.s3Config, keys: [checkpoint.targetStorageKey] });
-        }
-      }
-      await updateManagedStorageRecord(previous);
-      continue;
-    }
-
-    if (!previous.storageKey) {
-      throw new Error(`Rollback missing original S3 key for ${previous.kind} ${previous.id}`);
-    }
-
-    if (!fs.existsSync(localPath)) {
-      throw new Error(`Rollback missing staged local file for ${previous.kind} ${previous.id}`);
-    }
-
-    const buffer = fs.readFileSync(localPath);
-    await uploadFileToS3({
-      config: input.s3Config,
-      key: previous.storageKey,
-      buffer,
-      mimeType: previous.mimeType
-    });
-    fs.unlinkSync(localPath);
-    await updateManagedStorageRecord(previous);
-  }
-
-  if (input.target === 's3' && input.clearedTargetS3Keys.length > 0) {
-    const recordsByKey = new Map<string, ManagedStorageRecord>();
-    for (const checkpoint of input.checkpoints) {
-      if (checkpoint.targetStorageKey) {
-        recordsByKey.set(checkpoint.targetStorageKey, checkpoint.record);
-      }
-    }
-
-    for (const key of input.clearedTargetS3Keys) {
-      const originalRecord = recordsByKey.get(key);
-      if (!originalRecord) {
-        continue;
-      }
-
-      const localPath = resolveSafeStoredFilePath(originalRecord.channelId, originalRecord.storageName);
-      if (!fs.existsSync(localPath)) {
-        continue;
-      }
-
-      const buffer = fs.readFileSync(localPath);
-      await uploadFileToS3({
-        config: input.s3Config,
-        key,
-        buffer,
-        mimeType: originalRecord.mimeType
-      });
-    }
-  }
-};
-
-const migrateManagedStorageRecord = async (input: {
-  record: ManagedStorageRecord;
-  target: StorageMigrationTarget;
-  sourceS3Config: S3StorageConfig | null;
-  targetS3Config: S3StorageConfig | null;
-}): Promise<ManagedStorageMigrationCheckpoint | null> => {
-  const { record, target, sourceS3Config, targetS3Config } = input;
-  const markManagedS3RecordAsOrphaned = async () => {
-    console.warn('[STORAGE MIGRATION] Managed S3 record source object missing; marking record as migrated without file copy', {
-      kind: record.kind,
-      id: record.id,
-      key: record.storageKey,
-      target
-    });
-    await updateManagedStorageRecord({
-      ...record,
-      storageProvider: target === 's3' ? 's3' : 'data_dir',
-      storageKey: null,
-      migratedToS3At: target === 's3'
-        ? (record.kind === 'folder_file' ? new Date().toISOString() : record.migratedToS3At)
-        : (record.kind === 'folder_file' ? null : record.migratedToS3At)
-    });
-  };
-
-  if (target === 's3') {
-    if (!targetS3Config) {
-      throw new Error('Missing target S3 configuration for storage migration');
-    }
-
-    if (record.storageProvider === 's3' && record.storageKey) {
-      if (sourceS3Config && areS3ConfigsEquivalent(sourceS3Config, targetS3Config)) {
-        return null;
-      }
-
-      if (!sourceS3Config) {
-        throw new Error(`Missing source S3 configuration for ${record.kind} ${record.id}`);
-      }
-
-      let buffer: Buffer;
-      try {
-        ({ buffer } = await downloadFileFromS3ForMigration({ config: sourceS3Config, key: record.storageKey }));
-      } catch (error) {
-        if (!isMissingS3ObjectError(error)) {
-          throw error;
-        }
-        await markManagedS3RecordAsOrphaned();
-        return {
-          record,
-          targetStorageKey: null
-        };
-      }
-      const targetStorageKey = buildS3StorageKey(targetS3Config.prefix, record.channelId, record.storageName);
-      await uploadFileToS3({
-        config: targetS3Config,
-        key: targetStorageKey,
-        buffer,
-        mimeType: record.mimeType
-      });
-
-      await updateManagedStorageRecord({
-        ...record,
-        storageProvider: 's3',
-        storageKey: targetStorageKey,
-        migratedToS3At: record.kind === 'folder_file' ? new Date().toISOString() : record.migratedToS3At
-      });
-
-      return {
-        record,
-        targetStorageKey
-      };
-    }
-
-    const sourcePath = resolveSafeStoredFilePath(record.channelId, record.storageName);
-    if (!fs.existsSync(sourcePath)) {
-      await markManagedS3RecordAsOrphaned();
-      return {
-        record,
-        targetStorageKey: null
-      };
-    }
-
-    const buffer = fs.readFileSync(sourcePath);
-    const targetStorageKey = buildS3StorageKey(targetS3Config.prefix, record.channelId, record.storageName);
-    await uploadFileToS3({
-      config: targetS3Config,
-      key: targetStorageKey,
-      buffer,
-      mimeType: record.mimeType
-    });
-
-    await updateManagedStorageRecord({
-      ...record,
-      storageProvider: 's3',
-      storageKey: targetStorageKey,
-      migratedToS3At: record.kind === 'folder_file' ? new Date().toISOString() : record.migratedToS3At
-    });
-
-    return {
-      record,
-      targetStorageKey
-    };
-  }
-
-  if (record.storageProvider === 'data_dir') {
-    return null;
-  }
-  if (!record.storageKey) {
-    console.warn('[STORAGE MIGRATION] Managed S3 record storage key missing; skipping record', {
-      kind: record.kind,
-      id: record.id,
-      target
-    });
-    await markManagedS3RecordAsOrphaned();
-    return {
-      record,
-      targetStorageKey: null
-    };
-  }
-  if (!sourceS3Config) {
-    throw new Error(`Missing source S3 configuration for ${record.kind} ${record.id}`);
-  }
-
-  const targetPath = resolveSafeStoredFilePath(record.channelId, record.storageName);
-  ensureChannelFilesDir(record.channelId);
-  let buffer: Buffer;
+/** Runs a handler that stores files, or tells the client to retry while storage is being moved. */
+const storeFile = async (client: ClientConnection, handler: () => Promise<void>) => {
   try {
-    ({ buffer } = await downloadFileFromS3ForMigration({ config: sourceS3Config, key: record.storageKey }));
+    await withStorageWrite(handler);
   } catch (error) {
-    if (!isMissingS3ObjectError(error)) {
-      throw error;
-    }
-    await markManagedS3RecordAsOrphaned();
-    return {
-      record,
-      targetStorageKey: null
-    };
+    if (!(error instanceof StorageBusyError)) throw error;
+    client.ws.send(JSON.stringify({ type: 'error', payload: { message: error.message } }));
   }
-  fs.writeFileSync(targetPath, buffer);
-  await updateManagedStorageRecord({
-    ...record,
-    storageProvider: 'data_dir',
-    storageKey: null,
-    migratedToS3At: record.kind === 'folder_file' ? null : record.migratedToS3At
-  });
-
-  return {
-    record,
-    targetStorageKey: null
-  };
-};
-
-const migrateFolderFileToS3 = async (file: Awaited<ReturnType<typeof getAllFolderChannelFiles>>[number], s3Config: S3StorageConfig) => {
-  if (file.storage_provider === 's3' && file.storage_key) {
-    return false;
-  }
-
-  const sourcePath = resolveSafeStoredFilePath(file.channel_id, file.storage_name);
-  if (!fs.existsSync(sourcePath)) {
-    console.warn('[STORAGE MIGRATION] Local folder file source missing; skipping record', {
-      fileId: file.id,
-      channelId: file.channel_id,
-      storageName: file.storage_name
-    });
-    return false;
-  }
-
-  const buffer = fs.readFileSync(sourcePath);
-  const storageKey = buildS3StorageKey(s3Config.prefix, file.channel_id, file.storage_name);
-  await uploadFileToS3({
-    config: s3Config,
-    key: storageKey,
-    buffer,
-    mimeType: file.mime_type
-  });
-  await updateFolderChannelFileStorage({
-    fileId: file.id,
-    storageProvider: 's3',
-    storageKey,
-    migratedToS3At: new Date().toISOString()
-  });
-  try {
-    fs.unlinkSync(sourcePath);
-  } catch {
-    // keep source file when cleanup fails
-  }
-  return true;
-};
-
-const migrateFolderFileToDataDir = async (file: Awaited<ReturnType<typeof getAllFolderChannelFiles>>[number], s3Config: S3StorageConfig) => {
-  if (file.storage_provider === 'data_dir') {
-    return false;
-  }
-  if (!file.storage_key) {
-    throw new Error(`Missing S3 storage key for folder file ${file.id}`);
-  }
-
-  const targetPath = resolveSafeStoredFilePath(file.channel_id, file.storage_name);
-  ensureChannelFilesDir(file.channel_id);
-  let buffer: Buffer;
-  try {
-    buffer = await downloadFileFromS3({ config: s3Config, key: file.storage_key });
-  } catch (error) {
-    if (!isMissingS3ObjectError(error)) {
-      throw error;
-    }
-    console.warn('[STORAGE MIGRATION] S3 folder file source missing; skipping record', {
-      fileId: file.id,
-      channelId: file.channel_id,
-      storageKey: file.storage_key
-    });
-    return false;
-  }
-  fs.writeFileSync(targetPath, buffer);
-  await updateFolderChannelFileStorage({
-    fileId: file.id,
-    storageProvider: 'data_dir',
-    storageKey: null,
-    migratedToS3At: null
-  });
-  try {
-    await deleteFileFromS3({ config: s3Config, key: file.storage_key });
-  } catch {
-    // keep source object when cleanup fails
-  }
-  return true;
-};
-
-const migrateMessageAttachmentToS3 = async (attachment: Awaited<ReturnType<typeof getAllMessageAttachments>>[number], s3Config: S3StorageConfig) => {
-  if (attachment.storage_provider === 's3' && attachment.storage_key) {
-    return false;
-  }
-
-  const sourcePath = resolveSafeStoredFilePath(attachment.channel_id, attachment.storage_name);
-  if (!fs.existsSync(sourcePath)) {
-    console.warn('[STORAGE MIGRATION] Local message attachment source missing; skipping record', {
-      attachmentId: attachment.id,
-      channelId: attachment.channel_id,
-      storageName: attachment.storage_name
-    });
-    return false;
-  }
-
-  const buffer = fs.readFileSync(sourcePath);
-  const storageKey = buildS3StorageKey(s3Config.prefix, attachment.channel_id, attachment.storage_name);
-  await uploadFileToS3({
-    config: s3Config,
-    key: storageKey,
-    buffer,
-    mimeType: attachment.mime_type
-  });
-  await updateMessageAttachmentStorage({
-    attachmentId: attachment.id,
-    storageProvider: 's3',
-    storageKey
-  });
-  try {
-    fs.unlinkSync(sourcePath);
-  } catch {
-    // keep source file when cleanup fails
-  }
-  return true;
-};
-
-const migrateMessageAttachmentToDataDir = async (attachment: Awaited<ReturnType<typeof getAllMessageAttachments>>[number], s3Config: S3StorageConfig) => {
-  if (attachment.storage_provider === 'data_dir') {
-    return false;
-  }
-  if (!attachment.storage_key) {
-    throw new Error(`Missing S3 storage key for message attachment ${attachment.id}`);
-  }
-
-  const targetPath = resolveSafeStoredFilePath(attachment.channel_id, attachment.storage_name);
-  ensureChannelFilesDir(attachment.channel_id);
-  let buffer: Buffer;
-  try {
-    buffer = await downloadFileFromS3({ config: s3Config, key: attachment.storage_key });
-  } catch (error) {
-    if (!isMissingS3ObjectError(error)) {
-      throw error;
-    }
-    console.warn('[STORAGE MIGRATION] S3 message attachment source missing; skipping record', {
-      attachmentId: attachment.id,
-      channelId: attachment.channel_id,
-      storageKey: attachment.storage_key
-    });
-    return false;
-  }
-  fs.writeFileSync(targetPath, buffer);
-  await updateMessageAttachmentStorage({
-    attachmentId: attachment.id,
-    storageProvider: 'data_dir',
-    storageKey: null
-  });
-  try {
-    await deleteFileFromS3({ config: s3Config, key: attachment.storage_key });
-  } catch {
-    // keep source object when cleanup fails
-  }
-  return true;
-};
-
-const runStorageMigration = async (input: {
-  serverId: string;
-  target: StorageMigrationTarget;
-  sourceS3Config: S3StorageConfig | null;
-  targetS3Config: S3StorageConfig | null;
-}): Promise<ManagedStorageMigrationResult> => {
-  const startedAt = new Date().toISOString();
-  const records = await listManagedStorageRecords();
-  const progress: StorageMigrationProgressState = {
-    total: records.length,
-    done: 0,
-    startedAt
-  };
-  const checkpoints: ManagedStorageMigrationCheckpoint[] = [];
-  let clearedTargetS3Keys: string[] = [];
-
-  await persistMigrationProgress(input.serverId, input.target, progress, null, 'running');
-
-  if (input.target === 's3') {
-    if (!input.targetS3Config) {
-      throw new Error('Missing target S3 configuration for storage migration');
-    }
-    if (!input.sourceS3Config) {
-      clearedTargetS3Keys = await clearManagedS3FilesArea(input.targetS3Config);
-    }
-  } else {
-    clearManagedLocalFilesArea();
-  }
-
-  try {
-    for (const record of records) {
-      const checkpoint = await migrateManagedStorageRecord({
-        record,
-        target: input.target,
-        sourceS3Config: input.sourceS3Config,
-        targetS3Config: input.targetS3Config
-      });
-      if (checkpoint) {
-        checkpoints.push(checkpoint);
-      }
-      await incrementMigrationProgress(input.serverId, input.target, progress);
-    }
-  } catch (error) {
-    await rollbackManagedStorageMigration({
-      target: input.target,
-      s3Config: input.target === 's3'
-        ? input.targetS3Config as S3StorageConfig
-        : input.sourceS3Config as S3StorageConfig,
-      checkpoints,
-      clearedTargetS3Keys
-    });
-    throw error;
-  }
-
-  if (input.target === 's3') {
-    clearManagedLocalFilesArea();
-  } else {
-    const migratedSourceKeys = checkpoints
-      .map((checkpoint) => checkpoint.record.storageKey)
-      .filter((key): key is string => Boolean(key));
-    await deleteS3Keys({
-      config: input.sourceS3Config as S3StorageConfig,
-      keys: migratedSourceKeys
-    });
-  }
-
-  return {
-    progress,
-    migratedRecordIds: checkpoints.map((checkpoint) => checkpoint.record.id)
-  };
 };
 
 export const handleMessage = async (client: ClientConnection, messageStr: string) => {
@@ -2080,7 +1489,11 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
         await handleMarkChannelRead(client, payload);
         break;
       case 'send_message':
-        await handleSendMessage(client, payload);
+        if (Array.isArray(payload?.attachments) && payload.attachments.length > 0) {
+          await storeFile(client, () => handleSendMessage(client, payload));
+        } else {
+          await handleSendMessage(client, payload);
+        }
         break;
       case 'begin_file_upload':
         await handleBeginFileUpload(client, payload);
@@ -2089,7 +1502,7 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
         await handleUploadFileChunk(client, payload);
         break;
       case 'complete_file_upload':
-        await handleCompleteFileUpload(client, payload);
+        await storeFile(client, () => handleCompleteFileUpload(client, payload));
         break;
       case 'abort_file_upload':
         await handleAbortFileUpload(client, payload);
@@ -2122,7 +1535,7 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
         await handleFolderListFiles(client, payload);
         break;
       case 'folder_upload_file':
-        await handleFolderUploadFile(client, payload);
+        await storeFile(client, () => handleFolderUploadFile(client, payload));
         break;
       case 'folder_download_file':
         await handleFolderDownloadFile(client, payload);
@@ -2246,14 +1659,8 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
       case 'voice_state_update':
         await handleVoiceStateUpdate(client, payload);
         break;
-      case 'CREATE_SERVER':
-        await handleCreateServer(client, payload);
-        break;
       case 'UPDATE_SERVER_SETTINGS':
         await handleUpdateServerSettingsUppercase(client, payload);
-        break;
-      case 'JOIN_SERVER':
-        await handleJoinServer(client, payload);
         break;
       case 'kick_member':
         await handleKickMember(client, payload);
@@ -2269,7 +1676,8 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
     }
   } catch (error) {
     // JSON parse errors can include the original input, including private coordinates.
-    console.error('Error handling message type:', messageType || 'invalid JSON');
+    const detail = messageType && !messageType.startsWith('drive_') ? [error] : [];
+    console.error('Error handling message type:', messageType || 'invalid JSON', ...detail);
     client.ws.send(JSON.stringify({ type: 'error', payload: {
       message: messageType === 'drive_location_update' && error instanceof Error ? error.message : 'Internal server error',
       ...(requestId ? { request_id: requestId } : {})
@@ -2280,6 +1688,7 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
 type AuthRequest = { username: string, publicKey: string, previousKeyIds?: string[], avatarUrl?: string | null, driverAvatarUrl?: string | null, statusEmoji?: string | null, statusText?: string | null };
 type PendingAuth = {
   challenge: string;
+  serverId: string | null;
   payload: AuthRequest;
   userId?: string;
   previous?: Awaited<ReturnType<typeof findPreviousIdentity>>;
@@ -2287,7 +1696,7 @@ type PendingAuth = {
   normalizedDriverAvatar: ParsedDriverAvatarDataUrl | null;
 };
 const pendingAuth = new WeakMap<ClientConnection, PendingAuth>();
-const authError = (client: ClientConnection) => client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Authentication failed' } }));
+const authError = (client: ClientConnection, message = 'Authentication failed') => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
 
 const handleAuthRequest = async (client: ClientConnection, payload: AuthRequest) => {
   pendingAuth.delete(client);
@@ -2340,10 +1749,11 @@ const handleAuthRequest = async (client: ClientConnection, payload: AuthRequest)
   const previous = current ? undefined : await findPreviousIdentity(previousKeyIds.map(id => id.toLowerCase()));
   if (previous && !isMlDsaKey(publicKey)) return authError(client);
   const challenge = crypto.randomBytes(32).toString('hex');
-  const pending = { challenge, payload, userId: current?.id ?? previous?.id, previous, normalizedAvatar, normalizedDriverAvatar };
+  const serverId = await getActiveServerId();
+  const pending = { challenge, serverId, payload, userId: current?.id ?? previous?.id, previous, normalizedAvatar, normalizedDriverAvatar };
   if (await rejectBannedAuth(client, pending)) return;
   pendingAuth.set(client, pending);
-  client.ws.send(JSON.stringify({ type: 'auth:challenge', payload: { challenge, previousKeyId: previous?.public_key_id } }));
+  client.ws.send(JSON.stringify({ type: 'auth:challenge', payload: { challenge, serverId, previousKeyId: previous?.public_key_id } }));
 };
 
 async function rejectBannedAuth(client: ClientConnection, pending: PendingAuth) {
@@ -2458,16 +1868,22 @@ async function applyAuthProfile(pending: PendingAuth, user: Awaited<ReturnType<t
   return user;
 }
 
-const handleAuthResponse = async (client: ClientConnection, payload: { signature: string; previousSignature?: string }) => {
+const handleAuthResponse = async (client: ClientConnection, payload: { signature: string; previousSignature?: string; host?: string }) => {
   const pending = pendingAuth.get(client);
   pendingAuth.delete(client);
   if (!pending || !payload) return authError(client);
-  const { challenge, previous, userId, payload: { publicKey } } = pending;
+  const { challenge, serverId, previous, userId, payload: { publicKey } } = pending;
+  const { host } = payload;
+  const refusal = refuseHost(host);
+  if (refusal) return authError(client, refusal);
 
   try {
+    const legacy = host === undefined;
     const message = Buffer.from(previous
-      ? JSON.stringify(['roguecord:rotate:v1', challenge, previous.public_key_id, publicKey])
-      : challenge, 'utf8');
+      ? JSON.stringify(legacy
+        ? ['roguecord:rotate:v1', challenge, previous.public_key_id, publicKey]
+        : ['roguecord:rotate:v2', host, serverId, challenge, previous.public_key_id, publicKey])
+      : legacy ? challenge : JSON.stringify(['roguecord:auth:v2', host, serverId, challenge, publicKey]), 'utf8');
     if (!await verifyAuthSignature(publicKey, message, payload.signature)
       || (previous && !await verifyAuthSignature(previous.public_key, message, payload.previousSignature))) return authError(client);
     if (await rejectBannedAuth(client, pending)) return;
@@ -2524,7 +1940,7 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
         // Send full member list to the newly authenticated user
         const allUsers = await getUsers();
         const persistedS3Config = await getPersistedS3Config();
-        const hydratedUsers = server?.id ? await Promise.all(allUsers.map((member) => hydrateUserWithServerRoles(server.id, member))) : allUsers;
+        const hydratedUsers = server?.id ? await hydrateUsersWithServerRoles(server.id, allUsers) : allUsers;
         const hydratedUsersWithResolvedAvatars = await Promise.all(
           hydratedUsers.map(async (member: any) => ({
             ...member,
@@ -2550,9 +1966,9 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
         );
         const onlineUserIdsList = connectionManager.getOnlineUserIds();
         const onlineUserIdsSet = new Set(onlineUserIdsList);
-        const memberIps = Object.fromEntries(
-          allUsers.map((member) => [member.id, member.last_ip || connectionManager.getUserIp(member.id) || null])
-        );
+        const permissions = await getPermissionContext(user.id);
+        const memberIps = permissions && userHasPermission(permissions.roles, 'moderate_members')
+          ? Object.fromEntries(await getLastIps()) : {};
         client.ws.send(JSON.stringify({
           type: 'member_list',
           payload: {
@@ -2959,7 +2375,7 @@ const handleDeleteChannel = async (client: ClientConnection, payload: { channel_
   }
 
   try {
-    await deleteChannel(channel_id);
+    void deleteStoredFiles(await deleteChannel(channel_id));
 
     if (channel.type === 'voice' || channel.type === 'drive') {
       driveParticipants.removeChannel(channel_id);
@@ -2983,17 +2399,6 @@ const handleDeleteChannel = async (client: ClientConnection, payload: { channel_
         if (rooms.get(channel_id) === room) rooms.delete(channel_id);
       }
       clearVoiceChannelStats(channel_id);
-    }
-
-    if (channel.type === 'folder') {
-      try {
-        const channelDir = getSafeChannelFilesDir(channel_id);
-        if (fs.existsSync(channelDir)) {
-          fs.rmSync(channelDir, { recursive: true, force: true });
-        }
-      } catch (cleanupError) {
-        console.warn('Failed to cleanup folder channel files directory:', cleanupError);
-      }
     }
 
     connectionManager.broadcastToAuthenticated({
@@ -3109,6 +2514,8 @@ const handleBeginFileUpload = async (
       upload_id: upload.uploadId,
       channel_id: channelId,
       kind,
+      // This server takes upload_ids, confirms with file_upload_completed and names the upload in errors.
+      multiple: true,
       chunk_size_bytes: MAX_UPLOAD_CHUNK_SIZE_BYTES,
       max_file_size_bytes: MAX_UPLOAD_FILE_SIZE_BYTES
     }
@@ -3451,43 +2858,53 @@ const createMessageAttachmentRecord = async (input: {
   };
 };
 
+const MAX_MESSAGE_ATTACHMENTS = 50;
+
 const handleCompleteFileUpload = async (
   client: ClientConnection,
-  payload: { upload_id?: string; content?: string; reply_to_message_id?: string | null }
+  payload: { upload_id?: string; upload_ids?: string[]; content?: string; reply_to_message_id?: string | null }
 ) => {
   if (!client.userId) return;
 
-  const uploadId = typeof payload?.upload_id === 'string' ? payload.upload_id.trim() : '';
-  if (!uploadId) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Upload ID is required' } }));
-    return;
-  }
+  // Several uploads become the attachments of one message. The first id names the request in replies.
+  const uploadIds = [...new Set(Array.isArray(payload?.upload_ids) ? payload.upload_ids : [payload?.upload_id])]
+    .map((id) => typeof id === 'string' ? id.trim() : '');
+  const uploadId = uploadIds[0] || '';
+  const sendError = (message: string) => client.ws.send(JSON.stringify({ type: 'error', payload: { message, upload_id: uploadId } }));
+  if (!uploadId || uploadIds.length > MAX_MESSAGE_ATTACHMENTS) return sendError('Upload ID is required');
 
-  const pendingUpload = getPendingUpload(uploadId);
-  if (!pendingUpload || pendingUpload.userId !== client.userId) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Upload session not found' } }));
-    return;
+  const uploads = uploadIds.flatMap((id) => getPendingUpload(id) ?? []);
+  const [pendingUpload] = uploads;
+  if (!pendingUpload || uploads.length !== uploadIds.length || uploads.some((upload) => upload.userId !== client.userId
+    || upload.channelId !== pendingUpload.channelId || (uploads.length > 1 && upload.kind !== 'message_attachment'))) {
+    return sendError('Upload session not found');
   }
+  if (uploads.some((upload) => upload.receivedBytes !== upload.expectedSize)) return sendError('Upload is incomplete');
 
   if (pendingUpload.kind === 'folder_file' && !(await requireServerPermission(client, 'manage_folder_files', 'Insufficient permissions to upload files'))) {
     return;
   }
 
+  const stored: Awaited<ReturnType<typeof finalizePendingUpload>>[] = [];
+  let recorded = false;
   try {
     const storageRuntime = await getStorageRuntimeConfig();
-    const finalized = storageRuntime.storageType === 's3' && storageRuntime.s3Config
-      ? await finalizePendingUpload(uploadId, {
-          storageType: 's3',
-          s3Config: storageRuntime.s3Config,
-          s3Prefix: storageRuntime.s3Config.prefix
-        })
-      : await finalizePendingUpload(uploadId, {
-          storageType: 'data_dir',
-          localTargetPath: (() => {
-            ensureChannelFilesDir(pendingUpload.channelId);
-            return resolveSafeStoredFilePath(pendingUpload.channelId, pendingUpload.storageName);
-          })()
-        });
+    for (const upload of uploads) {
+      stored.push(storageRuntime.storageType === 's3' && storageRuntime.s3Config
+        ? await finalizePendingUpload(upload.uploadId, {
+            storageType: 's3',
+            s3Config: storageRuntime.s3Config,
+            s3Prefix: storageRuntime.s3Config.prefix
+          })
+        : await finalizePendingUpload(upload.uploadId, {
+            storageType: 'data_dir',
+            localTargetPath: (() => {
+              ensureChannelFilesDir(upload.channelId);
+              return resolveSafeStoredFilePath(upload.channelId, upload.storageName);
+            })()
+          }));
+    }
+    const finalized = stored[0]!;
 
     if (pendingUpload.kind === 'folder_file') {
       const user = await getUserById(client.userId);
@@ -3505,6 +2922,7 @@ const handleCompleteFileUpload = async (
         sizeBytes: pendingUpload.expectedSize,
         uploaderUserId: client.userId
       });
+      recorded = true;
 
       connectionManager.broadcastToAuthenticated({
         type: 'folder_file_uploaded',
@@ -3521,6 +2939,7 @@ const handleCompleteFileUpload = async (
         type: 'folder_upload_success',
         payload: { channel_id: pendingUpload.channelId, file_id: created.id }
       }));
+      client.ws.send(JSON.stringify({ type: 'file_upload_completed', payload: { upload_id: uploadId } }));
       return;
     }
 
@@ -3535,7 +2954,7 @@ const handleCompleteFileUpload = async (
       throw new Error('Channel not found');
     }
 
-    const user = await getUserById(client.userId);
+    const user = await getResolvedUser(client.userId);
     if (!user) {
       throw new Error('User not found');
     }
@@ -3553,16 +2972,20 @@ const handleCompleteFileUpload = async (
     }
 
     const message = await createMessage(channelId, client.userId, content || '', replyToMessageId);
-    const createdAttachment = await createMessageAttachmentRecord({
-      channelId,
-      messageId: message.id,
-      originalName: pendingUpload.originalName,
-      storageName: pendingUpload.storageName,
-      storageProvider: finalized.storageProvider,
-      storageKey: finalized.storageKey,
-      mimeType: pendingUpload.mimeType,
-      sizeBytes: pendingUpload.expectedSize
-    });
+    recorded = true;
+    const createdAttachments = [];
+    for (const upload of stored) {
+      createdAttachments.push(await createMessageAttachmentRecord({
+        channelId,
+        messageId: message.id,
+        originalName: upload.originalName,
+        storageName: upload.storageName,
+        storageProvider: upload.storageProvider,
+        storageKey: upload.storageKey,
+        mimeType: upload.mimeType,
+        sizeBytes: upload.expectedSize
+      }));
+    }
 
     await markChannelReadUpToMessage({
       userId: client.userId,
@@ -3577,7 +3000,7 @@ const handleCompleteFileUpload = async (
     const messageWithUser = await withMessageEmbeds({
       ...message,
       user,
-      attachments: [createdAttachment],
+      attachments: createdAttachments,
       reactions: message.reactions || [],
       reply_to_message: replyToMessage && replyUser
         ? {
@@ -3592,11 +3015,14 @@ const handleCompleteFileUpload = async (
       type: 'new_message',
       payload: { message: messageWithUser }
     });
+    client.ws.send(JSON.stringify({ type: 'file_upload_completed', payload: { upload_id: uploadId } }));
   } catch (error) {
-    client.ws.send(JSON.stringify({
-      type: 'error',
-      payload: { message: error instanceof Error ? error.message : 'Failed to finalize upload' }
-    }));
+    // Nothing refers to these files yet, so nobody could ever see or delete them.
+    if (!recorded) await deleteStoredFiles(stored.map((upload) => ({
+      channel_id: upload.channelId, storage_provider: upload.storageProvider, storage_key: upload.storageKey, storage_name: upload.storageName
+    })));
+    for (const upload of uploads) abortPendingUpload(upload.uploadId);
+    sendError(error instanceof Error ? error.message : 'Failed to finalize upload');
   }
 };
 
@@ -3606,6 +3032,7 @@ const handleAbortFileUpload = async (client: ClientConnection, payload: { upload
   if (!uploadId) {
     return;
   }
+  if (getPendingUpload(uploadId)?.userId !== client.userId) return;
   abortPendingUpload(uploadId);
   client.ws.send(JSON.stringify({ type: 'file_upload_aborted', payload: { upload_id: uploadId } }));
 };
@@ -3729,7 +3156,7 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
   });
   
   const replyAttachmentMap = replyToMessage ? await getMessageAttachments([replyToMessage.id]) : {};
-  const replyUser = replyToMessage ? await getUserById(replyToMessage.user_id) : null;
+  const replyUser = replyToMessage ? await getResolvedUser(replyToMessage.user_id) : null;
 
   const messageWithUser = await withMessageEmbeds({
     ...message,
@@ -3753,6 +3180,11 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
   });
 };
 
+// Emoji only: other clients render this text.
+const isReactionEmoji = (value: string) => value.length <= 64
+  && /^[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(value)
+  && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value);
+
 const handleToggleMessageReaction = async (
   client: ClientConnection,
   payload: { channel_id?: string; message_id?: string; emoji?: string }
@@ -3762,7 +3194,7 @@ const handleToggleMessageReaction = async (
   const channelId = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
   const messageId = typeof payload?.message_id === 'string' ? payload.message_id : '';
   const emoji = typeof payload?.emoji === 'string' ? payload.emoji.trim() : '';
-  if (!channelId || !messageId || !emoji) {
+  if (!channelId || !messageId || !isReactionEmoji(emoji)) {
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Invalid reaction payload' } }));
     return;
   }
@@ -4122,9 +3554,6 @@ const handleDeleteMessage = async (
   }
 
   try {
-    for (const attachment of attachments) {
-      await deleteMessageAttachmentById(attachment.id);
-    }
     await deleteMessageById(message.id);
   } catch (error) {
     console.error('Failed to delete message metadata:', error);
@@ -4176,27 +3605,30 @@ export const handleClientDisconnect = (client: ClientConnection) => {
 
 const handleJoinVoiceChannel = async (
   client: ClientConnection,
-  payload: { channel_id: string, isMuted?: boolean, isDeafened?: boolean, takeover?: boolean }
+  payload: { channel_id: string, isMuted?: boolean, isDeafened?: boolean, takeover?: boolean, session_id?: string }
 ) => {
   const userId = client.userId;
   if (!userId) return;
   const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
   if (!channel_id) return;
-  if (client.pendingVoiceJoinChannelId === channel_id) return;
-  client.pendingVoiceJoinChannelId = channel_id;
+  if (client.pendingVoiceJoin?.channelId === channel_id) return;
+  const pendingJoin = { channelId: channel_id };
+  client.pendingVoiceJoin = pendingJoin;
+  if (typeof payload.session_id === 'string' && payload.session_id.length <= 64) client.voiceSessionId = payload.session_id;
+  const isWanted = () => client.ws.readyState === 1 && client.userId === userId && client.pendingVoiceJoin === pendingJoin;
   const isMuted = payload?.isMuted ?? false;
   const isDeafened = payload?.isDeafened ?? false;
   const takeover = payload?.takeover ?? false;
 
   try {
     const user = await getUserById(userId);
-    if (!user || client.ws.readyState !== 1) return;
+    if (!user || !isWanted()) return;
     const resolvedJoiner = await getResolvedUser(user.id);
     const avatarUrl = resolvedJoiner?.avatar_url || user.avatar_url;
     const driverAvatarUrl = resolvedJoiner?.driver_avatar_url || user.driver_avatar_url;
     // Validate immediately before admission so deletion or identity changes during lookups cannot create a stale room.
     const channel = await getChannelById(channel_id);
-    if (client.ws.readyState !== 1 || client.userId !== userId) return;
+    if (!isWanted()) return;
     if (!channel || (channel.type !== 'voice' && channel.type !== 'drive')) {
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Voice or drive channel not found' } }));
       return;
@@ -4249,7 +3681,7 @@ const handleJoinVoiceChannel = async (
 
       // Re-validate after room acquisition in case the channel was deleted or changed while creating the router.
       const currentChannel = await getChannelById(channel_id);
-      if (client.ws.readyState !== 1 || client.userId !== userId) {
+      if (!isWanted()) {
         abortJoin();
         return;
       }
@@ -4258,15 +3690,13 @@ const handleJoinVoiceChannel = async (
         abortJoin();
         return;
       }
-      if (client.ws.readyState !== 1 || client.userId !== userId) {
-        abortJoin();
-        return;
-      }
 
       const oldOwner = room.peers.get(userId)?.ownerClient;
       if (oldOwner && oldOwner !== client) {
         const notice = JSON.stringify({ type: 'voice_session_taken_over', payload: { channel_id } });
-        if (takeover !== true) {
+        // After a network change the old connection can look alive for minutes, but it is the same app.
+        const sameApp = !!client.voiceSessionId && oldOwner.voiceSessionId === client.voiceSessionId;
+        if (takeover !== true && !sameApp) {
           if (payload.takeover === false) client.ws.send(notice);
           else client.ws.send(JSON.stringify({ type: 'error', payload: {
             message: `${channel.type === 'drive' ? 'Drive' : 'Voice'} channel already joined on another connection`
@@ -4276,7 +3706,7 @@ const handleJoinVoiceChannel = async (
         }
 
         // The pending join keeps the router alive. Leave and replace the peer without yielding.
-        leaveVoiceRoom(oldOwner, { channel_id });
+        leaveVoiceRoom(oldOwner, { channel_id }, { keepTrackRuns: sameApp });
         try {
           if (oldOwner.ws.readyState === 1) oldOwner.ws.send(notice);
         } catch (error) {
@@ -4295,10 +3725,6 @@ const handleJoinVoiceChannel = async (
           return;
         }
       }
-      if (client.ws.readyState !== 1 || client.userId !== userId) {
-        abortJoin();
-        return;
-      }
 
       const peer = getPeer(room, userId);
       activePeer = peer;
@@ -4306,8 +3732,7 @@ const handleJoinVoiceChannel = async (
       peer.isMuted = isMuted;
       peer.isDeafened = isDeafened;
 
-      const isJoinStillCurrent = () => client.ws.readyState === 1
-        && client.userId === userId
+      const isJoinStillCurrent = () => isWanted()
         && isRoomPeerOwned(room as Room, client, peer)
         && room?.peers.get(userId) === peer
         && rooms.get(channel_id) === room
@@ -4321,49 +3746,28 @@ const handleJoinVoiceChannel = async (
         isMuted: boolean | undefined;
         isDeafened: boolean | undefined;
       };
-      let users: VoiceJoinedUser[] = [];
-      let snapshotStable = false;
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        if (!isJoinStillCurrent()) break;
-        const peerSnapshot = Array.from(room.peers.entries()).map(([peerUserId, roomPeer]) => ({
-          userId: peerUserId,
-          peer: roomPeer,
-          isMuted: roomPeer.isMuted,
-          isDeafened: roomPeer.isDeafened,
-          ownerClient: roomPeer.ownerClient
-        }));
-        const fetchedUsers: VoiceJoinedUser[] = [];
-        for (const entry of peerSnapshot) {
-          const u = await getUserById(entry.userId);
-          if (u) {
-            const resolvedPeerUser = await getResolvedUser(u.id);
-            fetchedUsers.push({
-              id: u.id,
-              username: u.username,
-              avatar_url: resolvedPeerUser?.avatar_url || u.avatar_url,
-              driver_avatar_url: resolvedPeerUser?.driver_avatar_url || u.driver_avatar_url,
-              isMuted: entry.isMuted,
-              isDeafened: entry.isDeafened
-            });
-          }
-        }
-        const unchanged = room.peers.size === peerSnapshot.length && peerSnapshot.every((entry) => {
-          const currentPeer = (room as Room).peers.get(entry.userId);
-          if (!currentPeer || currentPeer !== entry.peer) return false;
-          return currentPeer.isMuted === entry.isMuted
-            && currentPeer.isDeafened === entry.isDeafened
-            && currentPeer.ownerClient === entry.ownerClient;
-        });
-        if (unchanged) {
-          users = fetchedUsers;
-          snapshotStable = true;
-          break;
-        }
+      // Look up each participant once. When nobody is missing, the list is built without yielding, so it is current.
+      const profiles = new Map<string, Awaited<ReturnType<typeof getResolvedUser>>>();
+      for (;;) {
+        const missing = [...room.peers.keys()].filter((id) => !profiles.has(id));
+        if (!missing.length || !isJoinStillCurrent()) break;
+        for (const id of missing) profiles.set(id, await getResolvedUser(id));
       }
-
-      if (!snapshotStable || !isJoinStillCurrent()) {
+      if (!isJoinStillCurrent()) {
         abortJoin(peer);
         return;
+      }
+      const users: VoiceJoinedUser[] = [];
+      for (const [id, roomPeer] of room.peers) {
+        const profile = profiles.get(id);
+        if (profile) users.push({
+          id,
+          username: profile.username,
+          avatar_url: profile.avatar_url,
+          driver_avatar_url: profile.driver_avatar_url,
+          isMuted: roomPeer.isMuted,
+          isDeafened: roomPeer.isDeafened
+        });
       }
 
       // Call-start detection (idempotent): callStartedAt is null ONLY when this is the first member of an empty channel.
@@ -4404,8 +3808,8 @@ const handleJoinVoiceChannel = async (
         void broadcastActiveRuns(channel_id).catch(console.error);
         // Rejoining after an outage re-syncs the recording session: an expired run stops it, an active
         // run keeps the session (and its three-minute cap) running.
-        void driveTracksStore.getActiveRuns(channel_id, client.userId)
-          .then((runs) => trackRecordings.reconcile(channel_id, client.userId as string, runs))
+        void driveTracksStore.getActiveRuns(channel_id, userId)
+          .then((runs) => trackRecordings.reconcile(channel_id, userId, runs))
           .catch(console.error);
       }
     } catch (error) {
@@ -4418,9 +3822,7 @@ const handleJoinVoiceChannel = async (
       }
     }
   } finally {
-    if (client.pendingVoiceJoinChannelId === channel_id) {
-      client.pendingVoiceJoinChannelId = null;
-    }
+    if (client.pendingVoiceJoin === pendingJoin) client.pendingVoiceJoin = null;
   }
 };
 
@@ -4662,6 +4064,7 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
       source,
       peerTransports: Array.from(peer.transports.keys()),
     });
+    client.ws.send(JSON.stringify({ type: 'webrtc_error', payload: { channel_id, transport_id, stage: 'produce', kind, source: normalizedSource, request_id, message: 'Transport not found' } }));
     return;
   }
 
@@ -4899,6 +4302,7 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
       producer_id,
       peerTransports: Array.from(peer.transports.keys()),
     });
+    client.ws.send(JSON.stringify({ type: 'webrtc_error', payload: { channel_id, transport_id, stage: 'consume', producer_id, request_id: request_id || null, message: 'Transport not found' } }));
     return;
   }
 
@@ -4948,7 +4352,7 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     });
     client.ws.send(JSON.stringify({
       type: 'webrtc_error',
-      payload: { channel_id, transport_id, stage: 'consume', producer_id, message: (error as Error).message }
+      payload: { channel_id, transport_id, stage: 'consume', producer_id, request_id: request_id || null, message: (error as Error).message }
     }));
     return;
   }
@@ -5313,8 +4717,10 @@ const handleUpdateProducerSimulcast = (
   }
 };
 
-const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { channel_id: string }, options?: { keepTrackRuns?: boolean }) =>
+const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { channel_id: string }, options?: { keepTrackRuns?: boolean }) => {
+  if (client.pendingVoiceJoin?.channelId === payload?.channel_id) client.pendingVoiceJoin = null;
   leaveVoiceRoom(client, payload, options);
+};
 
 const leaveVoiceRoom = (client: ClientConnection, payload: { channel_id: string }, options: { keepTrackRuns?: boolean } = {}) => {
   if (!client.userId) return;
@@ -5533,12 +4939,14 @@ const handleSubmitAdminKey = async (client: ClientConnection, payload: { key: st
 const handleUpdateServerSettings = async (client: ClientConnection, payload: { serverId: string, title: string, rulesChannelId: string | null, welcomeChannelId: string | null }) => {
   if (!client.userId) return;
   
-  const settingsPermissionContext = await requireServerPermission(client, 'manage_server_settings', 'Insufficient permissions to update server settings');
-  if (!settingsPermissionContext) {
+  const settingsPermissionContext = await getPermissionContext(client.userId);
+  const canManage = (permission: ServerPermission) => !!settingsPermissionContext && userHasPermission(settingsPermissionContext.roles, permission);
+  if (!settingsPermissionContext || !(canManage('manage_server_settings') || (payload && 'storage' in payload && canManage('manage_storage_settings')))) {
+    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Insufficient permissions to update server settings' } }));
     return;
   }
 
-  const typedPayload = payload as {
+  let typedPayload = payload as {
     serverId: string;
     title: string;
     rulesChannelId: string | null;
@@ -5569,6 +4977,17 @@ const handleUpdateServerSettings = async (client: ClientConnection, payload: { s
     };
   };
 
+  if (!canManage('manage_server_settings')) {
+    // Storage managers may not change anything else.
+    const current = await getServer();
+    typedPayload = {
+      serverId: typedPayload.serverId,
+      storage: typedPayload.storage,
+      title: current?.title || current?.name || '',
+      rulesChannelId: current?.rulesChannelId ?? null,
+      welcomeChannelId: current?.welcomeChannelId ?? null
+    };
+  }
   const { serverId, title, rulesChannelId, welcomeChannelId } = typedPayload;
   
   if (!serverId) {
@@ -5581,8 +5000,13 @@ const handleUpdateServerSettings = async (client: ClientConnection, payload: { s
     return;
   }
 
-  if (typedPayload.storage && !userHasPermission(settingsPermissionContext.roles, 'manage_storage_settings')) {
+  if (typedPayload.storage && !canManage('manage_storage_settings')) {
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Insufficient permissions to update storage settings' } }));
+    return;
+  }
+
+  if (typedPayload.storage && isStorageMoving()) {
+    client.ws.send(JSON.stringify({ type: 'error', payload: { message: new StorageBusyError().message } }));
     return;
   }
 
@@ -5648,31 +5072,34 @@ const handleUpdateServerSettings = async (client: ClientConnection, payload: { s
         await broadcastServerStorageSettings();
 
         try {
-          const migrationResult = await runStorageMigration({
-            serverId,
-            target: 's3',
-            sourceS3Config: currentStorageType === 's3' ? normalizeS3Config(currentS3 || {}) : null,
-            targetS3Config: mergedS3Config
-          });
-          await updateServerStorageSettings({
-            serverId,
-            storageType: 's3',
-            storageProvider: mergedS3Config.provider === 'cloudflare_r2' ? 'cloudflare_r2' : 'generic_s3',
-            storageProviderUrl: mergedS3Config.providerUrl || null,
-            s3Endpoint: mergedS3Config.endpoint,
-            s3Region: mergedS3Config.region,
-            s3Bucket: mergedS3Config.bucket,
-            s3AccessKey: mergedS3Config.accessKey,
-            s3SecretKey: mergedS3Config.secretKey,
-            s3Prefix: mergedS3Config.prefix || null,
-            storageLastError: null
+          const progress = await withStorageMove(async () => {
+            const result = await runStorageMigration({
+              target: 's3',
+              sourceS3Config: currentStorageType === 's3' ? normalizeS3Config(currentS3 || {}) : null,
+              targetS3Config: mergedS3Config,
+              onProgress: (state) => persistMigrationProgress(serverId, 's3', state, null)
+            });
+            await updateServerStorageSettings({
+              serverId,
+              storageType: 's3',
+              storageProvider: mergedS3Config.provider === 'cloudflare_r2' ? 'cloudflare_r2' : 'generic_s3',
+              storageProviderUrl: mergedS3Config.providerUrl || null,
+              s3Endpoint: mergedS3Config.endpoint,
+              s3Region: mergedS3Config.region,
+              s3Bucket: mergedS3Config.bucket,
+              s3AccessKey: mergedS3Config.accessKey,
+              s3SecretKey: mergedS3Config.secretKey,
+              s3Prefix: mergedS3Config.prefix || null,
+              storageLastError: null
+            });
+            return result;
           });
           await updateServerStorageMigrationState({
             serverId,
             status: 'idle',
             target: null,
-            total: migrationResult.progress.total,
-            done: migrationResult.progress.done,
+            total: progress.total,
+            done: progress.done,
             message: null,
             startedAt: null
           });
@@ -5716,31 +5143,34 @@ const handleUpdateServerSettings = async (client: ClientConnection, payload: { s
           await broadcastServerStorageSettings();
 
           try {
-            const migrationResult = await runStorageMigration({
-              serverId,
-              target: 'data_dir',
-              sourceS3Config: currentS3Config,
-              targetS3Config: null
-            });
-            await updateServerStorageSettings({
-              serverId,
-              storageType: 'data_dir',
-              storageProvider: currentS3?.provider === 'cloudflare_r2' ? 'cloudflare_r2' : 'generic_s3',
-              storageProviderUrl: currentS3?.providerUrl || null,
-              s3Endpoint: currentS3?.endpoint || null,
-              s3Region: currentS3?.region || null,
-              s3Bucket: currentS3?.bucket || null,
-              s3AccessKey: currentS3?.accessKey || null,
-              s3SecretKey: currentS3?.secretKey || null,
-              s3Prefix: currentS3?.prefix || null,
-              storageLastError: null
+            const progress = await withStorageMove(async () => {
+              const result = await runStorageMigration({
+                target: 'data_dir',
+                sourceS3Config: currentS3Config,
+                targetS3Config: null,
+                onProgress: (state) => persistMigrationProgress(serverId, 'data_dir', state, null)
+              });
+              await updateServerStorageSettings({
+                serverId,
+                storageType: 'data_dir',
+                storageProvider: currentS3?.provider === 'cloudflare_r2' ? 'cloudflare_r2' : 'generic_s3',
+                storageProviderUrl: currentS3?.providerUrl || null,
+                s3Endpoint: currentS3?.endpoint || null,
+                s3Region: currentS3?.region || null,
+                s3Bucket: currentS3?.bucket || null,
+                s3AccessKey: currentS3?.accessKey || null,
+                s3SecretKey: currentS3?.secretKey || null,
+                s3Prefix: currentS3?.prefix || null,
+                storageLastError: null
+              });
+              return result;
             });
             await updateServerStorageMigrationState({
               serverId,
               status: 'idle',
               target: null,
-              total: migrationResult.progress.total,
-              done: migrationResult.progress.done,
+              total: progress.total,
+              done: progress.done,
               message: null,
               startedAt: null
             });
@@ -6188,8 +5618,7 @@ const handleAssignMemberRoles = async (
     }
 
     await setUserServerRoles(serverId, userId, roleIds);
-    const baseUser = await getUserById(userId);
-    const hydratedUser = baseUser ? await hydrateUserWithServerRoles(serverId, baseUser) : null;
+    const hydratedUser = await getResolvedUser(userId);
     if (!hydratedUser) {
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'User not found' } }));
       return;
@@ -6378,70 +5807,8 @@ const handleVoiceStateUpdate = async (client: ClientConnection, payload: { chann
   });
 };
 
-const handleCreateServer = async (client: ClientConnection, payload: { name: string }) => {
-  if (!client.userId) return;
-  const { name } = payload;
-  
-  const server = await createServer(name);
-  
-  // Create default category and channel
-  const category = await createCategory('Text Channels', 0);
-  const channel = await createChannel(category.id, 'general', 'text', 0);
-  
-  // Update server's welcomeChannelId
-  await updateServerSettings(server.id, server.title || server.name, null, channel.id);
-  
-  const updatedServer = await getServer();
-  
-  client.ws.send(JSON.stringify({
-    type: 'SERVER_CREATED',
-    payload: { server: updatedServer }
-  }));
-};
-
 const handleUpdateServerSettingsUppercase = async (client: ClientConnection, payload: { serverId: string, title: string, rulesChannelId: string | null, welcomeChannelId: string | null }) => {
   await handleUpdateServerSettings(client, payload);
-};
-
-const handleJoinServer = async (client: ClientConnection, payload: { serverId: string }) => {
-  if (!client.userId) return;
-  const { serverId } = payload;
-  
-  const server = await getServer();
-  if (!server || server.id !== serverId) return;
-  
-  const user = await getUserById(client.userId);
-  if (!user) return;
-
-  const activeBan = await getMatchingActiveBan({
-    targetUserId: user.id,
-    targetPublicKey: user.public_key,
-    targetIp: normalizeIp(client.ipAddress)
-  });
-
-  if (activeBan) {
-    client.ws.send(JSON.stringify({
-      type: 'error',
-      payload: { message: activeBan.reason || 'You are banned from this server.' }
-    }));
-    return;
-  }
-  
-  if (server.welcomeChannelId) {
-    const welcomeContent = `Just joined the server!`;
-    const message = await createMessage(server.welcomeChannelId, user.id, welcomeContent);
-    const messageWithUser = await withMessageEmbeds({ ...message, user });
-    
-    connectionManager.broadcastToAuthenticated({
-      type: 'NEW_MESSAGE',
-      payload: { message: messageWithUser }
-    });
-  }
-  
-  client.ws.send(JSON.stringify({
-    type: 'SERVER_JOINED',
-    payload: { serverId }
-  }));
 };
 
 const parseDeleteMode = (input: unknown): MessageDeleteMode => {
@@ -6555,10 +5922,10 @@ const handleKickMember = async (
 
   const { deleteMode, deleteHours } = extractDeleteOptions(payload || {});
   const reason = (payload?.reason || '').trim() || 'You were kicked from this server.';
-  const targetIp = normalizeIp(connectionManager.getUserIp(targetUser.id) || targetUser.last_ip || undefined);
+  const targetIp = normalizeIp(connectionManager.getUserIp(targetUser.id) || (await getLastIps(targetUser.id)).get(targetUser.id));
 
   if (deleteMode !== 'none') {
-    await deleteMessagesByUser(targetUser.id, deleteMode, deleteHours);
+    void deleteStoredFiles(await deleteMessagesByUser(targetUser.id, deleteMode, deleteHours));
   }
 
   const isOnlineNow = connectionManager.isUserOnline(targetUser.id);
@@ -6580,8 +5947,7 @@ const handleKickMember = async (
       userId: targetUser.id,
       reason,
       deleteMode,
-      deleteHours: deleteHours || null,
-      targetIp
+      deleteHours: deleteHours || null
     }
   });
 
@@ -6666,7 +6032,7 @@ const handleBanMember = async (
   const reason = (payload?.reason || '').trim() || 'You were banned from this server.';
   const blacklistIdentity = payload?.blacklistIdentity !== false;
   const blacklistIp = payload?.blacklistIp === true;
-  const targetIp = normalizeIp(connectionManager.getUserIp(targetUser.id) || targetUser.last_ip || undefined);
+  const targetIp = normalizeIp(connectionManager.getUserIp(targetUser.id) || (await getLastIps(targetUser.id)).get(targetUser.id));
 
   if (!blacklistIdentity && !blacklistIp) {
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'At least one blacklist dimension is required' } }));
@@ -6679,7 +6045,7 @@ const handleBanMember = async (
   }
 
   if (deleteMode !== 'none') {
-    await deleteMessagesByUser(targetUser.id, deleteMode, deleteHours);
+    void deleteStoredFiles(await deleteMessagesByUser(targetUser.id, deleteMode, deleteHours));
   }
 
   await createBanRule({
@@ -6715,8 +6081,7 @@ const handleBanMember = async (
       deleteMode,
       deleteHours: deleteHours || null,
       blacklistIdentity,
-      blacklistIp,
-      targetIp
+      blacklistIp
     }
   });
 

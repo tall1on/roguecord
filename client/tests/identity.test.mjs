@@ -3,6 +3,7 @@ import { createHash, generateKeyPairSync, verify } from 'node:crypto'
 import { beforeEach, test } from 'node:test'
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js'
 import { useIdentityVault } from '../src/utils/identityVault.ts'
+import { forgetServerAddress, rememberServer, unexpectedAddress } from '../src/utils/knownServers.ts'
 
 const challenge = 'ab'.repeat(32)
 const storage = new Map()
@@ -99,4 +100,39 @@ test('desktop migration never falls back to web storage after a failed native wr
   writable = false
   await assert.rejects(vault.rotateIdentity(), /read only/)
   assert.equal((await useIdentityVault().prepareAuthentication()).publicKey, old.publicKey)
+})
+
+test('proofs name the server and the address the app connected to', async () => {
+  const vault = useIdentityVault()
+  const auth = await vault.prepareAuthentication()
+  const address = 'wss://Chat.Example:1337'
+  const login = await auth.respond({ challenge, serverId: 'server-1' }, address)
+  assert.equal(login.host, 'chat.example')
+  verifyPQ(auth.publicKey, JSON.stringify(['roguecord:auth:v2', 'chat.example', 'server-1', challenge, auth.publicKey]), login.signature)
+  assert.equal((await auth.respond({ challenge }, address)).host, undefined)
+  await vault.rotateIdentity()
+  const next = await vault.prepareAuthentication()
+  const previousKeyId = next.previousKeyIds[0]
+  const proof = await next.respond({ challenge, previousKeyId, serverId: 'server-1' }, address)
+  const text = JSON.stringify(['roguecord:rotate:v2', 'chat.example', 'server-1', challenge, previousKeyId, next.publicKey])
+  verifyPQ(auth.publicKey, text, proof.previousSignature)
+  verifyPQ(next.publicKey, text, proof.signature)
+})
+
+test('a known server id at an unknown address is reported until it is accepted or forgotten', () => {
+  const [real, hostile] = ['wss://chat.example:1337', 'wss://hostile.example']
+  assert.equal(unexpectedAddress('server-1', real), null)
+  rememberServer('server-1', real)
+  rememberServer('server-1', real)
+  assert.equal(unexpectedAddress('server-1', real), null)
+  assert.deepEqual(unexpectedAddress('server-1', hostile), ['chat.example:1337'])
+  assert.equal(unexpectedAddress('constructor', hostile), null)
+  rememberServer('server-1', hostile)
+  assert.equal(unexpectedAddress('server-1', hostile), null)
+  forgetServerAddress(hostile)
+  assert.deepEqual(unexpectedAddress('server-1', hostile), ['chat.example:1337'])
+  forgetServerAddress(real)
+  assert.equal(unexpectedAddress('server-1', hostile), null)
+  storage.set('roguecord.known-servers.v1', 'broken')
+  assert.equal(unexpectedAddress('server-1', hostile), null)
 })

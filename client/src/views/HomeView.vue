@@ -47,6 +47,7 @@ const folderUploadError = ref<string | null>(null)
 const folderViewMode = ref<'list' | 'tiles'>('list')
 const pendingMessageAttachments = ref<File[]>([])
 const isSendingMessage = ref(false)
+const sendError = ref('')
 const replyDraftMessage = ref<Message | null>(null)
 const messageEmojiPickerOpen = ref(false)
 const messageEmojiPickerRef = ref<HTMLElement | null>(null)
@@ -109,7 +110,9 @@ const closeMessageContextMenu = () => {
 
 const canDeleteMessage = (message: Message) => {
   const currentUserId = chatStore.currentUser?.id
-  return message.user_id === currentUserId || chatStore.currentUserHasPermission('manage_messages')
+  if (message.user_id === currentUserId) return true
+  const author = chatStore.users.find((user) => user.id === message.user_id)
+  return author ? chatStore.canManageTargetUser(author, 'manage_messages') : chatStore.currentUserHasPermission('manage_messages')
 }
 
 const canReplyToMessage = (message: Message) => {
@@ -379,16 +382,23 @@ const submitMessage = async () => {
     return
   }
 
+  const { id: channelId, name: channelName } = activeTextChannel.value
   isSendingMessage.value = true
+  sendError.value = ''
   try {
     if (pendingMessageAttachments.value.length > 0) {
-      await chatStore.sendMessageWithAttachments(activeTextChannel.value.id, trimmedMessage, pendingMessageAttachments.value, replyDraftMessage.value?.id || null)
-    } else {
-      chatStore.sendMessage(activeTextChannel.value.id, trimmedMessage, replyDraftMessage.value?.id || null)
+      await chatStore.sendMessageWithAttachments(channelId, trimmedMessage, pendingMessageAttachments.value, replyDraftMessage.value?.id || null)
+    } else if (!chatStore.sendMessage(channelId, trimmedMessage, replyDraftMessage.value?.id || null)) {
+      throw new Error('You are not connected')
     }
+    // Another channel has its own draft.
+    if (activeTextChannel.value?.id !== channelId) return
     messageInput.value = ''
     pendingMessageAttachments.value = []
     clearReplyDraft()
+  } catch (error) {
+    // Keep the draft, so that nothing has to be typed or picked again.
+    sendError.value = `Not sent to #${channelName}: ${error instanceof Error ? error.message : 'unknown error'}. Try again.`
   } finally {
     isSendingMessage.value = false
     chatStore.clearPendingMessageUploadProgress()
@@ -636,6 +646,7 @@ watch(
     isFetchingOlderMessages.value = false
     olderMessagesFetchStartLength = chatStore.activeChannelMessages.length
     messageInput.value = ''
+    sendError.value = ''
     pendingMessageAttachments.value = []
     clearReplyDraft()
     await nextTick()
@@ -719,7 +730,7 @@ watch(
       </header>
 
       <!-- Chat Messages Area -->
-      <main ref="messagesContainer" class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-1.5 custom-scrollbar bg-[radial-gradient(ellipse_at_top,_var(--tw-gradient-stops))] from-zinc-900/40 via-zinc-950 to-zinc-950" @scroll.passive="onMessagesScroll">
+      <main ref="messagesContainer" class="flex-1 overflow-y-auto p-4 sm:p-5 space-y-1.5 custom-scrollbar bg-radial-[ellipse_at_top] from-zinc-900/40 via-zinc-950 to-zinc-950" @scroll.passive="onMessagesScroll">
           <div v-if="isFetchingOlderMessages" class="text-center text-xs text-zinc-400 py-1 font-medium">Loading older messages...</div>
           <div v-if="chatStore.activeChannelMessages.length === 0" class="flex flex-col justify-end h-full pb-6">
             <div class="w-14 h-14 rounded-2xl bg-zinc-900 border border-white/5 flex items-center justify-center mb-4 shadow-xs">
@@ -1073,6 +1084,7 @@ watch(
             />
           </div>
         </div>
+        <p v-if="sendError" class="mt-2 text-xs text-red-400" role="alert">{{ sendError }}</p>
         <p v-if="isReadOnlyRssChannel" class="mt-2 text-xs text-gray-400">
           RSS feed channels are read-only without the send RSS messages permission.
         </p>
@@ -1238,7 +1250,7 @@ watch(
     />
 
     <template v-else>
-      <div class="flex-1 flex items-center justify-center flex-col text-zinc-500 bg-[radial-gradient(ellipse_at_center,_var(--tw-gradient-stops))] from-zinc-900/30 via-zinc-950 to-zinc-950">
+      <div class="flex-1 flex items-center justify-center flex-col text-zinc-500 bg-radial-[ellipse_at_center] from-zinc-900/30 via-zinc-950 to-zinc-950">
         <div class="w-32 h-32 mb-8 flex items-center justify-center opacity-40 mix-blend-plus-lighter">
           <RougeCordMark :size="128" />
         </div>

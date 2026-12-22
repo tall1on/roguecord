@@ -22,9 +22,12 @@ export function createMediaPublication(options: {
   let wanted = false
   let closed = false
   let paused = false
+  let failures = 0
+  let retry: ReturnType<typeof setTimeout> | undefined
   let onTransportClose: (() => void) | undefined
 
   function stop() {
+    clearTimeout(retry)
     if (!live) return
     const { id } = live
     live.close()
@@ -34,6 +37,7 @@ export function createMediaPublication(options: {
   }
 
   async function start() {
+    clearTimeout(retry)
     if (closed || !wanted || starting || live || track.readyState === 'ended') return
     starting = true
     try {
@@ -45,10 +49,15 @@ export function createMediaPublication(options: {
       }
       if (closed || !wanted || transport.closed || !live) return stop()
       if (paused) live.pause()
+      failures = 0
       options.onStart(live)
     } catch (error) {
       stop()
-      if (!closed && wanted) options.onError(error)
+      if (!closed && wanted) {
+        options.onError(error)
+        // The server asks only once, so nobody else would start this again.
+        retry = setTimeout(start, Math.min(30_000, 1000 * 2 ** failures++))
+      }
     } finally {
       starting = false
     }

@@ -11,6 +11,7 @@ function encode(data: Uint8Array) {
 const decode = (text: string) => Uint8Array.from(atob(text), c => c.charCodeAt(0));
 const hex = (bytes: Uint8Array) => Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
 const hash = async (text: string) => hex(new Uint8Array(await crypto.subtle.digest('SHA-256', utf8.encode(text))));
+export const identityId = (key: Key) => hash(key.publicKey);
 const ec = { name: 'ECDSA', namedCurve: 'P-256', hash: 'SHA-256' };
 const aes = (data: Uint8Array) => crypto.subtle.importKey('raw', new Uint8Array(data), 'AES-GCM', false, ['encrypt', 'decrypt']);
 export const randomId = () => hex(crypto.getRandomValues(new Uint8Array(32)));
@@ -73,7 +74,11 @@ export async function createMailbox(identity: Key) {
   const proof = hex(await sign(certificate(id, kem)));
   return {
     id, registration: { kem, proof },
-    login: async (nonce: string, device?: string) => hex(await sign(device ? `roguecord:inbox:v2:${nonce}:${device}` : `roguecord:inbox:v1:${nonce}`)),
+    async login({ nonce, serverId }: { nonce: string; serverId?: string }, address: string, device: string) {
+      const host = serverId ? new URL(address).hostname : undefined;
+      const proof = serverId ? JSON.stringify(['roguecord:inbox:v3', host, serverId, nonce, device]) : `roguecord:inbox:v2:${nonce}:${device}`;
+      return { id, device, host, signature: hex(await sign(proof)) };
+    },
     publish: async (device: string, keys: string[]) => ({ keys, signature: hex(await sign(prekeyProof(id, device, JSON.stringify(keys)))) }),
     store: (name: string, value: unknown) => encrypt(local, name, value),
     load: (name: string, value: string) => decrypt(local, name, value),

@@ -32,6 +32,13 @@ services:
       LISTEN_IP: "0.0.0.0"
       PORT: "1338"
 
+      # Sign-in protection, see server/.env.example
+      ROGUECORD_PUBLIC_HOSTS: ${ROGUECORD_PUBLIC_HOSTS:-}
+      ROGUECORD_ALLOW_LEGACY_LOGIN: ${ROGUECORD_ALLOW_LEGACY_LOGIN:-}
+
+      # The bundled nginx is the only way in, so its forwarded addresses are used for IP bans.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7}
+
       # Existing providers only; no routing engine or map provisioning.
       DRIVE_PHOTON_URL: ${DRIVE_PHOTON_URL-https://photon.komoot.io/api/}
       # Public OSRM: light non-commercial <=1/sec, no SLA. Empty explicitly disables routing.
@@ -51,7 +58,8 @@ services:
       TURN_URLS: ${TURN_URLS:-}
       TURN_USERNAME: ${TURN_USERNAME:-roguecord}
       TURN_PASSWORD: ${TURN_PASSWORD:-change-me}
-      TURN_ICE_TRANSPORT_POLICY: ${TURN_ICE_TRANSPORT_POLICY:-relay}
+      # Empty: relay when TURN_URLS is set, otherwise direct UDP with TURN as a fallback.
+      TURN_ICE_TRANSPORT_POLICY: ${TURN_ICE_TRANSPORT_POLICY:-}
 
       # Optional media bitrate tuning (see server/.env.example for defaults)
       # MEDIA_VIDEO_START_BITRATE_KBPS: "6000"

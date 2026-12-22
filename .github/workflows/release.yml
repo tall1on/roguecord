@@ -24,6 +24,9 @@ jobs:
   release:
     runs-on: [self-hosted, Windows, X64]
     timeout-minutes: 90
+    outputs:
+      bumped: ${{ steps.version.outputs.bumped }}
+      tag: ${{ steps.version.outputs.tag }}
     env:
       CARGO_TERM_COLOR: always
 
@@ -227,3 +230,12 @@ jobs:
           $body = @{ draft = $false } | ConvertTo-Json
           Invoke-RestMethod -Method Patch -Uri "https://api.github.com/repos/${{ github.repository }}/releases/$($release.id)" -Headers $headers -Body $body -ContentType "application/json" | Out-Null
           Write-Output "Published release $tag with all assets. Installed copies can now update."
+
+  # GitHub starts no workflows for releases published with GITHUB_TOKEN, so call this one directly.
+  docker:
+    needs: release
+    if: needs.release.outputs.bumped == 'true'
+    uses: ./.github/workflows/docker-publish.yml
+    with:
+      tag: ${{ needs.release.outputs.tag }}
+    secrets: inherit

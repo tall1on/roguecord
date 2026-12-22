@@ -100,7 +100,9 @@ export const useDriveTracksStore = defineStore('driveTracks', () => {
   watch(tracks, scheduleTrackSort, { immediate: true });
   onScopeDispose(() => { trackSortSequence += 1; });
 
+  let loadedFor: string | null | undefined;
   const load = async (): Promise<void> => {
+    loadedFor = chatStore.activeConnectionId;
     pending.get('list')?.abort();
     const controller = new AbortController();
     pending.set('list', controller);
@@ -329,10 +331,20 @@ export const useDriveTracksStore = defineStore('driveTracks', () => {
     } else if (type === 'user_left_voice' && typeof payload?.user_id === 'string') {
       clearRun(payload.user_id);
     } else if (type === 'authenticated') {
-      tracks.value = new Map();
       runs.value = new Map();
-      activeTrackIds.value = new Map();
-      leaderboards.value = new Map();
+      if (loadedFor !== chatStore.activeConnectionId) {
+        tracks.value = new Map();
+        activeTrackIds.value = new Map();
+        leaderboards.value = new Map();
+      }
+      // Nothing has needed the tracks yet.
+      if (loadedFor === undefined) return;
+      // Keep the route on screen through a short outage, but catch up on what was missed.
+      void load();
+      for (const [trackId, board] of leaderboards.value) {
+        if (board.best) void loadLeaderboard(trackId);
+        if (board.all) void loadLeaderboard(trackId, true);
+      }
     }
   };
 

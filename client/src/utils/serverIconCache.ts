@@ -20,17 +20,7 @@ const normalizeCacheableServerIconUrl = (sourceUrl: string) => {
   }
 
   try {
-    const parsedUrl = new URL(sourceUrl, window.location.origin);
-    if (parsedUrl.origin === window.location.origin) {
-      return parsedUrl.toString();
-    }
-
-    const serverIconPathMatch = parsedUrl.pathname.match(/^\/server-icons\/.+/i);
-    if (serverIconPathMatch) {
-      return new URL(`${serverIconPathMatch[0]}${parsedUrl.search}`, window.location.origin).toString();
-    }
-
-    return sourceUrl;
+    return new URL(sourceUrl, window.location.origin).toString();
   } catch {
     return sourceUrl;
   }
@@ -130,7 +120,7 @@ const fetchAndCacheServerIcon = async (
   try {
     const response = await fetch(normalizedSourceUrl, {
       cache: 'force-cache',
-      mode: 'same-origin'
+      mode: 'cors'
     });
 
     if (!response.ok) {

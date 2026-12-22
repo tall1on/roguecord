@@ -70,10 +70,12 @@ test('legacy migration preserves identities, channel history, timestamps and cro
   assert.deepEqual(await client.dm_queue.findMany(), [
     { sender: 'peer', recipient: 'fingerprint', id: 'packet', body: 'sealed', device: 'device' }
   ]);
+  const { seen } = await client.dm_prekeys.findFirstOrThrow();
+  assert.ok(Math.abs(Date.now() - Number(seen)) < 60_000, 'existing devices start their 30 days now');
   await client.dm_members.delete({ where: { uid: 'u' } });
   assert.equal(await client.dm_prekeys.count(), 0);
   assert.deepEqual(await client.$queryRaw`PRAGMA foreign_key_check`, []);
-  assert.equal((await client.$queryRaw<unknown[]>`SELECT * FROM _prisma_migrations WHERE finished_at IS NOT NULL`).length, 2);
+  assert.equal((await client.$queryRaw<unknown[]>`SELECT * FROM _prisma_migrations WHERE finished_at IS NOT NULL`).length, 3);
 });
 
 test('invalid legacy data rejects startup and rolls back the complete import', async t => {

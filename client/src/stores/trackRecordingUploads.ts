@@ -119,6 +119,8 @@ export const useTrackRecordingUploadsStore = defineStore('trackRecordingUploads'
             await removeTrackRecording(entry.runId)
             retryAttempt = 0
           } catch (error) {
+            // Without a known origin, this may just be the wrong server for the clip. Keep it.
+            if (!entry.connectionId && (error as { code?: unknown } | null)?.code === 'run_not_found') continue
             if (isNonRetryable(error)) {
               console.warn('[Drive][recording] Dropping un-uploadable recording:', entry.runId, error)
               await removeTrackRecording(entry.runId)

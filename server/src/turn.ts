@@ -111,12 +111,14 @@ export function getClientIceConfig(env: NodeJS.ProcessEnv = process.env): Client
   const username = configuredUsername || DEFAULT_TURN_USERNAME;
   const credential = configuredCredential || DEFAULT_TURN_PASSWORD;
 
-  const rawPolicy = (env.TURN_ICE_TRANSPORT_POLICY || 'relay').trim().toLowerCase();
-  let iceTransportPolicy: IceTransportPolicy = 'relay';
+  // Coturn may not exist when nobody configured it, so only an explicit TURN_URLS can require it.
+  const defaultPolicy: IceTransportPolicy = rawUrlsSetting ? 'relay' : 'all';
+  const rawPolicy = env.TURN_ICE_TRANSPORT_POLICY?.trim().toLowerCase() || defaultPolicy;
+  let iceTransportPolicy: IceTransportPolicy = defaultPolicy;
   if (rawPolicy === 'all' || rawPolicy === 'relay') {
     iceTransportPolicy = rawPolicy;
   } else {
-    console.warn(`[TURN] Invalid TURN_ICE_TRANSPORT_POLICY "${env.TURN_ICE_TRANSPORT_POLICY}"; using "relay".`);
+    console.warn(`[TURN] Invalid TURN_ICE_TRANSPORT_POLICY "${env.TURN_ICE_TRANSPORT_POLICY}"; using "${defaultPolicy}".`);
   }
 
   console.info('[TURN][server] Resolved ICE config', {
