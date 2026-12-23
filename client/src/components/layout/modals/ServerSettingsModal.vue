@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
+import { X } from 'lucide-vue-next'
 import { useChatStore, type ServerPermission, type ServerStorageSettings } from '../../../stores/chat'
 
 type ServerSettingsNavItem = {
@@ -226,26 +227,27 @@ const onIconInputChange = (event: Event) => {
 </script>
 
 <template>
-  <div v-if="visible" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-[2px] p-2 sm:p-4 flex items-center justify-center">
-    <div class="bg-zinc-950 border border-white/5 w-full h-full sm:h-[95vh] max-w-[1400px] mx-auto rounded-2xl shadow-2xl overflow-hidden flex flex-col md:flex-row">
-      <aside class="w-full md:w-72 md:min-w-72 bg-zinc-900 border-b md:border-b-0 md:border-r border-white/5 p-4 overflow-y-auto custom-scrollbar flex flex-col gap-1">
-        <h2 class="text-xs font-bold text-zinc-400 uppercase tracking-widest mb-3 px-2">Server Settings</h2>
+  <div v-if="visible" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-[2px] p-2 sm:p-4 flex items-center justify-center phone-sheet">
+    <div class="bg-zinc-950 border border-white/5 w-full h-full sm:h-[95vh] phone:h-full max-w-[1400px] mx-auto rounded-2xl phone:rounded-none phone:border-0 shadow-2xl overflow-hidden flex flex-col md:flex-row phone:flex-col">
+      <div class="contents phone:flex phone:shrink-0 phone:items-center phone:gap-1 phone:border-b phone:border-white/5 phone:bg-zinc-900 phone:pr-2">
+      <aside class="w-full md:w-72 md:min-w-72 phone:w-auto phone:min-w-0 phone:flex-1 bg-zinc-900 border-b md:border-b-0 md:border-r phone:border-0 border-white/5 p-4 phone:p-2 overflow-y-auto phone:overflow-x-auto phone:[scrollbar-width:none] custom-scrollbar flex flex-col gap-1">
+        <h2 class="phone:hidden text-xs font-bold text-zinc-400 uppercase tracking-widest mb-3 px-2">Server Settings</h2>
 
         <nav class="space-y-3">
           <div v-for="group in navGroups" :key="group.id" class="space-y-1">
             <button
-              class="w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs font-bold text-zinc-400 uppercase tracking-wider hover:text-zinc-200 transition-colors"
+              class="phone:hidden w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs font-bold text-zinc-400 uppercase tracking-wider hover:text-zinc-200 transition-colors"
               @click="emit('toggle-group', group.id)"
             >
               <span>{{ group.label }}</span>
               <span class="text-[10px]">{{ group.expanded ? '▼' : '▶' }}</span>
             </button>
 
-            <div v-if="group.expanded" class="space-y-0.5 mt-1">
+            <div v-if="group.expanded" class="space-y-0.5 mt-1 phone:m-0 phone:flex phone:gap-1 phone:space-y-0">
               <button
                 v-for="item in group.items"
                 :key="item.id"
-                class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200"
+                class="w-full phone:w-auto phone:shrink-0 text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200"
                 :class="activeSection === item.id ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
                 @click="emit('select-section', item.id)"
               >
@@ -255,21 +257,23 @@ const onIconInputChange = (event: Event) => {
           </div>
         </nav>
       </aside>
+      <button type="button" class="hidden phone:grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-300 hover:bg-zinc-800" aria-label="Close server settings" @click="visible = false"><X class="h-5 w-5" /></button>
+      </div>
 
-      <div class="flex-1 flex flex-col min-h-0 bg-zinc-950/50 relative">
-        <div class="absolute top-6 right-6 z-10">
+      <div class="flex-1 flex flex-col min-w-0 min-h-0 bg-zinc-950/50 relative">
+        <div class="phone:hidden absolute top-6 right-6 z-10">
           <button class="w-8 h-8 flex items-center justify-center rounded-full border border-zinc-800 text-zinc-400 hover:bg-zinc-800 hover:text-white hover:border-zinc-700 transition-all duration-200" @click="visible = false">
             <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
           </button>
         </div>
 
-        <div class="px-8 pt-8 pb-4">
+        <div class="px-8 pt-8 pb-4 phone:px-4 phone:pt-4 phone:pb-2">
           <h3 class="text-2xl font-bold text-white tracking-tight">
             {{ activeSection === 'general-settings' ? 'Server Overview' : activeSection === 'role-settings' ? 'Role Management' : activeSection === 'storage-settings' ? 'Storage Settings' : 'Server Settings' }}
           </h3>
         </div>
 
-        <div class="flex-1 overflow-y-auto custom-scrollbar px-8 py-2">
+        <div class="flex-1 overflow-y-auto custom-scrollbar px-8 phone:px-4 py-2">
           <div v-if="activeSection === 'general-settings'" class="space-y-6 max-w-3xl">
             <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
               <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Server Icon</label>
@@ -550,12 +554,12 @@ const onIconInputChange = (event: Event) => {
               </div>
             </div>
 
-            <div class="flex items-center justify-between bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
+            <div class="flex items-center justify-between max-sm:flex-col max-sm:items-stretch max-sm:gap-3 bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
               <div>
                 <p class="text-sm font-semibold text-white">Storage type</p>
                 <p class="text-xs text-zinc-500">Choose whether new uploads stay on the local data directory or use an S3-compatible provider.</p>
               </div>
-              <div class="relative w-full max-w-xs">
+              <div class="relative w-full max-w-xs max-sm:max-w-none">
                 <select
                   v-model="form.storage.storageType"
                   class="w-full bg-zinc-950 text-sm font-medium text-white rounded-lg px-3 py-2.5 border border-white/10 appearance-none focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all"
@@ -712,7 +716,7 @@ const onIconInputChange = (event: Event) => {
           </div>
         </div>
 
-        <div class="px-8 py-5 border-t border-white/5 bg-zinc-950/80 backdrop-blur-xs">
+        <div class="px-8 py-5 phone:px-4 phone:py-3 border-t border-white/5 bg-zinc-950/80 backdrop-blur-xs">
           <p
             v-if="hasUnsavedChanges"
             class="mb-3 rounded-sm border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-200"

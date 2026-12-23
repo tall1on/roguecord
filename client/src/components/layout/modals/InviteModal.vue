@@ -17,8 +17,8 @@ const copyInviteLink = () => {
 
 <template>
   <div v-if="visible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs">
-    <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[400px]">
-      <h2 class="text-xl font-bold text-white mb-2">Invite friends to {{ serverName }}</h2>
+    <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[400px] max-w-[95vw] max-h-[95vh] overflow-y-auto">
+      <h2 class="text-xl font-bold text-white mb-2 break-words">Invite friends to {{ serverName }}</h2>
       <p class="text-zinc-400 mb-4 text-sm">Others can join by adding this address in their app.</p>
 
       <div class="mb-6">
@@ -32,7 +32,7 @@ const copyInviteLink = () => {
       </div>
 
       <div class="flex justify-end pt-2 border-t border-white/5">
-        <button @click="emit('update:visible', false)" class="text-zinc-400 hover:text-white font-medium text-sm transition-colors duration-200">Close</button>
+        <button @click="emit('update:visible', false)" class="text-zinc-400 hover:text-white font-medium text-sm phone:-mr-2 phone:p-2 transition-colors duration-200">Close</button>
       </div>
     </div>
   </div>

@@ -1,5 +1,5 @@
 <script setup lang="ts">
- import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+ import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
  import AppAvatar from '../common/AppAvatar.vue'
  import { useChatStore, type ModerationDeleteMode, type User } from '../../stores/chat'
  import {
@@ -11,6 +11,7 @@
    type ChatViewMemberViewData
  } from '../../utils/chatViewCore'
  import { computeMembersViewInWorker, isChatViewWorkerAvailable } from '../../utils/chatViewWorkerClient'
+ import { keepMenuInView } from '../../utils/menuPosition'
 
 const chatStore = useChatStore()
 
@@ -20,6 +21,7 @@ const selectedMember = ref<User | null>(null)
 const reason = ref('')
 const deleteMode = ref<ModerationDeleteMode>('none')
 const isAssigningRoles = ref(false)
+const contextMenuRef = ref<HTMLElement | null>(null)
 const contextMenu = ref<{ visible: boolean; x: number; y: number; member: User | null }>({
   visible: false,
   x: 0,
@@ -259,6 +261,9 @@ const openContextMenu = (event: MouseEvent, user: User) => {
     y: event.clientY,
     member: user
   }
+  void nextTick(() => {
+    if (contextMenuRef.value) Object.assign(contextMenu.value, keepMenuInView(contextMenuRef.value, event.clientX, event.clientY))
+  })
 }
 
 const openModerationFromContextMenu = (action: 'kick' | 'ban') => {
@@ -331,7 +336,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <aside v-if="chatStore.isConnected && chatStore.activeChannelId" class="w-70 bg-zinc-950 flex flex-col shrink-0 border-l border-white/5">
+  <aside v-if="chatStore.isConnected && chatStore.activeChannelId" class="long-press-menu w-70 bg-zinc-950 flex flex-col shrink-0 border-l border-white/5">
     <div ref="memberScroller" class="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
       <div v-for="group in visibleMembers.groups" :key="group.roleId">
         <h3 class="text-xs font-bold uppercase tracking-widest mb-3 px-2" :style="{ color: group.color }">
@@ -391,7 +396,8 @@ onUnmounted(() => {
 
     <div
       v-if="contextMenu.visible"
-      class="fixed z-[70] min-w-[14rem] bg-zinc-950 border border-white/10 rounded-xl shadow-2xl py-1 backdrop-blur-md"
+      ref="contextMenuRef"
+      class="fixed z-[70] min-w-[14rem] max-w-[calc(100vw-1rem)] max-h-[calc(100vh-1rem)] overflow-y-auto custom-scrollbar bg-zinc-950 border border-white/10 rounded-xl shadow-2xl py-1 backdrop-blur-md"
       :style="{ left: `${contextMenu.x}px`, top: `${contextMenu.y}px` }"
       @click.stop
     >
@@ -429,7 +435,7 @@ onUnmounted(() => {
     </div>
 
     <div v-if="showModerationModal && selectedMember" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs">
-      <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[28rem] max-w-[95vw]">
+      <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[28rem] max-w-[95vw] max-h-[95vh] overflow-y-auto">
         <h2 class="text-xl font-bold text-white mb-2 tracking-tight">
           {{ moderationAction === 'ban' ? 'Ban member' : 'Kick member' }}: {{ selectedMember.username }}
         </h2>

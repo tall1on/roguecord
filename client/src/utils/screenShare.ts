@@ -11,6 +11,9 @@ export type ScreenResolutionOption = {
   label: string
 }
 
+/** Phone browsers have no screen capture at all. */
+export const canShareScreen = typeof navigator !== 'undefined' && typeof navigator.mediaDevices?.getDisplayMedia === 'function'
+
 export const DEFAULT_SCREEN_STREAM_PREFERENCE: ScreenStreamPreference = {
   fps: 30,
   resolution: 'source'

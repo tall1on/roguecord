@@ -1,6 +1,16 @@
 @import "tailwindcss" source("../src");
 @source "../index.html";
 
+/* Keep in sync with PHONE_LAYOUT_QUERY in composables/usePhoneLayout.ts. */
+@custom-variant phone {
+  @media (max-width: 767px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+    @slot;
+  }
+}
+
+/* No hover: whatever a mouse reveals has to be visible all the time. */
+@custom-variant touch (@media (hover: none));
+
 @layer base {
   button:not(:disabled),
   [role="button"]:not(:disabled) {
@@ -65,6 +75,36 @@ body,
 
 body {
   overflow: hidden;
+  /* Pull-to-refresh would drop out of a running call. */
+  overscroll-behavior-y: none;
+}
+
+.app-shell {
+  height: 100vh;
+  height: 100dvh;
+}
+
+@media (pointer: coarse) {
+  /* iOS zooms the whole page into any field with smaller text. */
+  input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"], [type="file"]),
+  textarea,
+  select {
+    font-size: 16px;
+  }
+
+  /* A long press opens our menu instead of selecting text. */
+  .long-press-menu {
+    -webkit-touch-callout: none;
+    -webkit-user-select: none;
+    user-select: none;
+  }
+}
+
+/* Covers the whole phone screen, so it has to stay clear of notches and the home indicator itself. */
+@media (max-width: 767px), (max-width: 1023px) and (max-height: 500px) and (pointer: coarse) {
+  .phone-sheet {
+    padding: env(safe-area-inset-top, 0px) env(safe-area-inset-right, 0px) env(safe-area-inset-bottom, 0px) env(safe-area-inset-left, 0px);
+  }
 }
 
 .tauri-titlebar {

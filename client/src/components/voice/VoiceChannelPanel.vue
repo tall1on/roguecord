@@ -10,6 +10,7 @@ import { computeVoiceGridLayout } from '../../utils/voiceGridLayout'
 import { CAMERA_STREAM_FPS_OPTIONS } from '../../utils/driveCamera'
 import { getScreenResolutionOptionsForSource, SCREEN_STREAM_FPS_OPTIONS } from '../../utils/screenShare'
 import AppAvatar from '../common/AppAvatar.vue'
+import PhoneBackButton from '../layout/PhoneBackButton.vue'
 import CallDurationLabel from './CallDurationLabel.vue'
 import MediaStreamVideo from './MediaStreamVideo.vue'
 import VoiceCallControls from './VoiceCallControls.vue'
@@ -132,6 +133,7 @@ onBeforeUnmount(() => {
 <template>
   <section ref="panel" class="@container flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950 text-zinc-300">
     <header class="flex h-14 shrink-0 items-center gap-2 border-b border-white/5 px-3 @lg:px-6">
+      <PhoneBackButton v-if="!fullscreen" />
       <Volume2 class="shrink-0 text-zinc-400" :size="20" />
       <h2 class="truncate font-bold text-white">{{ channelName }}</h2>
       <CallDurationLabel :channel-id="channelId" class="hidden @md:inline" />

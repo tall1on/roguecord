@@ -19,7 +19,8 @@ import { isTauri } from '../utils/isTauri'
 import { setDesktopBusy } from '../utils/desktop'
 import { isCachyOS } from '../utils/isCachyOS'
 import { imageBlobToDataUrl } from '../utils/imageWorkerClient'
-import { usePhoneLayout } from '../composables/usePhoneLayout'
+import { useTouchPhone } from '../composables/usePhoneLayout'
+import { usePhonePane } from '../composables/usePhonePane'
 
 const ServerSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/ServerSettingsModal.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
@@ -41,34 +42,32 @@ watch(() => !!webrtcStore.activeVoiceChannelId || !!chatStore.pendingMessageUplo
 }, { immediate: true })
 const trackRecordingUploads = useTrackRecordingUploadsStore()
 useDriveStore()
-const isPhone = usePhoneLayout()
-const phoneDriveChannelId = ref<string | null>(null)
-const phoneBackButton = ref<HTMLButtonElement | null>(null)
-let previousPhoneFocus: HTMLElement | null = null
-const phoneDriveChannel = computed(() => isPhone.value
-  ? chatStore.activeServerChannels.find((channel) => channel.id === phoneDriveChannelId.value && channel.type === 'drive')
-  : undefined)
-const openPhoneDriveChannel = (channelId: string) => {
-  if (!isPhone.value || !chatStore.activeServerChannels.some((channel) => channel.id === channelId && channel.type === 'drive')) return
-  previousPhoneFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
-  chatStore.setActiveVoicePanel(channelId)
-  phoneDriveChannelId.value = channelId
-  void nextTick(() => phoneBackButton.value?.focus({ preventScroll: true }))
-}
-const closePhoneDriveChannel = () => {
-  phoneDriveChannelId.value = null
-  void nextTick(() => previousPhoneFocus?.isConnected && previousPhoneFocus.focus({ preventScroll: true }))
-}
-watch(isPhone, (phone) => {
-  phoneDriveChannelId.value = null
-  if (phone && chatStore.activeMainPanel.type === 'voice' && chatStore.activeMainPanel.channelId && chatStore.activeMainPanel.channelId === webrtcStore.activeVoiceChannelId) {
-    openPhoneDriveChannel(chatStore.activeMainPanel.channelId)
-  }
-})
-watch(() => chatStore.activeConnectionId, () => { phoneDriveChannelId.value = null })
 const router = useRouter()
 const inMessages = computed(() => router.currentRoute.value.name === 'messages')
-watch(inMessages, open => chatStore.setInboxOpen(open), { immediate: true })
+const { isPhone, contentOpen, openContent, closeContent } = usePhonePane()
+const isTouchPhone = useTouchPhone()
+const phoneBackButton = ref<HTMLButtonElement | null>(null)
+// Phones get Drive Together as an overlay of its own instead of the panel inside the home view.
+const phoneDriveChannel = computed(() => isTouchPhone.value && chatStore.activeMainPanel.type === 'voice'
+  ? chatStore.activeServerChannels.find((channel) => channel.id === chatStore.activeMainPanel.channelId && channel.type === 'drive')
+  : undefined)
+const phoneDriveOpen = computed(() => Boolean(phoneDriveChannel.value) && contentOpen.value && !inMessages.value)
+watch(phoneDriveOpen, (open) => {
+  if (open) void nextTick(() => phoneBackButton.value?.focus({ preventScroll: true }))
+})
+const reopenVoiceChannel = (channelId: string) => {
+  chatStore.setActiveVoicePanel(channelId)
+  openContent()
+}
+const showMembers = ref(false)
+watch([contentOpen, inMessages, () => chatStore.activeConnectionId, () => chatStore.activeMainPanel.channelId], () => { showMembers.value = false })
+watch(isPhone, (phone) => {
+  // Shrinking the window or turning the device keeps the open channel in view.
+  if (phone && !inMessages.value && chatStore.activeMainPanel.channelId) openContent({ replace: true })
+})
+watch(() => chatStore.activeConnectionId, (id) => { if (!id && !inMessages.value) closeContent() })
+// A channel behind the lists is not being read either.
+watch(() => inMessages.value || !contentOpen.value, hidden => chatStore.setInboxOpen(hidden), { immediate: true })
 const isTauriApp = isTauri()
 const cachyOSBuild = isCachyOS()
 const tauriWindow = shallowRef<Awaited<ReturnType<typeof import('@tauri-apps/api/window')['getCurrentWindow']>> | null>(null)
@@ -788,9 +787,9 @@ const closeWindow = async () => {
 }
 
 const handleGlobalKeyDown = (event: KeyboardEvent) => {
-  if (event.key === 'Escape' && showSettingsPage.value) {
-    showSettingsPage.value = false
-  }
+  if (event.key !== 'Escape') return
+  showSettingsPage.value = false
+  showMembers.value = false
 }
 
 watch(autoConnectLastServer, (value) => {
@@ -956,9 +955,9 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="flex h-screen w-full flex-col overflow-hidden bg-zinc-950 text-zinc-300 font-sans" :class="{ 'phone-layout': isPhone }">
+  <div class="app-shell flex w-full flex-col overflow-hidden bg-zinc-950 text-zinc-300 font-sans" :class="{ 'phone-layout': isPhone }">
     <div
-      v-if="isTauriApp && !cachyOSBuild && !isPhone"
+      v-if="isTauriApp && !cachyOSBuild && !isTouchPhone"
       class="tauri-titlebar flex h-10 shrink-0 items-center border-b border-zinc-800 bg-zinc-900/95"
     >
       <div class="tauri-titlebar-drag-region flex min-w-0 flex-1 items-center px-4" data-tauri-drag-region>
@@ -1075,22 +1074,22 @@ onUnmounted(() => {
     />
 
     <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden relative">
-      <ServerListSidebar :phone-layout="isPhone" :inert="phoneDriveChannel ? true : undefined" :aria-hidden="phoneDriveChannel ? true : undefined" @open-create-server="showCreateServerModal = true" />
+      <ServerListSidebar v-show="!isPhone || !contentOpen" :phone-layout="isPhone" @open-create-server="showCreateServerModal = true" />
 
-      <div v-if="!inMessages && (chatStore.isConnecting || chatStore.isAuthPending || chatStore.isInitialSyncPending)" class="absolute inset-y-0 right-0 left-[72px] z-50 flex flex-col items-center justify-center bg-zinc-900/80 backdrop-blur-xs">
+      <div v-if="!inMessages && (chatStore.isConnecting || chatStore.isAuthPending || chatStore.isInitialSyncPending)" class="absolute inset-y-0 right-0 z-50 flex flex-col items-center justify-center bg-zinc-900/80 backdrop-blur-xs" :class="isPhone && contentOpen ? 'left-0' : 'left-[72px]'">
         <div class="w-12 h-12 border-4 border-indigo-500/30 border-t-indigo-500 rounded-full animate-spin mb-4"></div>
         <p class="text-zinc-300 font-medium animate-pulse">Connecting to server...</p>
       </div>
 
-      <div v-if="!inMessages && chatStore.activeConnectionId && !chatStore.isConnected && !chatStore.isConnecting && !chatStore.isAuthPending && !chatStore.isInitialSyncPending" class="absolute top-0 left-[72px] right-0 z-50 flex items-center justify-center bg-red-500/90 text-white px-4 py-2 shadow-md">
-        <AlertCircle class="w-4 h-4 mr-2" />
+      <div v-if="!inMessages && chatStore.activeConnectionId && !chatStore.isConnected && !chatStore.isConnecting && !chatStore.isAuthPending && !chatStore.isInitialSyncPending" class="absolute top-0 right-0 z-50 flex items-center justify-center bg-red-500/90 text-white px-4 py-2 shadow-md phone:top-14" :class="isPhone && contentOpen ? 'left-0' : 'left-[72px]'">
+        <AlertCircle class="w-4 h-4 mr-2 shrink-0" />
         <p class="text-sm font-medium">
           {{ chatStore.connectionError || 'Disconnected from server. Trying to reconnect...' }}
         </p>
       </div>
 
       <div v-if="chatStore.moderationNotice" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-xs">
-        <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[400px] max-w-[95vw]">
+        <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[400px] max-w-[95vw] max-h-[95vh] overflow-y-auto">
           <h2 class="text-xl font-bold text-white mb-2">{{ chatStore.moderationNotice.title }}</h2>
           <p class="text-sm text-zinc-400 mb-6">{{ chatStore.moderationNotice.message }}</p>
           <div class="flex justify-end">
@@ -1106,9 +1105,8 @@ onUnmounted(() => {
 
       <RouterView v-if="inMessages" @open-settings="openSettings('general')" />
       <ChannelListSidebar v-else
+        v-show="!isPhone || !contentOpen"
         :phone-layout="isPhone"
-        :inert="phoneDriveChannel ? true : undefined"
-        :aria-hidden="phoneDriveChannel ? true : undefined"
         :is-admin="isAdmin"
         :can-open-server-settings="canOpenServerSettings"
         :can-manage-channels="canManageChannels"
@@ -1117,19 +1115,23 @@ onUnmounted(() => {
         @remove-server="handleRemoveServer"
         @open-admin="openSettings(canOpenServerSettings ? 'server' : 'general')"
         @open-create-channel="openCreateChannelModal"
-        @open-drive-channel="openPhoneDriveChannel"
+        @open-channel="openContent()"
+        @reopen-voice="reopenVoiceChannel"
       />
 
-      <main v-if="!inMessages && !isPhone" class="flex min-w-0 flex-1 bg-zinc-900 border-l border-white/5">
+      <main v-if="!inMessages && !phoneDriveChannel" v-show="contentOpen" class="content-pane flex min-w-0 flex-1 bg-zinc-900 border-l border-white/5 phone:border-l-0">
         <div class="flex flex-1 flex-col min-w-0">
-          <RouterView />
+          <RouterView @open-members="showMembers = true" />
         </div>
 
-        <MemberListSidebar v-if="shouldShowMemberList" />
+        <template v-if="shouldShowMemberList">
+          <div v-if="showMembers" class="absolute inset-0 z-30 bg-black/60 lg:hidden" @click="showMembers = false"></div>
+          <MemberListSidebar class="max-lg:absolute max-lg:inset-y-0 max-lg:right-0 max-lg:z-40 max-lg:w-[min(17.5rem,85vw)] max-lg:shadow-2xl" :class="showMembers ? 'members-drawer' : 'max-lg:hidden'" />
+        </template>
       </main>
-      <div v-if="phoneDriveChannel" class="phone-drive-overlay fixed inset-0 z-40 flex min-h-0 flex-col overflow-hidden bg-zinc-950" role="dialog" aria-modal="true" :aria-label="`Drive Together: ${phoneDriveChannel.name}`" @keydown.esc.stop.prevent="closePhoneDriveChannel">
-        <button ref="phoneBackButton" type="button" class="phone-drive-back absolute z-30 flex h-11 w-11 items-center justify-center rounded-xl text-zinc-300 hover:bg-zinc-800 hover:text-white" aria-label="Back to servers and channels" @click="closePhoneDriveChannel"><ArrowLeft class="h-5 w-5" /></button>
-        <DriveTogetherPanel :key="`${chatStore.activeConnectionId}:${phoneDriveChannel.id}`" :channel-id="phoneDriveChannel.id" :channel-name="phoneDriveChannel.name" phone-layout @back="closePhoneDriveChannel" />
+      <div v-if="phoneDriveOpen && phoneDriveChannel" class="phone-drive-overlay fixed inset-0 z-40 flex min-h-0 flex-col overflow-hidden bg-zinc-950" role="dialog" aria-modal="true" :aria-label="`Drive Together: ${phoneDriveChannel.name}`" @keydown.esc.stop.prevent="closeContent">
+        <button ref="phoneBackButton" type="button" class="phone-drive-back absolute z-30 flex h-11 w-11 items-center justify-center rounded-xl text-zinc-300 hover:bg-zinc-800 hover:text-white" aria-label="Back to servers and channels" @click="closeContent"><ArrowLeft class="h-5 w-5" /></button>
+        <DriveTogetherPanel :key="`${chatStore.activeConnectionId}:${phoneDriveChannel.id}`" :channel-id="phoneDriveChannel.id" :channel-name="phoneDriveChannel.name" phone-layout @back="closeContent" />
       </div>
     </div>
 
@@ -1139,11 +1141,25 @@ onUnmounted(() => {
 
 <style scoped>
 .phone-layout {
-  height: 100vh;
-  height: 100dvh;
   padding-top: env(safe-area-inset-top, 0px);
   padding-left: env(safe-area-inset-left, 0px);
   padding-right: env(safe-area-inset-right, 0px);
+}
+.phone-layout .content-pane {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+@media (max-width: 1023px) {
+  .members-drawer {
+    padding-bottom: env(safe-area-inset-bottom, 0px);
+  }
+}
+@media (max-width: 1023px) and (prefers-reduced-motion: no-preference) {
+  .members-drawer {
+    animation: members-in 160ms ease-out;
+  }
+}
+@keyframes members-in {
+  from { transform: translateX(100%); }
 }
 .phone-drive-overlay {
   height: 100vh;

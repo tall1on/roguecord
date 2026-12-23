@@ -13,7 +13,7 @@ const emit = defineEmits<{
 
 <template>
   <div v-if="visible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs">
-    <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[400px]">
+    <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[400px] max-w-[95vw] max-h-[95vh] overflow-y-auto">
       <h2 class="text-xl font-bold text-white mb-2 text-center">Add a Connection</h2>
       <p class="text-zinc-400 mb-6 text-center text-sm">Connect to a new server.</p>
 
@@ -23,6 +23,10 @@ const emit = defineEmits<{
           <input
             v-model="serverAddress"
             type="text"
+            inputmode="url"
+            autocapitalize="none"
+            autocorrect="off"
+            spellcheck="false"
             class="w-full bg-transparent text-white p-2 focus:outline-hidden text-sm placeholder:text-zinc-600 font-mono"
             placeholder="localhost or example.com:1337"
             @keyup.enter="emit('create')"
@@ -33,7 +37,7 @@ const emit = defineEmits<{
       </div>
 
       <div class="flex justify-between items-center pt-2 border-t border-white/5 mt-4">
-        <button class="text-zinc-400 hover:text-white text-sm font-medium transition-colors duration-200" @click="visible = false">Cancel</button>
+        <button class="text-zinc-400 hover:text-white text-sm font-medium phone:-ml-2 phone:p-2 transition-colors duration-200" @click="visible = false">Cancel</button>
         <button class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 py-2 rounded-lg text-sm font-medium transition-colors duration-200 shadow-xs" @click="emit('create')">Connect</button>
       </div>
     </div>

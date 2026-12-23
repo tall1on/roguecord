@@ -60,7 +60,7 @@ const handleServerListOpened = () => {
 
 <template>
   <nav
-    class="w-[72px] min-h-0 bg-zinc-950 border-r border-white/5 flex flex-col items-center py-4 gap-3 shrink-0 overflow-y-auto no-scrollbar relative z-10 shadow-xl"
+    class="w-[72px] min-h-0 bg-zinc-950 border-r border-white/5 flex flex-col items-center py-4 phone:pb-[calc(1rem+env(safe-area-inset-bottom,0px))] gap-3 shrink-0 overflow-y-auto no-scrollbar relative z-10 shadow-xl"
     :class="{ 'touch-manipulation': phoneLayout }"
     @mouseenter="handleServerListOpened"
     @focusin="handleServerListOpened"

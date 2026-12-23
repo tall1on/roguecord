@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { defineAsyncComponent, ref, shallowRef, computed, watch, nextTick, onMounted, onBeforeUnmount, type Component } from 'vue'
-import { Archive, Code2, File, FileText, Film, Folder, Image, Music2, Reply, Trash2, X } from 'lucide-vue-next'
+import { Archive, Code2, Copy, File, FileText, Film, Folder, Image, Music2, Reply, Send, Trash2, Upload, Users, X } from 'lucide-vue-next'
 import EmojiPickerPanel, { preloadEmojiPicker } from '../components/common/EmojiPickerPanel.vue'
 import AppAvatar from '../components/common/AppAvatar.vue'
 import { useChatStore, type Message, type FolderChannelFile } from '../stores/chat'
@@ -23,6 +23,9 @@ import { computeMessagesViewInWorker, isChatViewWorkerAvailable } from '../utils
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
 import { openExternalUrl } from '../utils/openExternalUrl'
 import { isTauri } from '../utils/isTauri'
+import { keepMenuInView } from '../utils/menuPosition'
+import PhoneBackButton from '../components/layout/PhoneBackButton.vue'
+import { usePhonePane } from '../composables/usePhonePane'
 
 const MessageAttachmentVideoPlayer = defineAsyncComponent(() => import('../components/chat/MessageAttachmentVideoPlayer.vue'))
 const MessageReactionChip = defineAsyncComponent(() => import('../components/chat/MessageReactionChip.vue'))
@@ -33,6 +36,9 @@ type TwemojiPickerSelection = {
   i?: string
 }
 
+defineEmits<{ 'open-members': [] }>()
+
+const { isPhone, closeContent } = usePhonePane()
 const chatStore = useChatStore()
 const messageInput = ref('')
 const messagesContainer = ref<HTMLElement | null>(null)
@@ -121,7 +127,7 @@ const canReplyToMessage = (message: Message) => {
 
 const openMessageContextMenu = (event: MouseEvent, messageId: string) => {
   const message = chatStore.activeChannelMessages.find((entry) => entry.id === messageId) || null
-  if (!message || (!canDeleteMessage(message) && !canReplyToMessage(message) && !canReactToMessage(message))) {
+  if (!message || (!canDeleteMessage(message) && !canReplyToMessage(message) && !canReactToMessage(message) && !canCopyMessage(message))) {
     closeMessageContextMenu()
     return
   }
@@ -129,16 +135,24 @@ const openMessageContextMenu = (event: MouseEvent, messageId: string) => {
   event.preventDefault()
   event.stopPropagation()
 
-  const estimatedWidth = 224
-  const estimatedHeight = (canReplyToMessage(message) ? 52 : 0) + (canDeleteMessage(message) ? 52 : 0) + (canReactToMessage(message) ? 72 : 0)
-  const maxX = Math.max(8, window.innerWidth - estimatedWidth - 8)
-  const maxY = Math.max(8, window.innerHeight - estimatedHeight - 8)
+  messageContextMenu.value = { visible: true, x: event.clientX, y: event.clientY, message }
+  void nextTick(() => {
+    if (!messageContextMenuRef.value) return
+    Object.assign(messageContextMenu.value, keepMenuInView(messageContextMenuRef.value, event.clientX, event.clientY))
+  })
+}
 
-  messageContextMenu.value = {
-    visible: true,
-    x: Math.min(event.clientX, maxX),
-    y: Math.min(event.clientY, maxY),
-    message
+// The long press that opens this menu takes the place of selecting text on phones.
+const canCopyMessage = (message: Message) => isPhone.value && Boolean(message.content?.trim())
+
+const copyMessageFromContextMenu = async () => {
+  const text = messageContextMenu.value.message?.content
+  closeMessageContextMenu()
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+  } catch (error) {
+    console.warn('Could not copy the message:', error)
   }
 }
 
@@ -605,15 +619,29 @@ const isNearBottom = (container: HTMLElement, threshold = BOTTOM_SCROLL_THRESHOL
 
 let olderMessagesFetchStartLength = 0
 
+let followsNewest = true
+
 const scrollToBottom = () => {
+  followsNewest = true
   if (!messagesContainer.value) return
   messagesContainer.value.scrollTop = messagesContainer.value.scrollHeight
 }
 
+// The on-screen keyboard shrinks the list, and on phones it is hidden behind the channel list.
+watch(messagesContainer, (container, _, onCleanup) => {
+  if (!container) return
+  const observer = new ResizeObserver(() => {
+    if (container.clientHeight && followsNewest) scrollToBottom()
+  })
+  observer.observe(container)
+  onCleanup(() => observer.disconnect())
+}, { flush: 'post' })
+
 const onMessagesScroll = async () => {
   const container = messagesContainer.value
   const channelId = activeTextChannel.value?.id
-  if (!container || !channelId) return
+  if (!container?.clientHeight || !channelId) return
+  followsNewest = isNearBottom(container)
 
   if (container.scrollTop > TOP_SCROLL_THRESHOLD_PX) {
     return
@@ -722,11 +750,13 @@ watch(
   <div class="flex-1 flex flex-col h-full bg-zinc-950">
     <template v-if="activeTextChannel">
       <!-- Chat Header -->
-      <header class="h-12 border-b border-white/5 flex items-center px-4 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
-        <h2 class="font-bold text-white flex items-center text-[15px]">
+      <header class="h-12 phone:h-14 border-b border-white/5 flex items-center px-4 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
+        <PhoneBackButton />
+        <h2 class="font-bold text-white flex items-center text-[15px] min-w-0">
           <span class="text-zinc-500 text-lg mr-1.5 font-medium">#</span>
-          {{ activeTextChannel.name }}
+          <span class="truncate">{{ activeTextChannel.name }}</span>
         </h2>
+        <button type="button" class="-mr-2 ml-auto grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-400 hover:text-white lg:hidden" title="Members" aria-label="Show members" @click="$emit('open-members')"><Users class="w-5 h-5" /></button>
       </header>
 
       <!-- Chat Messages Area -->
@@ -749,7 +779,7 @@ watch(
 
           <div
             v-else
-            class="flex items-start gap-3 hover:bg-zinc-900/40 py-1 px-2 -mx-2 rounded-lg transition-colors duration-100 group"
+            class="flex items-start gap-3 hover:bg-zinc-900/40 py-1 px-2 -mx-2 rounded-lg transition-colors duration-100 group long-press-menu"
             @contextmenu.stop.prevent="openMessageContextMenu($event, entry.messageId)"
           >
             <AppAvatar
@@ -761,10 +791,10 @@ watch(
             <div class="flex-1 min-w-0">
               <div class="flex items-baseline gap-2 mb-[1px]">
                 <span
-                  class="font-semibold text-[14px] cursor-pointer transition-colors hover:brightness-110"
+                  class="min-w-0 truncate font-semibold text-[14px] cursor-pointer transition-colors hover:brightness-110"
                   :style="{ color: entry.roleColor || '#e4e4e7' }"
                 >{{ entry.authorUsername }}</span>
-                <span class="text-[10px] font-medium text-zinc-500 group-hover:text-zinc-400">{{ entry.timeLabel }}</span>
+                <span class="shrink-0 text-[10px] font-medium text-zinc-500 group-hover:text-zinc-400">{{ entry.timeLabel }}</span>
               </div>
               <div v-if="entry.reply" class="mb-1 flex max-w-[420px] items-center gap-2 rounded-md border border-white/5 bg-zinc-900/50 px-2.5 py-1.5">
                 <Reply class="w-3.5 h-3.5 shrink-0 text-zinc-500" />
@@ -977,6 +1007,16 @@ watch(
           Reply
         </button>
         <button
+          v-if="messageContextMenu.message && canCopyMessage(messageContextMenu.message)"
+          type="button"
+          class="w-full px-3 py-2 text-left text-sm text-zinc-200 hover:bg-zinc-900/80 flex items-center gap-2 font-medium transition-colors"
+          role="menuitem"
+          @click="copyMessageFromContextMenu"
+        >
+          <Copy class="w-4 h-4" />
+          Copy text
+        </button>
+        <button
           v-if="messageContextMenu.message && canDeleteMessage(messageContextMenu.message)"
           type="button"
           class="w-full px-3 py-2 text-left text-sm text-red-400 hover:bg-zinc-900/80 flex items-center gap-2 font-medium transition-colors"
@@ -989,7 +1029,7 @@ watch(
       </div>
 
       <!-- Chat Input Area -->
-      <div class="p-4 pt-1 shrink-0 bg-zinc-950 relative z-10">
+      <div class="p-4 pt-1 phone:p-3 phone:pt-1 shrink-0 bg-zinc-950 relative z-10">
         <input
           ref="messageAttachmentInput"
           type="file"
@@ -1044,8 +1084,8 @@ watch(
             {{ formatFileSize(pendingAttachmentUploadSummary.loadedBytes) }} / {{ formatFileSize(pendingAttachmentUploadSummary.totalBytes) }}
           </p>
         </div>
-        <div class="bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 flex items-center gap-2.5 shadow-xs focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="isReadOnlyRssChannel ? 'opacity-80' : ''">
-          <button type="button" class="w-6 h-6 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="isReadOnlyRssChannel || isSendingMessage" @click="onOpenMessageAttachmentPicker">
+        <div class="phone:relative bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 phone:p-1.5 flex items-center gap-2.5 phone:gap-1.5 shadow-xs focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="isReadOnlyRssChannel ? 'opacity-80' : ''">
+          <button type="button" aria-label="Attach files" class="w-6 h-6 phone:w-9 phone:h-9 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="isReadOnlyRssChannel || isSendingMessage" @click="onOpenMessageAttachmentPicker">
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
           </button>
           <div class="message-input-shell">
@@ -1054,16 +1094,17 @@ watch(
               v-model="messageInput"
               @paste="onMessageInputPaste"
               @keyup.enter="sendMessage"
-              type="text" 
+              type="text"
+              enterkeyhint="send"
               :placeholder="messagePlaceholder"
               :disabled="isReadOnlyRssChannel || isSendingMessage"
               class="message-input-native bg-transparent border-none outline-hidden flex-1 text-[14px]"
             />
           </div>
-          <div ref="messageEmojiPickerRef" class="relative shrink-0">
+          <div ref="messageEmojiPickerRef" class="relative phone:static shrink-0">
             <button
               type="button"
-              class="w-8 h-8 rounded-full bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 transition-colors disabled:opacity-50"
+              class="w-8 h-8 phone:w-9 phone:h-9 rounded-full bg-zinc-800/80 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 transition-colors disabled:opacity-50"
               :disabled="isReadOnlyRssChannel || isSendingMessage"
               :aria-expanded="messageEmojiPickerOpen"
               aria-haspopup="dialog"
@@ -1083,6 +1124,17 @@ watch(
               @select="handleMessageEmojiSelection"
             />
           </div>
+          <button
+            v-if="isPhone"
+            type="button"
+            class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-indigo-600 text-white hover:bg-indigo-500 disabled:bg-transparent disabled:text-zinc-500"
+            aria-label="Send message"
+            :disabled="isReadOnlyRssChannel || isSendingMessage || (!messageInput.trim() && !pendingMessageAttachments.length)"
+            @pointerdown.prevent
+            @click="sendMessage"
+          >
+            <Send class="w-4 h-4" />
+          </button>
         </div>
         <p v-if="sendError" class="mt-2 text-xs text-red-400" role="alert">{{ sendError }}</p>
         <p v-if="isReadOnlyRssChannel" class="mt-2 text-xs text-gray-400">
@@ -1092,16 +1144,17 @@ watch(
     </template>
 
     <template v-else-if="activeFolderChannel">
-      <header class="h-14 border-b border-white/5 flex items-center justify-between px-6 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
-        <h2 class="font-bold text-white flex items-center text-[15px]">
+      <header class="h-14 border-b border-white/5 flex items-center justify-between gap-2 px-6 phone:px-4 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
+        <PhoneBackButton />
+        <h2 class="font-bold text-white flex items-center text-[15px] min-w-0 phone:mr-auto">
           <span v-twemoji="'📁'" class="text-zinc-500 text-lg mr-1.5 font-medium inline-flex items-center"></span>
-          {{ activeFolderChannel.name }}
+          <span class="truncate">{{ activeFolderChannel.name }}</span>
         </h2>
-        <div class="flex items-center gap-2">
+        <div class="flex items-center gap-2 shrink-0">
           <div class="flex items-center rounded-lg border border-white/5 bg-zinc-900/50 p-0.5">
             <button
               type="button"
-              class="px-2.5 py-1 text-xs rounded-md text-zinc-400 transition-colors font-medium"
+              class="px-2.5 py-1 phone:py-2 text-xs rounded-md text-zinc-400 transition-colors font-medium"
               :class="folderViewMode === 'list' ? 'bg-zinc-800 text-white shadow-xs' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
               @click="folderViewMode = 'list'"
             >
@@ -1109,7 +1162,7 @@ watch(
             </button>
             <button
               type="button"
-              class="px-2.5 py-1 text-xs rounded-md text-zinc-400 transition-colors font-medium"
+              class="px-2.5 py-1 phone:py-2 text-xs rounded-md text-zinc-400 transition-colors font-medium"
               :class="folderViewMode === 'tiles' ? 'bg-zinc-800 text-white shadow-xs' : 'hover:bg-zinc-800/50 hover:text-zinc-300'"
               @click="folderViewMode = 'tiles'"
             >
@@ -1126,13 +1179,16 @@ watch(
             />
             <button
               type="button"
-              class="px-3 py-1.5 text-sm rounded-sm bg-indigo-500 hover:bg-indigo-600 text-white disabled:opacity-60"
+              class="px-3 py-1.5 phone:py-2.5 text-sm rounded-sm bg-indigo-500 hover:bg-indigo-600 text-white disabled:opacity-60"
               :disabled="isUploadingFolderFile"
+              :aria-label="isUploadingFolderFile ? 'Uploading...' : 'Upload File'"
               @click="openFolderUploadPicker"
             >
-              {{ isUploadingFolderFile ? 'Uploading...' : 'Upload File' }}
+              <Upload class="hidden w-4 h-4 phone:block" :class="isUploadingFolderFile ? 'animate-pulse' : ''" />
+              <span class="phone:hidden">{{ isUploadingFolderFile ? 'Uploading...' : 'Upload File' }}</span>
             </button>
           </template>
+          <button type="button" class="-mr-2 grid h-11 w-9 shrink-0 place-items-center rounded-xl text-zinc-400 hover:text-white lg:hidden" title="Members" aria-label="Show members" @click="$emit('open-members')"><Users class="w-5 h-5" /></button>
         </div>
       </header>
 
@@ -1149,7 +1205,7 @@ watch(
           <div
             v-for="file in activeFolderFiles"
             :key="file.id"
-            class="flex items-center justify-between gap-4 rounded-xl border border-white/5 bg-zinc-900/60 px-4 py-3 hover:bg-zinc-900/80 transition-colors"
+            class="flex items-center justify-between gap-4 max-sm:flex-col max-sm:items-stretch max-sm:gap-3 rounded-xl border border-white/5 bg-zinc-900/60 px-4 py-3 hover:bg-zinc-900/80 transition-colors"
           >
             <div class="min-w-0 flex items-center gap-4">
               <div class="w-10 h-10 rounded-lg bg-zinc-800 border border-white/5 flex items-center justify-center shrink-0 shadow-xs group-hover:bg-zinc-700 transition-colors">
@@ -1161,7 +1217,7 @@ watch(
               </div>
               <div class="min-w-0">
                 <p class="truncate text-[13px] text-zinc-200 font-bold group-hover:text-white transition-colors">{{ file.original_name }}</p>
-                <div class="flex items-center gap-1.5 text-[11px] font-medium text-zinc-500 mt-0.5">
+                <div class="flex flex-wrap items-center gap-x-1.5 text-[11px] font-medium text-zinc-500 mt-0.5">
                   <span class="bg-zinc-800 px-1.5 py-0.5 border border-white/5 rounded-sm text-zinc-400">{{ formatFileSize(file.size_bytes) }}</span>
                   <span>•</span>
                   <span>{{ file.uploader_username || 'Unknown uploader' }}</span>
@@ -1173,7 +1229,7 @@ watch(
             <div class="shrink-0 flex items-center gap-2">
               <button
                 type="button"
-                class="px-3 py-1.5 text-[13px] font-medium rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition-colors"
+                class="max-sm:flex-1 px-3 py-1.5 phone:py-2.5 text-[13px] font-medium rounded-lg bg-zinc-800 hover:bg-zinc-700 text-zinc-300 hover:text-white transition-colors"
                 @click="requestFolderFileDownload(file.id)"
               >
                 Download
@@ -1181,7 +1237,7 @@ watch(
               <button
                 v-if="canManageFolderFiles"
                 type="button"
-                class="px-3 py-1.5 text-[13px] font-medium rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition-colors"
+                class="max-sm:flex-1 px-3 py-1.5 phone:py-2.5 text-[13px] font-medium rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 transition-colors"
                 @click="requestFolderFileDelete(file.id, file.original_name)"
               >
                 Delete
@@ -1190,7 +1246,7 @@ watch(
           </div>
         </div>
 
-        <div v-else class="grid gap-4 grid-cols-[repeat(auto-fill,minmax(180px,1fr))] p-2">
+        <div v-else class="grid gap-4 phone:gap-3 grid-cols-[repeat(auto-fill,minmax(180px,1fr))] phone:grid-cols-[repeat(auto-fill,minmax(150px,1fr))] p-2 phone:p-0">
           <div
             v-for="file in activeFolderFiles"
             :key="file.id"
@@ -1212,10 +1268,10 @@ watch(
               </div>
             </div>
             
-            <div class="absolute inset-x-0 bottom-0 p-3 pt-6 w-full flex gap-1.5 opacity-0 group-hover:opacity-100 transition-all duration-300 bg-linear-to-t from-zinc-950 via-zinc-900/90 to-transparent translate-y-2 group-hover:translate-y-0" :class="canManageFolderFiles ? 'grid grid-cols-2' : 'flex justify-center'">
+            <div class="absolute inset-x-0 bottom-0 p-3 pt-6 w-full flex gap-1.5 opacity-0 group-hover:opacity-100 transition-all duration-300 bg-linear-to-t from-zinc-950 via-zinc-900/90 to-transparent translate-y-2 group-hover:translate-y-0 touch:static touch:mt-3 touch:p-0 touch:translate-y-0 touch:bg-none touch:opacity-100" :class="canManageFolderFiles ? 'grid grid-cols-2 phone:grid-cols-1' : 'flex justify-center'">
               <button
                 type="button"
-                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white transition-colors shadow-xs"
+                class="w-full flex justify-center items-center py-1.5 touch:py-2.5 text-xs font-bold rounded-lg bg-zinc-800 hover:bg-zinc-700 text-white transition-colors shadow-xs"
                 @click="requestFolderFileDownload(file.id)"
                 title="Download"
               >
@@ -1224,7 +1280,7 @@ watch(
               <button
                 v-if="canManageFolderFiles"
                 type="button"
-                class="w-full flex justify-center items-center py-1.5 text-xs font-bold rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 transition-colors shadow-xs"
+                class="w-full flex justify-center items-center py-1.5 touch:py-2.5 text-xs font-bold rounded-lg bg-red-500/10 hover:bg-red-500/20 text-red-400 hover:text-red-300 transition-colors shadow-xs"
                 @click="requestFolderFileDelete(file.id, file.original_name)"
                 title="Delete"
               >
@@ -1241,6 +1297,7 @@ watch(
       :key="activeVoiceChannel.id"
       :channel-id="activeVoiceChannel.id"
       :channel-name="activeVoiceChannel.name"
+      @back="closeContent"
     />
     <VoiceChannelPanel
       v-else-if="activeVoiceChannel"
@@ -1250,7 +1307,8 @@ watch(
     />
 
     <template v-else>
-      <div class="flex-1 flex items-center justify-center flex-col text-zinc-500 bg-radial-[ellipse_at_center] from-zinc-900/30 via-zinc-950 to-zinc-950">
+      <header v-if="isPhone" class="flex h-14 shrink-0 items-center border-b border-white/5 px-4"><PhoneBackButton /></header>
+      <div class="flex-1 flex items-center justify-center flex-col px-4 text-zinc-500 bg-radial-[ellipse_at_center] from-zinc-900/30 via-zinc-950 to-zinc-950">
         <div class="w-32 h-32 mb-8 flex items-center justify-center opacity-40 mix-blend-plus-lighter">
           <RougeCordMark :size="128" />
         </div>

@@ -7,12 +7,13 @@ import { useWebRtcStore } from '../../stores/webrtc'
 import { useDriveStore } from '../../stores/drive'
 import { useDriveTracksStore } from '../../stores/driveTracks'
 import { useDriveRoutes } from '../../composables/useDriveRoutes'
-import { usePhoneLayout } from '../../composables/usePhoneLayout'
+import { useTouchPhone } from '../../composables/usePhoneLayout'
 import { useTrackRecording } from '../../composables/useTrackRecording'
 import { useTrackRecordingUploadsStore } from '../../stores/trackRecordingUploads'
 import { DRIVE_SELF_COLOR, getDriveMapCoordinates, getDriveRoute, getRouteHeading, pickDriveColor, rankDriveParticipants, searchDriveDestinations, setDriveDestination, type DriveDestination } from '../../utils/driveNavigation'
 import { projectDriveRoutes, type DriveRouteProjection } from '../../utils/driveGeometry'
 import { clearDriveRoutes, deleteDriveRouteGeometry, disposeDriveGeoWorker, getDriveRouteHeading, isDriveGeoWorkerAvailable, projectDriveRoutesAsync, setDriveRouteGeometry } from '../../utils/driveGeoWorkerClient'
+import PhoneBackButton from '../layout/PhoneBackButton.vue'
 import { distanceToGate, getTrackHeading, type DriveTrack, type DriveTrackGate } from '../../utils/driveTracks'
 
 const DriveCameraStage = defineAsyncComponent(() => import('./DriveCameraStage.vue'))
@@ -24,7 +25,7 @@ const emit = defineEmits<{ (e: 'back'): void }>()
 const chatStore = useChatStore()
 const webrtcStore = useWebRtcStore()
 const driveStore = useDriveStore()
-const isPhoneResponsive = usePhoneLayout()
+const isPhoneResponsive = useTouchPhone()
 const isPhoneLayout = computed(() => props.phoneLayout || isPhoneResponsive.value)
 const cameraPhoneLayout = isPhoneLayout
 const mapElement = ref<HTMLElement | null>(null)
@@ -840,7 +841,8 @@ onBeforeUnmount(() => {
 
 <template>
   <section class="relative flex min-h-0 min-w-0 flex-1 flex-col bg-zinc-950" :class="{ 'phone-drive-panel': phoneLayout }">
-    <header class="flex shrink-0 items-center gap-3 border-b border-white/5 px-4 py-3 md:px-6" :class="phoneLayout ? 'pl-12' : ''">
+    <header class="flex shrink-0 items-center gap-3 border-b border-white/5 px-4 py-3 md:px-6" :class="phoneLayout ? 'pl-16' : 'max-md:flex-wrap'">
+      <PhoneBackButton v-if="!phoneLayout" />
       <Car class="h-6 w-6 shrink-0 text-indigo-400" />
       <div class="min-w-0 flex-1">
         <h2 class="truncate font-bold text-white">{{ channelName }}</h2>
@@ -987,12 +989,12 @@ onBeforeUnmount(() => {
         :active-track-id="activeTrack?.id ?? null"
       />
     </div>
-    <footer class="drive-controls shrink-0 border-t border-white/5 px-4 py-3 md:px-6">
+    <footer class="drive-controls shrink-0 border-t border-white/5 px-4 py-3 md:px-6" :class="{ 'drive-controls--phone': phoneLayout && isJoined }">
       <div class="flex items-center gap-2" :class="phoneLayout ? 'w-full' : 'justify-end'">
         <button v-if="!isJoined" class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500" :class="phoneLayout ? 'min-h-11 flex-1' : ''" @click="webrtcStore.joinVoiceChannel(channelId)">Join Drive Together</button>
         <template v-if="isJoined">
           <button class="rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold transition-colors hover:bg-zinc-800" :class="[driveStore.isSharing ? 'text-indigo-300' : 'text-zinc-300', phoneLayout ? 'min-h-11 min-w-0 flex-1' : '']" :aria-label="driveStore.isSharing ? 'Stop sharing GPS' : 'Share GPS'" :aria-pressed="driveStore.isSharing" @click="driveStore.isSharing ? driveStore.stopSharing() : driveStore.startSharing()">
-            <LocateFixed class="mr-1 inline h-4 w-4" />{{ driveStore.isSharing ? (phoneLayout ? 'GPS on' : 'Stop sharing GPS') : 'Share GPS' }}
+            <LocateFixed class="mr-1 inline h-4 w-4" /><span class="drive-gps-label">{{ driveStore.isSharing ? (phoneLayout ? 'GPS on' : 'Stop sharing GPS') : 'Share GPS' }}</span>
           </button>
           <button
             v-if="!cameraPhoneLayout"
@@ -1062,6 +1064,29 @@ onBeforeUnmount(() => {
 <style scoped>
 .phone-drive-panel {
   overflow: hidden;
+}
+/* Up to eight controls share one row on the narrowest phones. */
+@media (max-width: 479px) {
+  .drive-controls--phone {
+    padding-inline: 0.5rem;
+  }
+  .drive-controls--phone > div {
+    gap: 0.25rem;
+  }
+  .drive-controls--phone button {
+    flex: 1 1 0;
+    min-width: 0;
+    width: auto;
+    padding-inline: 0;
+  }
+  .drive-controls--phone .drive-gps-label {
+    display: none;
+  }
+  .drive-controls--phone svg {
+    width: 1.25rem;
+    height: 1.25rem;
+    margin: 0;
+  }
 }
 .phone-drive-panel .drive-map-area {
   min-height: 0;

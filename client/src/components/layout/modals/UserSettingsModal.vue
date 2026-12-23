@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Car } from 'lucide-vue-next'
+import { Car, X } from 'lucide-vue-next'
 import EmojiPickerPanel, { preloadEmojiPicker } from '../../common/EmojiPickerPanel.vue'
 import { useChatStore } from '../../../stores/chat'
 import { getAutostart, setAutostart } from '../../../utils/desktop'
@@ -47,6 +47,12 @@ const handleTrackDelete = async (track: DriveTrack) => {
   if (!window.confirm(`Delete “${track.name}” from the server? This cannot be undone.`)) return
   await driveTracksStore.remove(track.id)
 }
+// Phones scroll the sections sideways, where the open one may start out of view.
+const sectionTabs = ref<HTMLElement | null>(null)
+watch([sectionTabs, () => props.activeSection], ([tabs]) => {
+  tabs?.querySelector('.bg-zinc-800')?.scrollIntoView({ block: 'nearest', inline: 'center' })
+}, { flush: 'post' })
+
 watch(() => props.activeSection, (section) => {
   if (section === 'drive') void driveTracksStore.load()
 })
@@ -446,59 +452,62 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div v-if="visible" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-4">
-    <div class="w-full max-w-5xl h-[min(760px,94vh)] bg-zinc-950 border border-white/5 rounded-2xl shadow-2xl overflow-hidden flex">
-      <aside class="w-64 bg-zinc-900 border-r border-white/5 p-3 flex flex-col gap-1 overflow-y-auto custom-scrollbar">
-        <div class="px-3 py-2 text-xs font-bold text-zinc-400 uppercase tracking-widest mb-1">User Settings</div>
+  <div v-if="visible" class="fixed inset-0 z-50 bg-black/80 backdrop-blur-[2px] flex items-center justify-center p-4 phone-sheet">
+    <div class="w-full max-w-5xl h-[min(760px,94vh)] phone:h-full bg-zinc-950 border border-white/5 phone:border-0 rounded-2xl phone:rounded-none shadow-2xl overflow-hidden flex phone:flex-col">
+      <div class="contents phone:flex phone:shrink-0 phone:items-center phone:gap-1 phone:border-b phone:border-white/5 phone:bg-zinc-900 phone:pr-2">
+      <aside ref="sectionTabs" class="w-64 bg-zinc-900 border-r border-white/5 p-3 phone:p-2 flex flex-col phone:flex-row gap-1 overflow-y-auto custom-scrollbar phone:w-auto phone:min-w-0 phone:flex-1 phone:border-r-0 phone:overflow-x-auto phone:[scrollbar-width:none]">
+        <div class="phone:hidden px-3 py-2 text-xs font-bold text-zinc-400 uppercase tracking-widest mb-1">User Settings</div>
         
         <button 
           @click="emit('update:activeSection', 'general')" 
-          class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
+          class="w-full phone:w-auto phone:shrink-0 text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
           :class="activeSection === 'general' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >General</button>
         
         <button 
           @click="emit('update:activeSection', 'audio')" 
-          class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
+          class="w-full phone:w-auto phone:shrink-0 text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
           :class="activeSection === 'audio' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Audio & Voice</button>
         
         <button 
           @click="emit('update:activeSection', 'drive')" 
-          class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
+          class="w-full phone:w-auto phone:shrink-0 text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
           :class="activeSection === 'drive' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Drive Together</button>
         
         <button 
           @click="emit('update:activeSection', 'connections')" 
-          class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
+          class="w-full phone:w-auto phone:shrink-0 text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
           :class="activeSection === 'connections' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Connections</button>
 
         <button 
           @click="emit('update:activeSection', 'identity')" 
-          class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
+          class="w-full phone:w-auto phone:shrink-0 text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
           :class="activeSection === 'identity' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Identity</button>
         
-        <div class="my-2 border-t border-white/5"></div>
+        <div class="phone:hidden my-2 border-t border-white/5"></div>
         
         <button 
           @click="emit('update:activeSection', 'server')" 
-          class="w-full text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
+          class="w-full phone:w-auto phone:shrink-0 text-left px-3 py-2.5 rounded-lg text-sm font-medium transition-all duration-200" 
           :class="activeSection === 'server' ? 'bg-zinc-800 text-white shadow-xs' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
         >Server Tools</button>
       </aside>
+      <button type="button" class="hidden phone:grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-300 hover:bg-zinc-800" aria-label="Close settings" @click="emit('update:visible', false)"><X class="h-5 w-5" /></button>
+      </div>
 
-      <section class="flex-1 overflow-y-auto custom-scrollbar p-8 bg-zinc-950/50 relative">
+      <section class="flex-1 min-h-0 overflow-y-auto custom-scrollbar p-8 phone:p-4 bg-zinc-950/50 relative">
         <button 
           @click="emit('update:visible', false)" 
-          class="absolute top-6 right-6 w-8 h-8 flex items-center justify-center rounded-full border border-zinc-800 text-zinc-400 hover:bg-zinc-800 hover:text-white hover:border-zinc-700 transition-all duration-200"
+          class="phone:hidden absolute top-6 right-6 w-8 h-8 flex items-center justify-center rounded-full border border-zinc-800 text-zinc-400 hover:bg-zinc-800 hover:text-white hover:border-zinc-700 transition-all duration-200"
         >
           <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
         </button>
 
-        <div class="mb-8 pr-12">
+        <div class="mb-8 pr-12 phone:mb-5 phone:pr-0">
           <h2 class="text-2xl font-bold text-white tracking-tight">
             {{
               activeSection === 'general' ? 'General Settings'
@@ -525,7 +534,7 @@ onBeforeUnmount(() => {
           <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
             <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-3">Display Name</label>
             <div class="flex gap-3">
-              <input v-model="editedUsername" @keyup.enter="saveUsernamePreference" type="text" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium" placeholder="Your local username" />
+              <input v-model="editedUsername" @keyup.enter="saveUsernamePreference" type="text" class="min-w-0 flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium" placeholder="Your local username" />
               <button @click="saveUsernamePreference" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-xs">Save</button>
             </div>
 
@@ -558,7 +567,7 @@ onBeforeUnmount(() => {
                       @select="handleStatusEmojiSelection"
                     />
                   </div>
-                  <input v-model="editedStatusText" @keyup.enter="saveStatusPreference" type="text" maxlength="120" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium" placeholder="Set a short status message" />
+                  <input v-model="editedStatusText" @keyup.enter="saveStatusPreference" type="text" maxlength="120" class="min-w-0 flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium" placeholder="Set a short status message" />
                   <button @click="saveStatusPreference" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-xs">Save</button>
                 </div>
                 <p class="text-xs text-zinc-500 mt-2">Use the picker for quick selection or type manually. Saved locally and synced on the next connection, matching the existing profile preference flow.</p>
@@ -816,13 +825,13 @@ onBeforeUnmount(() => {
           <div v-for="connection in chatStore.savedConnections" :key="connection.id" class="bg-zinc-900 border border-white/5 hover:border-white/10 rounded-xl p-4 flex items-center justify-between gap-4 shadow-xs transition-colors group">
             <div class="min-w-0 flex flex-col">
               <div class="text-white font-bold tracking-wide truncate flex items-center gap-2">
-                <span class="w-2 h-2 rounded-full" :class="chatStore.activeConnectionId === connection.id ? 'bg-green-500' : 'bg-zinc-600'"></span>
+                <span class="w-2 h-2 shrink-0 rounded-full" :class="chatStore.activeConnectionId === connection.id ? 'bg-green-500' : 'bg-zinc-600'"></span>
                 {{ connection.name }}
               </div>
               <div class="text-xs text-zinc-500 truncate font-mono mt-0.5 ml-4">{{ connection.address }}</div>
             </div>
             
-            <div class="flex items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 transition-opacity">
+            <div class="flex shrink-0 items-center gap-2 opacity-100 sm:opacity-0 sm:group-hover:opacity-100 touch:opacity-100! transition-opacity">
               <button @click="chatStore.connect(connection.address); emit('update:visible', false)" class="px-3.5 py-1.5 rounded-lg bg-white text-black hover:bg-zinc-200 text-sm font-medium transition-colors shadow-xs">
                 Connect
               </button>
@@ -907,7 +916,7 @@ onBeforeUnmount(() => {
             <p class="text-sm text-indigo-300/70 mb-4">Enter an administrative key to gain access to server management features like creating channels and managing user permissions.</p>
             
             <div class="flex gap-3">
-              <input v-model="adminKeyInput" @keyup.enter="handleAdminKeySubmit" type="password" class="flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-indigo-500/30 focus:outline-hidden focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400 transition-all font-mono placeholder:font-sans" placeholder="Enter admin key" />
+              <input v-model="adminKeyInput" @keyup.enter="handleAdminKeySubmit" type="password" class="min-w-0 flex-1 bg-zinc-950 text-white p-2.5 rounded-lg border border-indigo-500/30 focus:outline-hidden focus:border-indigo-400 focus:ring-1 focus:ring-indigo-400 transition-all font-mono placeholder:font-sans" placeholder="Enter admin key" />
               <button @click="handleAdminKeySubmit" class="bg-indigo-600 hover:bg-indigo-500 text-white px-5 rounded-lg font-medium transition-colors duration-200 shadow-xs">Authenticate</button>
             </div>
           </div>

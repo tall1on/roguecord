@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue'
 import { ChevronUp, Headphones, HeadphoneOff, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Video, VideoOff } from 'lucide-vue-next'
 import { useWebRtcStore } from '../../stores/webrtc'
+import { canShareScreen } from '../../utils/screenShare'
 
 const rtc = useWebRtcStore()
 const muted = computed(() => rtc.isMuted || rtc.isDeafened)
@@ -46,7 +47,7 @@ function showAudio(event: MouseEvent) {
     <button :disabled="rtc.cameraShareStarting" :aria-pressed="!!rtc.cameraProducer" :aria-label="rtc.cameraProducer ? 'Turn off camera' : 'Turn on camera'" :title="rtc.cameraProducer ? 'Turn off camera' : 'Turn on camera'" @click="toggleCamera">
       <Video v-if="rtc.cameraProducer" /><VideoOff v-else />
     </button>
-    <button :disabled="screenPending" :aria-pressed="!!rtc.screenProducer" :aria-label="rtc.screenProducer ? 'Stop sharing screen' : 'Share screen'" :title="rtc.screenProducer ? 'Stop sharing screen' : 'Share screen'" @click="toggleScreen">
+    <button v-if="canShareScreen" :disabled="screenPending" :aria-pressed="!!rtc.screenProducer" :aria-label="rtc.screenProducer ? 'Stop sharing screen' : 'Share screen'" :title="rtc.screenProducer ? 'Stop sharing screen' : 'Share screen'" @click="toggleScreen">
       <MonitorX v-if="rtc.screenProducer" /><MonitorUp v-else />
     </button>
     <button class="leave" title="Disconnect" aria-label="Disconnect" @click="rtc.leaveVoiceChannel()"><PhoneOff /></button>

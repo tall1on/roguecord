@@ -1,6 +1,6 @@
 [package]
 name = "roguecord-client"
-version = "0.0.12"
+version = "0.0.13"
 description = "Roguecord desktop client"
 authors = ["you"]
 license = ""
