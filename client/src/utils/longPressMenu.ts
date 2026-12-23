@@ -1,9 +1,10 @@
+import { isIOS } from './isIOS'
+
 const HOLD_MS = 450
 const MOVE_TOLERANCE_PX = 10
 
 /** iPhones and iPads never send `contextmenu`, which leaves every right-click menu out of reach. */
-export const needsLongPressMenu = (): boolean => /iP(hone|ad|od)/.test(navigator.userAgent)
-  || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)
+export const needsLongPressMenu = isIOS
 
 /** Sends the missing `contextmenu` event after a long press. */
 export const installLongPressMenu = () => {

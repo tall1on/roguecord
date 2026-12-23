@@ -10,6 +10,7 @@ import type {
   WebRtcTransport,
   Producer,
   Consumer,
+  RtpCapabilities,
 } from 'mediasoup/types';
 import { getClientIceConfig } from './turn';
 import type { ClientConnection } from './ws/connectionManager';
@@ -243,7 +244,9 @@ export interface Peer {
   transports: Map<string, WebRtcTransport>;
   transportDirections: Map<string, 'send' | 'recv'>;
   producers: Map<string, Producer>;
-  offers?: Map<string, { id: string; transportId: string; viewers: Map<Peer, string> }>;
+  offers?: Map<string, { id: string; transportId: string; viewers: Map<Peer, string>; codecs?: string }>;
+  /** What this peer can receive; unknown for older clients. */
+  rtpCapabilities?: RtpCapabilities;
   consumers: Map<string, Consumer>;
   isMuted?: boolean;
   isDeafened?: boolean;

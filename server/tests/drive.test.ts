@@ -384,6 +384,30 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
   assert.deepEqual(owner.messages.filter(m => m.type === 'media_demand').map(m => m.payload.enabled), [true]);
   handleClientDisconnect(spectator.client);
   assert.deepEqual(owner.messages.filter(m => m.type === 'media_demand').map(m => m.payload.enabled), [true, false]);
+  // A phone that cannot receive the running codec makes the owner switch, and is not offered the old one.
+  const { router } = room;
+  const caps = (...names: string[]) => ({ codecs: names.map((name, index) => ({ kind: 'video', mimeType: `video/${name}`, clockRate: 90000, preferredPayloadType: 100 + index, parameters: {}, rtcpFeedback: [] })), headerExtensions: [] }) as any;
+  room.router = { rtpCapabilities: caps('AV1', 'VP8'), canConsume: () => false } as any;
+  getPeer(room, 'viewer').rtpCapabilities = caps('AV1', 'VP8');
+  await send(viewer.client, 'media_subscription', request);
+  await send(spectator.client, 'join_voice_channel', { channel_id: 'drive' });
+  const phone = getPeer(room, 'spectator');
+  phone.transportDirections.set('receive', 'recv');
+  phone.rtpCapabilities = caps('VP8');
+  peer.producers.set('av1', { id: 'av1', kind: 'video', appData: { offerId: offer.offer_id, source: 'camera' } } as any);
+  await send(spectator.client, 'media_subscription', request);
+  assert.deepEqual(owner.messages.filter(m => m.type === 'media_demand').slice(2).map(m => m.payload.codecs.map((codec: any) => codec.mimeType)),
+    [['video/AV1', 'video/VP8'], ['video/VP8']]);
+  assert.equal(spectator.messages.some(m => m.type === 'new_producer' && m.payload.producer_id === 'av1'), false);
+  peer.producers.delete('av1');
+  handleClientDisconnect(spectator.client);
+  // Once the phone is gone, the owner may use the best codec again.
+  const freed = owner.messages.filter(m => m.type === 'media_demand').at(-1).payload;
+  assert.equal(freed.enabled, true);
+  assert.deepEqual(freed.codecs.map((codec: any) => codec.mimeType), ['video/AV1', 'video/VP8']);
+  await send(viewer.client, 'media_subscription', { ...request, enabled: false });
+  assert.equal(owner.messages.filter(m => m.type === 'media_demand').at(-1).payload.enabled, false);
+  room.router = router;
   await send(owner.client, 'media_offer', { ...offer, available: false });
   assert.equal(viewer.messages.at(-1).payload.available, false);
   await send(tab.client, 'join_voice_channel', { channel_id: 'drive' });

@@ -27,6 +27,7 @@ import {
   produceVideoWithSimulcast,
   type SimulcastPlan, type VideoProducerOptions
 } from '../utils/videoSimulcast';
+import { pickVideoCodec, rateVideoCodec, receivableRtpCapabilities } from '../utils/videoCodecs';
 import { AdaptiveVideoQualityController } from '../utils/adaptiveVideoQuality';
 import { getRegisteredVideoElements, videoViewport, visibleVideoTiles } from '../utils/videoPlaybackQuality';
 import {
@@ -1047,16 +1048,19 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     plan?: (current: MediaStreamTrack) => VideoProducerOptions) {
     if (!activeVoiceChannelId.value || transport !== sendTransport.value || transport.closed) throw new Error('Stale send transport');
     const failure = source === 'mic' ? micWarning : source === 'camera' ? cameraShareError : screenShareError;
+    const sendableCodecs = () => device.value?.sendRtpCapabilities.codecs ?? [];
     const retrying = `${{ mic: 'Your microphone', camera: 'Your camera', screen: 'Your screen', 'screen-audio': 'Your screen audio' }[source]} could not be sent. Trying again…`;
     return createMediaPublication({
       channelId: activeVoiceChannelId.value, source, transport, track,
       send: (type, payload) => {
         if (transport === sendTransport.value && !transport.closed) chatStore.send(type, payload);
       },
-      produce: (current, offerId, isWanted) => {
+      rateCodec: (live, codecs) => plan ? rateVideoCodec(live.rtpParameters.codecs, sendableCodecs(), codecs) : 'best',
+      produce: (current, offerId, isWanted, codecs) => {
         const appData = { source, offerId };
         if (plan) return produceVideoWithSimulcast(transport, {
-          track: current, producerOptions: { ...plan(current), stopTracks: false }, appData, isWanted
+          track: current, appData, isWanted,
+          producerOptions: { ...plan(current), codec: pickVideoCodec(sendableCodecs(), codecs), stopTracks: false }
         });
         const audio = source === 'mic' ? microphoneProducerOptions(current) : {
           track: current, encodings: [{ maxBitrate: SCREEN_AUDIO_BITRATE_BPS }],
@@ -2712,7 +2716,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         // Create send and recv transports
         webrtcLog('voice', 'requesting send and recv transports', { channelId: payload.channel_id });
         chatStore.send('create_webrtc_transport', { channel_id: payload.channel_id, direction: 'send' });
-        chatStore.send('create_webrtc_transport', { channel_id: payload.channel_id, direction: 'recv' });
+        chatStore.send('create_webrtc_transport', {
+          channel_id: payload.channel_id, direction: 'recv',
+          rtpCapabilities: device.value && receivableRtpCapabilities(device.value.recvRtpCapabilities)
+        });
         
         startStatsCollection();
         break;
@@ -3131,7 +3138,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         if (payload.channel_id !== activeVoiceChannelId.value) return;
         const publication = [producer.value, screenProducer.value, screenAudioProducer.value, cameraProducer.value]
           .find(item => item?.offerId === payload.offer_id);
-        void publication?.setDemand(payload.enabled);
+        void publication?.setDemand(payload.enabled, payload.codecs);
         break;
       }
 
@@ -3199,7 +3206,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           channel_id: payload.channel_id,
           transport_id: recvTransport.value.id,
           producer_id: producerId,
-          rtpCapabilities: device.value.rtpCapabilities
+          rtpCapabilities: receivableRtpCapabilities(device.value.recvRtpCapabilities)
         });
         break;
       }
@@ -3561,6 +3568,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         screenShareNotificationProducerIds.delete(producerId);
         cameraProducersPendingSubscription.delete(producerId);
         pendingConsumerProducerIds.delete(producerId);
+        // A late error about this producer must not end the subscription its replacement needs.
+        for (const offer of offers.values()) if (offer.producerId === producerId) offer.producerId = undefined;
 
         // Our own share goes on without viewers, so its preview stays.
         const isOwn = payload.user_id === chatStore.currentUser?.id;

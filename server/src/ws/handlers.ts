@@ -100,6 +100,7 @@ import {
   sanitizeSimulcastVideoInfo,
   watchConsumerBandwidth
 } from '../videoLayers';
+import { commonVideoCodecs, parseRtpCapabilities } from '../videoCodecs';
 
 type MediaSource = 'mic' | 'screen' | 'screen-audio' | 'camera';
 
@@ -3827,7 +3828,7 @@ const handleJoinVoiceChannel = async (
   }
 };
 
-const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { channel_id: string, direction: 'send' | 'recv' }) => {
+const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { channel_id: string, direction: 'send' | 'recv', rtpCapabilities?: unknown }) => {
   if (!client.userId) return;
   const { channel_id, direction } = payload;
   
@@ -3850,6 +3851,7 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
     });
     return;
   }
+  if (direction === 'recv') peer.rtpCapabilities = parseRtpCapabilities(payload.rtpCapabilities);
   const iceConfig = getClientIceConfig();
   let transport;
   try {
@@ -3984,19 +3986,31 @@ const sendOffer = (room: Room, owner: Peer, viewer: Peer, source: string, id: st
   } }));
 };
 
+const canReceive = (room: Room, viewer: Peer, producer: { id: string; kind: string }) => producer.kind !== 'video'
+  || !viewer.rtpCapabilities
+  || room.router.canConsume({ producerId: producer.id, rtpCapabilities: viewer.rtpCapabilities });
+
 const setViewer = (room: Room, owner: Peer, source: string, viewer: Peer, enabled: boolean, transportId = '') => {
   const offer = owner.offers?.get(source);
   if (!offer || owner === viewer || offer.viewers.has(viewer) === enabled) return;
   if (enabled) offer.viewers.set(viewer, transportId);
   else offer.viewers.delete(viewer);
-  if (offer.viewers.size === (enabled ? 1 : 0)) {
+  const watched = offer.viewers.size > 0;
+  const codecs = watched && (source === 'camera' || source === 'screen')
+    ? commonVideoCodecs(room.router.rtpCapabilities?.codecs ?? [], Array.from(offer.viewers.keys(), (peer) => peer.rtpCapabilities))
+    : undefined;
+  const codecKey = codecs?.map((codec) => codec.preferredPayloadType).join();
+  // The owner switches when a viewer cannot receive the current codec, and back once they are gone.
+  if (!watched || (enabled && offer.viewers.size === 1) || codecKey !== offer.codecs) {
     owner.ownerClient?.ws.send(JSON.stringify({ type: 'media_demand', payload: {
-      channel_id: room.id, source, offer_id: offer.id, enabled
+      channel_id: room.id, source, offer_id: offer.id, enabled: watched, codecs
     } }));
   }
+  offer.codecs = codecKey;
   if (!enabled) return;
   for (const producer of owner.producers.values()) {
     if (producer.closed || producer.appData.offerId !== offer.id || producer.appData.source !== source) continue;
+    if (!canReceive(room, viewer, producer)) continue;
     viewer.ownerClient?.ws.send(JSON.stringify({ type: 'new_producer', payload: {
       channel_id: room.id, producer_id: producer.id, user_id: owner.id, kind: producer.kind, source, offer_id: offer.id
     } }));
@@ -4212,8 +4226,15 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
   }));
 
   // Broadcast new producer to others
-  for (const [otherPeerId] of room.peers) {
-    if (otherPeerId !== client.userId && (!offer || offer.viewers.has(room.peers.get(otherPeerId)!))) {
+  for (const [otherPeerId, otherPeer] of room.peers) {
+    if (otherPeerId !== client.userId && (!offer || offer.viewers.has(otherPeer))) {
+      if (offer && !canReceive(room, otherPeer, producer)) {
+        // The owner has been told to switch codecs and replaces this producer right away.
+        console.warn('[WebRTC][server][producer] viewer cannot receive this codec', {
+          channel_id, producerId: producer.id, viewerId: otherPeerId, codec: producer.rtpParameters?.codecs?.[0]?.mimeType
+        });
+        continue;
+      }
       connectionManager.sendToUser(otherPeerId, {
         type: 'new_producer',
         payload: {
