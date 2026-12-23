@@ -14,6 +14,8 @@ import {
   type ChannelListViewInput
 } from '../../utils/channelListCore'
 import { computeChannelListViewInWorker, isChannelListWorkerAvailable } from '../../utils/channelListWorkerClient'
+import { keepMenuInView } from '../../utils/menuPosition'
+import { canShareScreen } from '../../utils/screenShare'
 
 const props = withDefaults(defineProps<{
   isAdmin: boolean
@@ -29,7 +31,8 @@ const emit = defineEmits<{
   (e: 'open-invite'): void
   (e: 'remove-server'): void
   (e: 'open-admin'): void
-  (e: 'open-drive-channel', channelId: string): void
+  (e: 'open-channel'): void
+  (e: 'reopen-voice', channelId: string): void
   (e: 'open-create-channel', payload: { categoryId: string | null; type?: ChannelCreateType; createCategory?: boolean }): void
 }>()
 
@@ -56,6 +59,7 @@ const contextMenuY = ref(0)
 const contextMenuChannel = ref<Channel | null>(null)
 const contextMenuCategoryId = ref<string | null>(null)
 const contextMenuUncategorized = ref(false)
+const contextMenuRef = ref<HTMLElement | null>(null)
 const draggedCategoryId = ref<string | null>(null)
 const dragOverCategoryTargetId = ref<string | null>(null)
 const draggedChannelId = ref<string | null>(null)
@@ -73,40 +77,26 @@ const voiceMemberMenuY = ref(0)
 const voiceMemberMenuRef = ref<HTMLElement | null>(null)
 const voiceMemberMenuUser = ref<User | null>(null)
 
-const USER_STATUS_MENU_MARGIN = 8
-
-const clamp = (value: number, min: number, max: number) => Math.min(Math.max(value, min), max)
-
 const updateUserStatusMenuPosition = () => {
-  if (!userStatusMenuVisible.value || !userStatusMenuRef.value || typeof window === 'undefined') {
-    return
-  }
-
-  const menuRect = userStatusMenuRef.value.getBoundingClientRect()
-  const viewportWidth = window.innerWidth
-  const viewportHeight = window.innerHeight
-
-  const maxX = Math.max(USER_STATUS_MENU_MARGIN, viewportWidth - menuRect.width - USER_STATUS_MENU_MARGIN)
-  const maxY = Math.max(USER_STATUS_MENU_MARGIN, viewportHeight - menuRect.height - USER_STATUS_MENU_MARGIN)
-
-  userStatusMenuX.value = clamp(userStatusMenuX.value, USER_STATUS_MENU_MARGIN, maxX)
-  userStatusMenuY.value = clamp(userStatusMenuY.value, USER_STATUS_MENU_MARGIN, maxY)
+  if (!userStatusMenuVisible.value || !userStatusMenuRef.value) return
+  const { x, y } = keepMenuInView(userStatusMenuRef.value, userStatusMenuX.value, userStatusMenuY.value)
+  userStatusMenuX.value = x
+  userStatusMenuY.value = y
 }
 
 const updateVoiceMemberMenuPosition = () => {
-  if (!voiceMemberMenuVisible.value || !voiceMemberMenuRef.value || typeof window === 'undefined') {
-    return
-  }
-
-  const menuRect = voiceMemberMenuRef.value.getBoundingClientRect()
-  const viewportWidth = window.innerWidth
-  const viewportHeight = window.innerHeight
-  const maxX = Math.max(USER_STATUS_MENU_MARGIN, viewportWidth - menuRect.width - USER_STATUS_MENU_MARGIN)
-  const maxY = Math.max(USER_STATUS_MENU_MARGIN, viewportHeight - menuRect.height - USER_STATUS_MENU_MARGIN)
-
-  voiceMemberMenuX.value = clamp(voiceMemberMenuX.value, USER_STATUS_MENU_MARGIN, maxX)
-  voiceMemberMenuY.value = clamp(voiceMemberMenuY.value, USER_STATUS_MENU_MARGIN, maxY)
+  if (!voiceMemberMenuVisible.value || !voiceMemberMenuRef.value) return
+  const { x, y } = keepMenuInView(voiceMemberMenuRef.value, voiceMemberMenuX.value, voiceMemberMenuY.value)
+  voiceMemberMenuX.value = x
+  voiceMemberMenuY.value = y
 }
+
+watch([contextMenuVisible, contextMenuX, contextMenuY], () => {
+  if (!contextMenuVisible.value || !contextMenuRef.value) return
+  const { x, y } = keepMenuInView(contextMenuRef.value, contextMenuX.value, contextMenuY.value)
+  contextMenuX.value = x
+  contextMenuY.value = y
+}, { flush: 'post' })
 
 const COLLAPSED_CATEGORY_STORAGE_KEY = 'roguecord:collapsed-categories'
 
@@ -647,26 +637,12 @@ const openUserStatusMenu = (event: MouseEvent) => {
       return
     }
 
-    const menuRect = menuElement.getBoundingClientRect()
-    const viewportWidth = window.innerWidth
-    const viewportHeight = window.innerHeight
-
-    const preferredX = event.clientX
-    const preferredY = event.clientY
-    const flippedX = event.clientX - menuRect.width
-    const flippedY = event.clientY - menuRect.height
-
-    userStatusMenuX.value = clamp(
-      preferredX + menuRect.width + USER_STATUS_MENU_MARGIN <= viewportWidth ? preferredX : flippedX,
-      USER_STATUS_MENU_MARGIN,
-      Math.max(USER_STATUS_MENU_MARGIN, viewportWidth - menuRect.width - USER_STATUS_MENU_MARGIN)
-    )
-
-    userStatusMenuY.value = clamp(
-      preferredY + menuRect.height + USER_STATUS_MENU_MARGIN <= viewportHeight ? preferredY : flippedY,
-      USER_STATUS_MENU_MARGIN,
-      Math.max(USER_STATUS_MENU_MARGIN, viewportHeight - menuRect.height - USER_STATUS_MENU_MARGIN)
-    )
+    // Open towards the free side; whatever still sticks out is moved back in.
+    const { width, height } = menuElement.getBoundingClientRect()
+    const fitted = keepMenuInView(menuElement, event.clientX, event.clientY)
+    if (fitted.x < event.clientX) userStatusMenuX.value = event.clientX - width
+    if (fitted.y < event.clientY) userStatusMenuY.value = event.clientY - height
+    updateUserStatusMenuPosition()
   })
 }
 
@@ -737,10 +713,8 @@ const handleChannelClick = (channel: Channel) => {
   } else if (channel.type === 'voice' || channel.type === 'drive') {
     chatStore.setActiveVoicePanel(channel.id)
     webrtcStore.joinVoiceChannel(channel.id)
-    if (channel.type === 'drive') {
-      emit('open-drive-channel', channel.id)
-    }
   }
+  emit('open-channel')
 }
 
 const openChannelListContextMenu = (event: MouseEvent) => {
@@ -885,7 +859,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
 </script>
 
 <template>
-  <aside class="bg-zinc-950 flex flex-col min-h-0" :class="phoneLayout ? 'phone-layout flex-1 min-w-0 w-auto' : 'w-60 shrink-0'">
+  <aside class="long-press-menu bg-zinc-950 flex flex-col min-h-0" :class="phoneLayout ? 'phone-layout flex-1 min-w-0 w-auto' : 'w-60 shrink-0'">
     <slot v-if="$slots.default" />
     <template v-else-if="chatStore.activeConnectionId">
       <header class="h-14 px-4 flex items-center justify-between border-b border-white/5 hover:bg-zinc-900/80 cursor-pointer transition-colors shrink-0">
@@ -927,7 +901,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
               <ChevronRight v-else class="w-3 h-3 mr-1" />
               {{ category.name }}
             </div>
-            <button v-if="canManageChannels" class="text-zinc-500 hover:text-zinc-300 opacity-0 group-hover:opacity-100 transition-all font-bold" @click.stop="emit('open-create-channel', { categoryId: category.id })">
+            <button v-if="canManageChannels" class="text-zinc-500 hover:text-zinc-300 opacity-0 group-hover:opacity-100 transition-all font-bold touch:opacity-100" @click.stop="emit('open-create-channel', { categoryId: category.id })">
               <Plus class="w-3.5 h-3.5" />
             </button>
           </div>
@@ -1003,7 +977,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
         >
           <div class="pt-2 pb-1.5 px-2 flex items-center justify-between group cursor-pointer" @contextmenu.stop.prevent="openUncategorizedContextMenu">
             <div class="text-xs font-bold text-zinc-500 group-hover:text-zinc-300 uppercase tracking-widest transition-colors">Channels</div>
-            <button v-if="canManageChannels" class="text-zinc-500 hover:text-zinc-300 opacity-0 group-hover:opacity-100 transition-all font-bold" @click.stop="emit('open-create-channel', { categoryId: null })">
+            <button v-if="canManageChannels" class="text-zinc-500 hover:text-zinc-300 opacity-0 group-hover:opacity-100 transition-all font-bold touch:opacity-100" @click.stop="emit('open-create-channel', { categoryId: null })">
               <Plus class="w-3.5 h-3.5" />
             </button>
           </div>
@@ -1067,7 +1041,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
         </div>
       </div>
 
-      <div v-if="contextMenuVisible && canManageChannels" class="channel-context-menu fixed z-50 w-56 rounded-xl border border-white/10 bg-zinc-950 shadow-2xl py-1 backdrop-blur-md" :style="{ left: `${contextMenuX}px`, top: `${contextMenuY}px` }">
+      <div v-if="contextMenuVisible && canManageChannels" ref="contextMenuRef" class="channel-context-menu fixed z-50 w-56 rounded-xl border border-white/10 bg-zinc-950 shadow-2xl py-1 backdrop-blur-md" :style="{ left: `${contextMenuX}px`, top: `${contextMenuY}px` }">
         <button v-if="contextMenuChannel" class="w-full px-3 py-2 text-left text-sm text-red-400 hover:bg-zinc-900/80 flex items-center gap-2 font-medium transition-colors" @click="deleteChannelFromContextMenu">
           <Trash2 class="w-4 h-4" />
           Delete channel
@@ -1162,7 +1136,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
             </div>
           </div>
         </div>
-        <button v-if="!webrtcStore.isDriveChannel" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors" :class="webrtcStore.screenProducer ? 'text-green-400 hover:text-green-300' : 'text-zinc-400 hover:text-zinc-300'" :title="webrtcStore.screenProducer ? 'Stop sharing screen' : 'Share screen'" :aria-label="webrtcStore.screenProducer ? 'Stop sharing screen' : 'Share screen'" @click.stop="webrtcStore.screenProducer ? webrtcStore.stopScreenShare() : webrtcStore.startScreenShare()">
+        <button v-if="!webrtcStore.isDriveChannel && canShareScreen" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors" :class="webrtcStore.screenProducer ? 'text-green-400 hover:text-green-300' : 'text-zinc-400 hover:text-zinc-300'" :title="webrtcStore.screenProducer ? 'Stop sharing screen' : 'Share screen'" :aria-label="webrtcStore.screenProducer ? 'Stop sharing screen' : 'Share screen'" @click.stop="webrtcStore.screenProducer ? webrtcStore.stopScreenShare() : webrtcStore.startScreenShare()">
           <MonitorUp class="w-5 h-5" />
         </button>
         <button v-if="!webrtcStore.isDriveChannel" class="w-8 h-8 shrink-0 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors disabled:opacity-50" :disabled="webrtcStore.cameraShareStarting" :class="webrtcStore.cameraProducer ? 'text-green-400 hover:text-green-300' : 'text-zinc-400 hover:text-zinc-300'" :title="webrtcStore.cameraProducer ? 'Stop sharing camera' : 'Share camera'" :aria-label="webrtcStore.cameraProducer ? 'Stop sharing camera' : 'Share camera'" :aria-pressed="Boolean(webrtcStore.cameraProducer)" @click.stop="webrtcStore.cameraProducer ? webrtcStore.stopCameraShare() : webrtcStore.startCameraShare()">
@@ -1181,12 +1155,12 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
       </div>
 
       <button
-        v-if="phoneLayout && webrtcStore.isDriveChannel"
+        v-if="phoneLayout"
         class="w-full flex items-center justify-center gap-2 px-3 text-xs font-medium text-indigo-300 bg-zinc-900/50 hover:bg-zinc-800 transition-colors border-t border-white/5"
-        @click="emit('open-drive-channel', webrtcStore.activeVoiceChannelId)"
+        @click="emit('reopen-voice', webrtcStore.activeVoiceChannelId)"
       >
-        <Car class="w-4 h-4 shrink-0" />
-        Open Drive Together
+        <component :is="webrtcStore.isDriveChannel ? Car : Volume2" class="w-4 h-4 shrink-0" />
+        {{ webrtcStore.isDriveChannel ? 'Open Drive Together' : 'Open voice channel' }}
       </button>
 
       <div v-if="webrtcStore.micWarning" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ webrtcStore.micWarning }}</div>
@@ -1231,7 +1205,7 @@ const isUserCameraSharing = (userId: string) => webrtcStore.userCameraStreams.ha
     </div>
 
     <div class="user-panel h-[52px] bg-zinc-900 border-t border-white/5 px-2 flex items-center shrink-0">
-      <div class="flex items-center hover:bg-zinc-800/80 p-1.5 rounded-lg cursor-pointer flex-1 min-w-0 transition-colors" @contextmenu="openUserStatusMenu">
+      <div class="flex items-center hover:bg-zinc-800/80 p-1.5 rounded-lg cursor-pointer flex-1 min-w-0 transition-colors" @click="phoneLayout && openUserStatusMenu($event)" @contextmenu="openUserStatusMenu">
         <AppAvatar
           :src="userPanelAvatarUrl"
           :fallback="userPanelName"

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ArrowLeft, AtSign, Check, CheckCheck, Clock3, ImagePlus, LockKeyhole, MessageSquare, Plus, Search, Send, Smile, Trash2, Users, X } from 'lucide-vue-next'
+import { AtSign, Check, CheckCheck, Clock3, ImagePlus, LockKeyhole, MessageSquare, Plus, Search, Send, Smile, Trash2, Users, X } from 'lucide-vue-next'
 import EmojiPickerPanel from '../common/EmojiPickerPanel.vue'
 import { prepareInboxImage } from '../../utils/imageWorkerClient'
 import { MAX_CAPTION, MAX_TEXT, validContent } from '../../utils/inboxContent'
@@ -7,6 +7,8 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useChatStore } from '../../stores/chat'
 import type { Letter } from '../../workers/inboxWorker'
 import ChannelListSidebar from './ChannelListSidebar.vue'
+import PhoneBackButton from './PhoneBackButton.vue'
+import { usePhonePane } from '../../composables/usePhonePane'
 
 defineEmits<{ 'open-settings': [] }>()
 const chat = useChatStore()
@@ -15,9 +17,8 @@ const me = computed(() => chat.identityInfo?.fingerprint || '')
 const picked = ref<string[]>([])
 const query = ref('')
 const search = ref('')
-const compact = window.matchMedia('(max-width: 760px)')
-const narrow = ref(compact.matches)
-const showList = ref(narrow.value && !inbox.activeThread)
+const { isPhone: narrow, contentOpen, openContent, closeContent } = usePhonePane()
+const showList = computed(() => !contentOpen.value)
 const showMembers = ref(false)
 const log = ref<HTMLElement>()
 const composer = ref<HTMLTextAreaElement>()
@@ -70,12 +71,15 @@ const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const waiting = (state: string) => state === 'Pending' || state === 'Waiting for a secure device'
 const failed = (state: string) => !waiting(state) && !['Accepted', 'Delivered', 'Read'].includes(state)
 
-function selectThread(key: string) {
+function showThread(key: string) {
   inbox.activeThread = key
   picked.value = []
   query.value = ''
-  showList.value = false
   showMembers.value = key.split(':').length > 2 && window.innerWidth >= 1100
+}
+function selectThread(key: string) {
+  showThread(key)
+  openContent()
   if (key && !narrow.value) void nextTick(() => composer.value?.focus())
 }
 function start(ids: string[]) {
@@ -134,12 +138,12 @@ function submit() {
   draft.value = ''
   composer.value?.focus()
 }
-function resize() {
-  narrow.value = compact.matches
-  showList.value = narrow.value && !inbox.activeThread
-  if (narrow.value) showMembers.value = false
-}
-watch(me, () => { selectThread(''); resize() })
+watch(narrow, phone => {
+  if (!phone) return
+  showMembers.value = false
+  if (inbox.activeThread) openContent({ replace: true })
+})
+watch(me, () => { showThread(''); closeContent() })
 
 const visible = new Set<Element>()
 function markRead() {
@@ -157,13 +161,11 @@ const observer = new IntersectionObserver(entries => {
   markRead()
 })
 onMounted(() => {
-  compact.addEventListener('change', resize)
   window.addEventListener('focus', markRead)
   document.addEventListener('visibilitychange', markRead)
 })
 onBeforeUnmount(() => {
   observer.disconnect()
-  compact.removeEventListener('change', resize)
   window.removeEventListener('focus', markRead)
   document.removeEventListener('visibilitychange', markRead)
 })
@@ -209,15 +211,15 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
       </div>
     </ChannelListSidebar>
 
-    <main v-if="!showList" class="flex flex-1 min-w-0 flex-col bg-zinc-900 border-l border-white/5">
+    <main v-if="!showList" class="flex flex-1 min-w-0 flex-col bg-zinc-900 border-l border-white/5 phone:border-l-0 phone:pb-[env(safe-area-inset-bottom,0px)]">
       <header class="flex items-center gap-2.5 px-3 sm:px-5 h-14 shrink-0 border-b border-white/5 shadow-xs">
-        <button v-if="narrow" aria-label="Back to messages" class="p-1" @click="showList = true"><ArrowLeft :size="20" /></button>
+        <PhoneBackButton label="Back to messages" />
         <component :is="group || !inbox.activeThread ? Users : AtSign" class="text-zinc-400 shrink-0" :size="19" />
         <h2 class="font-bold truncate text-base">{{ heading || 'People' }}</h2>
         <div class="flex-1" />
         <span class="hidden sm:flex items-center gap-1.5 text-xs text-zinc-400"><LockKeyhole :size="13" class="text-indigo-300" /> End-to-end encrypted</span>
-        <button v-if="inbox.activeThread" class="p-2 rounded-lg hover:bg-white/5" :class="showMembers ? 'text-indigo-300' : 'text-zinc-400'" title="Participants and fingerprints" aria-label="Participants and fingerprints" :aria-expanded="showMembers" @click="showMembers = !showMembers"><Users :size="19" /></button>
-        <button v-if="messages.length" class="p-2 rounded-lg text-zinc-400 hover:bg-red-500/10 hover:text-red-400" title="Delete conversation on this device" aria-label="Delete conversation on this device" @click="deleteThread"><Trash2 :size="19" /></button>
+        <button v-if="inbox.activeThread" class="p-2 phone:p-3 rounded-lg hover:bg-white/5" :class="showMembers ? 'text-indigo-300' : 'text-zinc-400'" title="Participants and fingerprints" aria-label="Participants and fingerprints" :aria-expanded="showMembers" @click="showMembers = !showMembers"><Users :size="19" /></button>
+        <button v-if="messages.length" class="p-2 phone:p-3 rounded-lg text-zinc-400 hover:bg-red-500/10 hover:text-red-400" title="Delete conversation on this device" aria-label="Delete conversation on this device" @click="deleteThread"><Trash2 :size="19" /></button>
       </header>
       <p v-if="inbox.error" role="alert" class="px-4 py-2 text-red-300 bg-red-500/10">{{ inbox.error }}</p>
 
@@ -277,7 +279,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
             <span v-else :class="{ 'text-red-300': draft.length > MAX_CAPTION }">Caption {{ draft.length }}/{{ MAX_CAPTION }}</span>
             <button aria-label="Remove image" class="p-2 hover:text-white" @click="clearImage"><X :size="16" /></button>
           </div>
-          <form class="relative flex items-end gap-1 mx-3 mb-4 sm:mx-5 bg-zinc-800 border border-white/5 rounded-xl p-2 focus-within:border-indigo-400/50" @submit.prevent="submit" @keydown.esc="pickerOpen = false">
+          <form class="relative flex items-end gap-1 mx-3 mb-4 phone:mb-3 sm:mx-5 bg-zinc-800 border border-white/5 rounded-xl p-2 focus-within:border-indigo-400/50" @submit.prevent="submit" @keydown.esc="pickerOpen = false">
             <input ref="fileInput" hidden type="file" accept="image/png,image/jpeg,image/webp" @change="attach(fileInput?.files?.[0]); fileInput!.value = ''" />
             <button type="button" title="Attach image" aria-label="Attach image" class="p-2 text-zinc-400 hover:text-white" @click="pickerOpen = false; fileInput?.click()"><ImagePlus :size="19" /></button>
             <textarea ref="composer" v-model="draft" aria-label="Private message" rows="1" :maxlength="image ? MAX_CAPTION : MAX_TEXT" :placeholder="`Message ${heading}`" class="min-w-0 flex-1 resize-none bg-transparent outline-none px-2 py-2 leading-5 max-h-36 [field-sizing:content]" @paste="paste" @focus="pickerOpen = false" @keydown.enter.exact="!$event.isComposing && ($event.preventDefault(), submit())" />

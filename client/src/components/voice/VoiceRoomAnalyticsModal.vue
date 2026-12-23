@@ -155,19 +155,19 @@ const participantPing = (participant: any) => {
 <template>
   <div
     v-if="visible"
-    class="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs"
+    class="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-xs phone-sheet"
     role="dialog"
     aria-modal="true"
     aria-label="Voice Room Analytics"
     @click.self="visible = false"
   >
-    <div class="flex max-h-[88vh] w-full max-w-6xl flex-col overflow-hidden rounded-2xl border border-white/10 bg-zinc-950 shadow-2xl">
-      <header class="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-5 py-4">
+    <div class="flex max-h-[88vh] phone:h-full phone:max-h-none w-full max-w-6xl flex-col overflow-hidden rounded-2xl phone:rounded-none phone:border-0 border border-white/10 bg-zinc-950 shadow-2xl">
+      <header class="flex shrink-0 items-center justify-between gap-3 border-b border-white/10 px-5 py-4 phone:px-3 phone:py-2">
         <div class="min-w-0">
           <div class="flex items-center gap-2">
             <Activity class="h-5 w-5 shrink-0 text-indigo-400" />
             <h2 class="truncate text-lg font-bold text-white">Room Analytics</h2>
-            <span class="rounded-full border border-indigo-400/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-300">UDP only</span>
+            <span class="phone:hidden rounded-full border border-indigo-400/30 bg-indigo-500/10 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-indigo-300">UDP only</span>
           </div>
           <p class="mt-1 truncate text-xs text-zinc-400">
             {{ channelName }}
@@ -180,10 +180,11 @@ const participantPing = (participant: any) => {
             type="button"
             class="flex items-center gap-2 rounded-lg border border-white/10 bg-zinc-900 px-3 py-2 text-xs font-semibold text-zinc-200 transition-colors hover:bg-zinc-800 hover:text-white disabled:opacity-50"
             :disabled="!channelId"
+            aria-label="Refresh"
             @click="refresh"
           >
             <RefreshCw class="h-3.5 w-3.5" :class="{ 'animate-spin': webrtcStore.roomAnalyticsLoading }" />
-            Refresh
+            <span class="phone:hidden">Refresh</span>
           </button>
           <button
             type="button"
@@ -196,7 +197,7 @@ const participantPing = (participant: any) => {
         </div>
       </header>
 
-      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+      <div class="min-h-0 flex-1 overflow-y-auto px-5 py-4 phone:px-3">
         <div v-if="isLoading" class="flex flex-col items-center justify-center gap-3 py-16 text-zinc-400">
           <RefreshCw class="h-6 w-6 animate-spin text-indigo-400" />
           <p class="text-sm font-medium">Collecting room analytics from all connected participants...</p>
@@ -308,7 +309,7 @@ const participantPing = (participant: any) => {
                   <div v-for="transport in (participant.server?.transports ?? [])" :key="transport.transport_id" class="mt-2 rounded-md border border-white/5 bg-zinc-900/60 p-2.5 text-[11px]">
                     <div class="flex flex-wrap items-center gap-1.5">
                       <span class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] font-bold uppercase text-zinc-300">{{ transport.direction || 'unknown' }}</span>
-                      <span class="font-mono text-[10px] text-zinc-500">{{ transport.transport_id }}</span>
+                      <span class="font-mono text-[10px] text-zinc-500 break-all">{{ transport.transport_id }}</span>
                       <span class="rounded-full border px-1.5 py-0.5 text-[10px] font-semibold" :class="stateBadgeClass(transport.ice_state)">ICE {{ transport.ice_state }}</span>
                       <span class="rounded-full border px-1.5 py-0.5 text-[10px] font-semibold" :class="stateBadgeClass(transport.dtls_state)">DTLS {{ transport.dtls_state }}</span>
                     </div>
@@ -338,7 +339,7 @@ const participantPing = (participant: any) => {
                       <span class="rounded bg-indigo-500/10 px-1.5 py-0.5 text-[10px] font-bold uppercase text-indigo-300">Producer {{ producer.kind }}</span>
                       <span v-if="producer.source" class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300">{{ producer.source }}</span>
                       <span v-if="producer.paused" class="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300">paused</span>
-                      <span class="font-mono text-[10px] text-zinc-500">{{ producer.producer_id }}</span>
+                      <span class="font-mono text-[10px] text-zinc-500 break-all">{{ producer.producer_id }}</span>
                     </div>
                     <div v-for="stat in (producer.stats ?? [])" :key="`${producer.producer_id}-${stat.ssrc}-${stat.rid}`" class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-zinc-400">
                       <span>{{ stat.mime_type || stat.kind || '—' }}</span>
@@ -356,7 +357,7 @@ const participantPing = (participant: any) => {
                       <span v-if="consumer.source" class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300">{{ consumer.source }}</span>
                       <span v-if="consumer.paused" class="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300">paused</span>
                       <span v-if="consumer.producer_paused" class="rounded bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300">producer paused</span>
-                      <span class="font-mono text-[10px] text-zinc-500">{{ consumer.consumer_id }}</span>
+                      <span class="font-mono text-[10px] text-zinc-500 break-all">{{ consumer.consumer_id }}</span>
                     </div>
                     <div v-for="stat in (consumer.stats ?? [])" :key="`${consumer.consumer_id}-${stat.ssrc}-${stat.rid}`" class="mt-1 flex flex-wrap gap-x-3 gap-y-0.5 text-zinc-400">
                       <span>{{ stat.mime_type || stat.kind || '—' }}</span>
@@ -379,7 +380,7 @@ const participantPing = (participant: any) => {
                     <span class="rounded-full border px-1.5 py-0.5 text-[10px] font-semibold" :class="stateBadgeClass(transport.dtls_state)">DTLS {{ transport.dtls_state || '—' }}</span>
                     <span class="rounded-full border px-1.5 py-0.5 text-[10px] font-semibold" :class="stateBadgeClass(transport.ice_state)">ICE {{ transport.ice_state || '—' }}</span>
                     <span class="rounded-full border border-white/10 bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-300">gather {{ transport.ice_gathering_state || '—' }}</span>
-                    <span class="font-mono text-[10px] text-zinc-500">{{ transport.transport_id }}</span>
+                    <span class="font-mono text-[10px] text-zinc-500 break-all">{{ transport.transport_id }}</span>
                   </div>
                   <div class="mt-1.5 grid gap-x-3 gap-y-0.5 text-zinc-400 sm:grid-cols-2">
                     <span>Selected pair: <span class="text-zinc-200">{{ pairLabel(transport.selected_candidate_pair) }}</span></span>

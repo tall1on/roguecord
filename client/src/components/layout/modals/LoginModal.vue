@@ -14,7 +14,7 @@ const emit = defineEmits<{
 
 <template>
   <div v-if="visible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs">
-    <div class="bg-zinc-950 border border-white/10 p-8 rounded-xl shadow-2xl w-96 text-center">
+    <div class="bg-zinc-950 border border-white/10 p-8 phone:p-6 rounded-xl shadow-2xl w-96 max-w-[95vw] max-h-[95vh] overflow-y-auto text-center">
       <div class="w-12 h-12 mx-auto mb-4">
         <RougeCordMark :size="48" class="text-white" />
       </div>
