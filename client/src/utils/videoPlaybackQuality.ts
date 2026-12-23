@@ -4,6 +4,23 @@ const registeredVideoElements = new Set<HTMLVideoElement>()
 const intersecting = new Set<HTMLVideoElement>()
 export const visibleVideoTiles = shallowRef(new Map<string, DOMRect>())
 
+let pictureInPicture: PictureInPictureWindow | null = null
+
+function trackPictureInPicture(event: Event) {
+  if (event.type === 'enterpictureinpicture') pictureInPicture = (event as PictureInPictureEvent).pictureInPictureWindow
+  else if (event.type === 'leavepictureinpicture') pictureInPicture = null
+}
+
+/** Device pixels a video is shown on, or the whole window while that is unknown. */
+export const videoViewport = (rect?: { width: number; height: number }, video?: HTMLVideoElement) => {
+  const scale = window.devicePixelRatio || 1
+  const shown = video && document.pictureInPictureElement === video && pictureInPicture?.width ? pictureInPicture : rect
+  return {
+    width: (shown?.width ?? window.innerWidth) * scale,
+    height: (shown?.height ?? window.innerHeight) * scale
+  }
+}
+
 function updateVisibility() {
   const visible = new Map<string, DOMRect>()
   for (const video of registeredVideoElements) {
@@ -31,7 +48,10 @@ const events = ['visibilitychange', 'fullscreenchange', 'enterpictureinpicture',
 export const registerVideoPlaybackElement = (video: HTMLVideoElement): (() => void) => {
   registeredVideoElements.add(video)
   if (registeredVideoElements.size === 1) {
-    for (const event of events) document.addEventListener(event, updateVisibility, true)
+    for (const event of events) {
+      document.addEventListener(event, trackPictureInPicture, true)
+      document.addEventListener(event, updateVisibility, true)
+    }
   }
   observer?.observe(video)
   queueMicrotask(updateVisibility)
@@ -40,7 +60,10 @@ export const registerVideoPlaybackElement = (video: HTMLVideoElement): (() => vo
     intersecting.delete(video)
     registeredVideoElements.delete(video)
     if (!registeredVideoElements.size) {
-      for (const event of events) document.removeEventListener(event, updateVisibility, true)
+      for (const event of events) {
+        document.removeEventListener(event, trackPictureInPicture, true)
+        document.removeEventListener(event, updateVisibility, true)
+      }
     }
     queueMicrotask(updateVisibility)
   }

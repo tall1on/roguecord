@@ -97,7 +97,8 @@ import {
   clampPreferredVideoLayers,
   computeRequiredSpatialLayers,
   getProducerSimulcastInfo,
-  sanitizeSimulcastVideoInfo
+  sanitizeSimulcastVideoInfo,
+  watchConsumerBandwidth
 } from '../videoLayers';
 
 type MediaSource = 'mic' | 'screen' | 'screen-audio' | 'camera';
@@ -4376,10 +4377,15 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
 
   peer.consumers.set(consumer.id, consumer);
   const consumedProducerId = consumer.producerId || producer_id;
-  const removeConsumer = () => {
-    if (peer.consumers.get(consumer.id) === consumer) peer.consumers.delete(consumer.id);
+  const reconcileConsumedProducer = () => {
     const currentProducer = findRoomProducer(room, consumedProducerId);
     if (currentProducer) reconcileProducerActiveLayers(room, currentProducer);
+  };
+  const bandwidth = consumer.type === 'simulcast' ? watchConsumerBandwidth(consumer, reconcileConsumedProducer) : null;
+  const removeConsumer = () => {
+    bandwidth?.stop();
+    if (peer.consumers.get(consumer.id) === consumer) peer.consumers.delete(consumer.id);
+    reconcileConsumedProducer();
   };
 
   const consumerContext = {
@@ -4395,6 +4401,7 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     consumer.on('score', (score) => {
     });
     consumer.on('layerschange', (layers) => {
+      bandwidth?.layersChanged();
       if (client.ws.readyState !== 1) return;
       client.ws.send(JSON.stringify({
         type: 'consumer_layers_changed',

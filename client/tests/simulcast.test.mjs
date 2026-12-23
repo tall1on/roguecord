@@ -48,11 +48,11 @@ test('simulcast plan builds three ordered low/mid/high layers with realistic tar
   })
 
   assert.equal(plan.simulcast.spatialLayers, 3)
-  assert.equal(plan.simulcast.temporalLayers, 3)
+  assert.equal(plan.simulcast.temporalLayers, 2)
   assert.deepEqual(plan.encodings.map((encoding) => encoding.rid), ['r0', 'r1', 'r2'])
   assert.deepEqual(plan.encodings.map((encoding) => encoding.scaleResolutionDownBy), [4, 2, 1])
   assert.deepEqual(plan.encodings.map((encoding) => encoding.maxFramerate), [30, 30, 30])
-  assert.ok(plan.encodings.every((encoding) => encoding.scalabilityMode === 'L1T3'))
+  assert.ok(plan.encodings.every((encoding) => encoding.scalabilityMode === 'L1T2'))
   assert.deepEqual(plan.encodings.map((encoding) => encoding.active), [false, false, true])
 
   const layers = plan.simulcast.layers
@@ -71,7 +71,8 @@ test('simulcast plan adapts temporal layers and high-fps layer frame rates', () 
     frameRate: 60,
     maxBitrate: 50_000_000
   })
-  assert.equal(plan60.simulcast.temporalLayers, 3)
+  // The lowest frame rate the SFU can fall back to is 30.
+  assert.equal(plan60.simulcast.temporalLayers, 2)
   assert.deepEqual(plan60.encodings.map((encoding) => encoding.maxFramerate), [30, 30, 60])
   assert.deepEqual(plan60.simulcast.layers.map((layer) => [layer.width, layer.height]), [[960, 540], [1920, 1080], [3840, 2160]])
 
@@ -301,6 +302,22 @@ test('screen and camera viewport caps apply before playback and block healthy up
   }
 })
 
+test('a view never gets fewer pixels than it shows while a larger layer exists', () => {
+  const layerFor = (width, height) => {
+    const controller = new AdaptiveVideoQualityController('fit', makeSimulcastInfo()) // 480x270, 960x540, 1920x1080
+    controller.limitToViewport({ width, height })
+    return controller.preferredLayers.spatialLayer
+  }
+  assert.equal(layerFor(480.4, 270.2), 0)
+  assert.equal(layerFor(490, 276), 1)
+  assert.equal(layerFor(960, 540), 1)
+  assert.equal(layerFor(1000, 563), 2)
+  assert.equal(layerFor(3840, 2160), 2)
+  // Letterboxed: the picture is only 480 wide or 270 high.
+  assert.equal(layerFor(480, 900), 0)
+  assert.equal(layerFor(1600, 270), 0)
+})
+
 test('idle camera and screen publications announce without producing, restart, and discard late starts', async () => {
   const { createMediaPublication } = await server.ssrLoadModule('/src/utils/mediaPublication.ts')
   for (const source of ['camera', 'screen', 'screen-audio', 'mic']) {
@@ -388,10 +405,71 @@ test('a still shared screen is not mistaken for a bad connection', () => {
   }
   assert.equal(raised?.reason, 'upgrade')
 
+  // One stray lost packet does not turn the pause into a network problem.
+  const stray = new AdaptiveVideoQualityController('stray', makeSimulcastInfo())
+  for (let tick = 0; tick < 8; tick++) {
+    assert.equal(stray.evaluate(still(tick, { packetsReceived: tick * 100, packetsLost: tick, totalFreezesDurationMs: tick * 1900 })), null)
+  }
+
   const camera = new AdaptiveVideoQualityController('camera', makeSimulcastInfo())
   camera.evaluate(makeInput(0))
-  camera.evaluate(makeInput(2000, { packetsReceived: 100, totalFreezesDurationMs: 1300 }))
+  for (let tick = 1; tick < 3; tick++) camera.evaluate(makeInput(tick * 2000, { packetsReceived: tick * 100, totalFreezesDurationMs: tick * 1300 }))
   assert.ok(camera.preferredLayers.spatialLayer < 2)
+})
+
+test('a single hiccup never lowers the quality', () => {
+  for (const hiccup of [
+    { totalFreezesDurationMs: 1900 }, { packetsLost: 400 }, { playbackDroppedDelta: 50 }, { framesDropped: 60 }, { capacityBps: 200_000 }
+  ]) {
+    const controller = new AdaptiveVideoQualityController('hiccup', makeSimulcastInfo())
+    let after = {}
+    for (let tick = 0; tick < 12; tick++) {
+      const { capacityBps, playbackDroppedDelta, ...totals } = tick >= 4 ? hiccup : {}
+      if (tick >= 4) after = totals
+      assert.equal(controller.evaluate(makeInput(tick * 2000, {
+        packetsReceived: tick * 1000, framesDecoded: tick * 60, playbackFramesDelta: 60, ...after, ...(tick === 4 ? hiccup : {})
+      })), null, JSON.stringify(hiccup))
+    }
+  }
+})
+
+test('a freeze caused by switching layers does not cascade into another downgrade', () => {
+  const controller = new AdaptiveVideoQualityController('switching', makeSimulcastInfo())
+  controller.setActualLayers({ spatialLayer: 2 })
+  const at = (tick, freezes) => controller.evaluate(makeInput(tick * 2000, {
+    packetsReceived: tick * 1000, framesDecoded: tick * 60, playbackFramesDelta: 60, totalFreezesDurationMs: freezes
+  }))
+  for (let tick = 0; tick < 4; tick++) assert.equal(at(tick, 0), null)
+  controller.setActualLayers({ spatialLayer: 1 })
+  assert.equal(at(4, 1500), null)
+  assert.equal(at(5, 3000), null)
+  assert.equal(at(6, 3000), null)
+  assert.equal(controller.preferredLayers.spatialLayer, 2)
+})
+
+test('quality returns in one step after trouble, and retries back off while it persists', () => {
+  const info = makeSimulcastInfo()
+  const controller = new AdaptiveVideoQualityController('recovery', info)
+  let received = 0, lost = 0, now = 0
+  const step = lossy => {
+    received += lossy ? 700 : 1000
+    lost += lossy ? 300 : 0
+    return controller.evaluate(makeInput(now += 2000, { packetsReceived: received, packetsLost: lost, playbackFramesDelta: 60 }))
+  }
+  const until = (lossy, limit = 60) => {
+    for (let i = 1; i <= limit; i++) { const decision = step(lossy); if (decision) return { ...decision, samples: i } }
+    assert.fail('no decision')
+  }
+  step(false)
+  assert.equal(until(true).spatialLayer, 0)
+  const first = until(false)
+  assert.equal(first.spatialLayer, 2)
+  assert.ok(first.samples <= 4)
+  // Fails right away: the next try waits longer and goes up one layer only.
+  assert.equal(until(true).spatialLayer, 0)
+  const second = until(false)
+  assert.equal(second.spatialLayer, 1)
+  assert.ok(second.samples > first.samples)
 })
 
 test('a view that grows gets its layer back at once, unless the connection cannot carry it', () => {
@@ -408,7 +486,7 @@ test('a view that grows gets its layer back at once, unless the connection canno
 
 test('adaptive controller downgrades on sustained packet loss and upgrades after a healthy cooldown', () => {
   const controller = new AdaptiveVideoQualityController('consumer-1', makeSimulcastInfo())
-  assert.deepEqual(controller.preferredLayers, { spatialLayer: 2, temporalLayer: 2 })
+  assert.deepEqual(controller.preferredLayers, { spatialLayer: 2, temporalLayer: 1 })
 
   assert.equal(controller.evaluate(makeInput(0)), null)
 
@@ -428,7 +506,7 @@ test('adaptive controller downgrades on sustained packet loss and upgrades after
   }))
   assert.ok(downgrade)
   assert.equal(downgrade.spatialLayer, 1)
-  assert.equal(downgrade.temporalLayer, 2)
+  assert.equal(downgrade.temporalLayer, 1)
   assert.equal(downgrade.reason, 'bandwidth')
 
   let upgraded = null
@@ -443,7 +521,7 @@ test('adaptive controller downgrades on sustained packet loss and upgrades after
   }
   assert.ok(upgraded)
   assert.equal(upgraded.spatialLayer, 2)
-  assert.equal(upgraded.temporalLayer, 2)
+  assert.equal(upgraded.temporalLayer, 1)
   assert.equal(upgraded.reason, 'upgrade')
   assert.equal(upgraded.previousSpatial, 1)
 })
@@ -477,50 +555,34 @@ test('adaptive controller does not upgrade when bandwidth headroom is insufficie
     }))
     assert.equal(decision, null)
   }
-  assert.deepEqual(controller.preferredLayers, { spatialLayer: 1, temporalLayer: 2 })
+  assert.deepEqual(controller.preferredLayers, { spatialLayer: 1, temporalLayer: 1 })
 })
 
 test('adaptive controller reacts to local display drops (CPU pressure) and ignores hidden tabs', () => {
-  const moderate = new AdaptiveVideoQualityController('consumer-3', makeSimulcastInfo())
-  assert.equal(moderate.evaluate(makeInput(0)), null)
-  assert.equal(moderate.evaluate(makeInput(2000, {
-    packetsReceived: 1000,
-    framesDecoded: 60,
-    playbackFramesDelta: 60,
-    playbackDroppedDelta: 6 // 10% dropped display frames
-  })), null)
-  const cpuDowngrade = moderate.evaluate(makeInput(4000, {
-    packetsReceived: 2000,
-    framesDecoded: 120,
-    playbackFramesDelta: 60,
-    playbackDroppedDelta: 6
-  }))
-  assert.ok(cpuDowngrade)
-  assert.equal(cpuDowngrade.spatialLayer, 1)
-  assert.equal(cpuDowngrade.reason, 'cpu')
+  const run = (id, dropped, samples) => {
+    const controller = new AdaptiveVideoQualityController(id, makeSimulcastInfo())
+    const decisions = []
+    for (let tick = 0; tick <= samples; tick++) {
+      const decision = controller.evaluate(makeInput(tick * 2000, {
+        packetsReceived: tick * 1000, framesDecoded: tick * 60, playbackFramesDelta: tick ? 60 : 0,
+        playbackDroppedDelta: tick ? dropped(controller.preferredLayers.spatialLayer) : 0
+      }))
+      if (decision) decisions.push(decision)
+    }
+    return decisions
+  }
+  const [moderate] = run('consumer-3', () => 12, 3) // 20%
+  assert.equal(moderate.spatialLayer, 1)
+  assert.equal(moderate.reason, 'cpu')
+  assert.equal(run('consumer-3', () => 12, 2).length, 0)
 
-  const severe = new AdaptiveVideoQualityController('consumer-4', makeSimulcastInfo())
-  assert.equal(severe.evaluate(makeInput(0)), null)
-  const severeDrop = severe.evaluate(makeInput(2000, {
-    packetsReceived: 1000,
-    framesDecoded: 60,
-    playbackFramesDelta: 60,
-    playbackDroppedDelta: 20 // 33% dropped -> severe, drops two spatial layers at once
-  }))
-  assert.ok(severeDrop)
-  assert.equal(severeDrop.spatialLayer, 0)
-  assert.equal(severeDrop.reason, 'cpu')
+  const [severe] = run('consumer-4', () => 25, 3) // 42%
+  assert.equal(severe.spatialLayer, 0)
+  assert.equal(severe.temporalLayer, 1) // pixels go, frame rate stays
 
-  const severeAgain = severe.evaluate(makeInput(4000, {
-    packetsReceived: 2000,
-    framesDecoded: 120,
-    playbackFramesDelta: 60,
-    playbackDroppedDelta: 20
-  }))
-  assert.ok(severeAgain)
-  assert.equal(severeAgain.spatialLayer, 0)
-  assert.equal(severeAgain.temporalLayer, 0)
-  assert.equal(severeAgain.reason, 'cpu')
+  // Fewer pixels helped a little: go on. They did not help at all: the display is the cause.
+  assert.deepEqual(run('helps', layer => layer === 2 ? 20 : 11, 12).map(d => d.spatialLayer), [1, 0])
+  assert.deepEqual(run('covered window', () => 20, 12).map(d => d.spatialLayer), [1])
 
   const hidden = new AdaptiveVideoQualityController('consumer-5', makeSimulcastInfo())
   assert.equal(hidden.evaluate(makeInput(0, { hidden: true })), null)
@@ -532,7 +594,7 @@ test('adaptive controller reacts to local display drops (CPU pressure) and ignor
     playbackDroppedDelta: 30
   }))
   assert.equal(hiddenDecision, null)
-  assert.deepEqual(hidden.preferredLayers, { spatialLayer: 2, temporalLayer: 2 })
+  assert.deepEqual(hidden.preferredLayers, { spatialLayer: 2, temporalLayer: 1 })
 })
 
 test('adaptive controller downgrades on severe download bandwidth starvation', () => {

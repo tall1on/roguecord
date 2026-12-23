@@ -4,7 +4,8 @@ import {
   clampPreferredVideoLayers,
   computeRequiredSpatialLayers,
   getProducerSimulcastInfo,
-  sanitizeSimulcastVideoInfo
+  sanitizeSimulcastVideoInfo,
+  watchConsumerBandwidth
 } from '../src/videoLayers';
 
 test('sanitizeSimulcastVideoInfo bounds client-supplied layer metadata', () => {
@@ -115,4 +116,66 @@ test('clampPreferredVideoLayers keeps layer indexes within the producer capabili
   assert.deepEqual(clampPreferredVideoLayers(info, -5, 1), { spatialLayer: 0, temporalLayer: 1 });
   assert.deepEqual(clampPreferredVideoLayers(info, 1, undefined), { spatialLayer: 1, temporalLayer: 2 });
   assert.deepEqual(clampPreferredVideoLayers(null, 0, 0), { spatialLayer: 0, temporalLayer: 0 });
+});
+
+test('a switching consumer keeps its old layer, and one short of bandwidth gets a lower one', () => {
+  const consumer = (preferred: number, current: number | null, bandwidthLimited = false) => [{
+    producerId: 'p1', kind: 'video', type: 'simulcast', closed: false, paused: false,
+    preferredLayers: { spatialLayer: preferred }, appData: { bandwidthLimited },
+    currentLayers: current == null ? null : { spatialLayer: current }
+  }];
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, consumer(1, 2)), [1, 2]);
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, consumer(1, 1)), [1]);
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, consumer(2, 2, true)), [1, 2]);
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, consumer(2, 1, true)), [0, 1, 2]);
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, consumer(2, null, true)), [0, 1, 2]);
+  assert.deepEqual(computeRequiredSpatialLayers('p1', 2, consumer(0, 0, true)), [0]);
+});
+
+test('watchConsumerBandwidth reacts to a lasting frame rate cut, not to a layer switch', (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const consumer: any = { preferredLayers: { spatialLayer: 2, temporalLayer: 1 }, score: { producerScores: [0, 0, 10] }, appData: {} };
+  let changes = 0;
+  const watch = watchConsumerBandwidth(consumer, () => { changes += 1; });
+  const layers = (temporalLayer: number | null) => {
+    consumer.currentLayers = temporalLayer == null ? undefined : { spatialLayer: 2, temporalLayer };
+    watch.layersChanged();
+  };
+  // Without temporal layers in the codec the SFU always reports 0.
+  layers(0);
+  t.mock.timers.tick(5000);
+  assert.notEqual(consumer.appData.bandwidthLimited, true);
+
+  layers(1);
+  layers(0);
+  t.mock.timers.tick(100);
+  layers(1);
+  t.mock.timers.tick(5000);
+  assert.notEqual(consumer.appData.bandwidthLimited, true);
+
+  layers(0);
+  const before = changes;
+  t.mock.timers.tick(300);
+  assert.equal(consumer.appData.bandwidthLimited, true);
+  assert.equal(changes, before + 1);
+  layers(1);
+  t.mock.timers.tick(60_000);
+  assert.equal(consumer.appData.bandwidthLimited, true);
+  t.mock.timers.tick(60_000);
+  assert.equal(consumer.appData.bandwidthLimited, false);
+
+  // Nothing fits at all, as opposed to a producer that is silent.
+  layers(null);
+  t.mock.timers.tick(300);
+  assert.equal(consumer.appData.bandwidthLimited, true);
+  consumer.appData = {};
+  consumer.score.producerScores = [0, 0, 0];
+  layers(null);
+  t.mock.timers.tick(300);
+  assert.notEqual(consumer.appData.bandwidthLimited, true);
+  consumer.score.producerScores = [0, 0, 10];
+  layers(null);
+  watch.stop();
+  t.mock.timers.tick(300);
+  assert.notEqual(consumer.appData.bandwidthLimited, true);
 });

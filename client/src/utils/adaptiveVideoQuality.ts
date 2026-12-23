@@ -31,18 +31,26 @@ export type AdaptiveVideoDecision = {
 }
 
 export const ADAPTIVE_VIDEO_TUNING = {
+  /** Samples in a row, 2 s each, so that a single hiccup never costs quality. */
   downgradeStreak: 2,
-  cpuDropRatio: 0.08,
-  severeCpuDropRatio: 0.25,
-  statsDropRatio: 0.06,
-  severeStatsDropRatio: 0.18,
+  cpuDowngradeStreak: 3,
+  dropRatio: 0.15,
+  severeDropRatio: 0.35,
+  healthyDropRatio: 0.05,
+  /** Lowering the picture must cut dropped frames at least this much, or decoding was not the cause. */
+  usefulDropImprovement: 0.7,
   lossPercent: 5,
   severeLossPercent: 15,
-  healthyLossPercent: 1.5,
-  healthyDropRatio: 0.02,
+  healthyLossPercent: 3,
   freezeStrainMs: 600,
-  downgradeCooldownMs: 1000,
-  upgradeCooldownMs: 8000,
+  healthyFreezeMs: 300,
+  /** Freezes and drops right after a layer switch come from the switch itself. */
+  settleMs: 3000,
+  maxSampleGapMs: 4500,
+  upgradeWaitMs: 6000,
+  maxUpgradeWaitMs: 60_000,
+  /** An upgrade that strains again within this time doubles the wait before the next one. */
+  upgradeTrialMs: 20_000,
   upgradeGoodStreak: 3,
   upgradeHeadroom: 1.25,
   bandwidthStarvedRatio: 0.85,
@@ -68,6 +76,7 @@ const minPositive = (a: number | null, b: number | null): number | null => {
  * Per-video-consumer receiver-side controller. It watches network health (loss, freezes,
  * receiver bandwidth estimates) and local decode/display drops (CPU limit), then asks the SFU
  * for a lower or higher simulcast spatial layer with hysteresis so quality does not flap.
+ * It only ever gives up pixels: a sharp slideshow is worse than a softer moving picture.
  */
 export class AdaptiveVideoQualityController {
   readonly consumerId: string
@@ -78,6 +87,15 @@ export class AdaptiveVideoQualityController {
   private lastChangeAt = 0
   private goodStreak = 0
   private badStreak = 0
+  private severeStreak = 0
+  private lastEvaluatedAt: number | null = null
+  private layerSwitched = false
+  private settleUntil = 0
+  private lastUpgradeAt: number | null = null
+  private upgradeWaitMs: number = ADAPTIVE_VIDEO_TUNING.upgradeWaitMs
+  /** Layer that worked before the current trouble, to return to in one go. */
+  private spatialBeforeStrain: number | null = null
+  private dropRatioBeforeDowngrade: number | null = null
   /** Layer in use before a small view made it pointless. */
   private spatialBeforeViewport: number | null = null
   private previousCounters: Record<CounterKey, number | null> = {
@@ -128,7 +146,7 @@ export class AdaptiveVideoQualityController {
     const maxSpatial = Math.max(0, this.info.spatialLayers - 1)
     const maxTemporal = Math.max(0, this.info.temporalLayers - 1)
     this.preferredSpatial = clamp(this.preferredSpatial, 0, maxSpatial)
-    this.preferredTemporal = clamp(this.preferredTemporal, 0, maxTemporal)
+    this.preferredTemporal = maxTemporal
     if (this.actualSpatial != null) {
       this.actualSpatial = clamp(this.actualSpatial, 0, maxSpatial)
     }
@@ -142,7 +160,9 @@ export class AdaptiveVideoQualityController {
     const spatial = asFiniteNumber(layers.spatialLayer ?? layers.spatial)
     if (spatial == null) return
     const maxSpatial = Math.max(0, this.info.spatialLayers - 1)
-    this.actualSpatial = clamp(Math.round(spatial), 0, maxSpatial)
+    const actual = clamp(Math.round(spatial), 0, maxSpatial)
+    if (actual !== this.actualSpatial) this.layerSwitched = true
+    this.actualSpatial = actual
   }
 
   private diffCounter(key: CounterKey, value: number | null): number | null {
@@ -195,10 +215,10 @@ export class AdaptiveVideoQualityController {
   private viewportLimit(viewport: AdaptiveVideoInput['viewport']): number {
     const highest = this.info.spatialLayers - 1
     if (!viewport || !(viewport.width > 0 && viewport.height > 0)) return highest
-    // A contained video fills only one axis. Allow modest upscaling rather than
-    // jumping to a much larger encoding for a few extra pixels.
+    // Never stretch a smaller encoding while a larger one exists. A contained video fills
+    // only one axis, so covering either one covers every pixel it is shown on.
     const index = this.info.layers.findIndex(layer => layer.width && layer.height &&
-      (layer.width * 1.15 >= viewport.width || layer.height * 1.15 >= viewport.height))
+      (layer.width >= Math.floor(viewport.width) || layer.height >= Math.floor(viewport.height)))
     return index < 0 ? highest : index
   }
 
@@ -208,8 +228,24 @@ export class AdaptiveVideoQualityController {
     if (previousSpatial <= limit) return null
     this.spatialBeforeViewport ??= previousSpatial
     this.preferredSpatial = limit
-    this.goodStreak = this.badStreak = 0
-    return { ...this.preferredLayers, previousSpatial, previousTemporal: this.preferredTemporal, reason: 'viewport' }
+    this.resetStreaks()
+    return this.decision(previousSpatial, 'viewport')
+  }
+
+  private resetStreaks() {
+    this.goodStreak = this.badStreak = this.severeStreak = 0
+  }
+
+  private decision(previousSpatial: number, reason: AdaptiveVideoDecision['reason']): AdaptiveVideoDecision {
+    return { ...this.preferredLayers, previousSpatial, previousTemporal: this.preferredTemporal, reason }
+  }
+
+  /** The best layer up to `target` that the known capacity can carry. */
+  private highestAffordable(target: number, capacity: number | null): number {
+    let layer = target
+    while (layer > this.preferredSpatial && capacity != null
+      && capacity < (this.info.layers[layer]?.targetBitrate ?? 0) * ADAPTIVE_VIDEO_TUNING.upgradeHeadroom) layer--
+    return layer
   }
 
   /** A view that grew gets its layer back at once: the network was not why it was lowered. */
@@ -217,22 +253,48 @@ export class AdaptiveVideoQualityController {
     if (this.spatialBeforeViewport == null) return null
     const previousSpatial = this.preferredSpatial
     const target = Math.min(this.spatialBeforeViewport, this.info.spatialLayers - 1)
-    let next = Math.min(target, this.viewportLimit(input.viewport))
-    while (next > previousSpatial && capacity != null
-      && capacity < (this.info.layers[next]?.targetBitrate ?? 0) * ADAPTIVE_VIDEO_TUNING.upgradeHeadroom) next--
+    const next = this.highestAffordable(Math.min(target, this.viewportLimit(input.viewport)), capacity)
     if (next <= previousSpatial) return null
     if (next === target) this.spatialBeforeViewport = null
     this.preferredSpatial = next
     this.lastChangeAt = input.now
-    this.goodStreak = this.badStreak = 0
-    return { ...this.preferredLayers, previousSpatial, previousTemporal: this.preferredTemporal, reason: 'viewport' }
+    this.resetStreaks()
+    return this.decision(previousSpatial, 'viewport')
+  }
+
+  /** Whether freezes and drops can be blamed on something other than a layer switch or a background tab. */
+  private updateSettling(input: AdaptiveVideoInput): boolean {
+    const gap = this.lastEvaluatedAt != null && input.now - this.lastEvaluatedAt > ADAPTIVE_VIDEO_TUNING.maxSampleGapMs
+    this.lastEvaluatedAt = input.now
+    if (this.layerSwitched || gap || input.hidden) this.settleUntil = input.now + ADAPTIVE_VIDEO_TUNING.settleMs
+    this.layerSwitched = false
+    return !input.hidden && input.now < this.settleUntil
+  }
+
+  private lower(now: number, steps: number, actualSpatial: number, reason: 'cpu' | 'bandwidth'): AdaptiveVideoDecision | null {
+    const previousSpatial = this.preferredSpatial
+    this.resetStreaks()
+    if (previousSpatial === 0) return null
+
+    let upgradeFailed = false
+    if (this.lastUpgradeAt != null) {
+      upgradeFailed = now - this.lastUpgradeAt < ADAPTIVE_VIDEO_TUNING.upgradeTrialMs
+      this.upgradeWaitMs = upgradeFailed
+        ? Math.min(this.upgradeWaitMs * 2, ADAPTIVE_VIDEO_TUNING.maxUpgradeWaitMs)
+        : ADAPTIVE_VIDEO_TUNING.upgradeWaitMs
+      this.lastUpgradeAt = null
+    }
+    // Jumping back is for passing trouble; after a failed try go up one layer at a time.
+    this.spatialBeforeStrain = upgradeFailed ? null : Math.max(this.spatialBeforeStrain ?? 0, previousSpatial)
+    this.spatialBeforeViewport = null
+    this.preferredSpatial = Math.max(0, Math.min(previousSpatial - steps, actualSpatial))
+    this.lastChangeAt = now
+    return this.decision(previousSpatial, reason)
   }
 
   evaluate(input: AdaptiveVideoInput): AdaptiveVideoDecision | null {
     const maxSpatial = Math.max(0, this.info.spatialLayers - 1)
-    const maxTemporal = Math.max(0, this.info.temporalLayers - 1)
     this.preferredSpatial = clamp(this.preferredSpatial, 0, maxSpatial)
-    this.preferredTemporal = clamp(this.preferredTemporal, 0, maxTemporal)
 
     if (this.info.spatialLayers <= 1) return null
 
@@ -241,6 +303,7 @@ export class AdaptiveVideoQualityController {
     const framesDecodedDelta = this.diffCounter('framesDecoded', input.framesDecoded)
     const framesDroppedDelta = this.diffCounter('framesDropped', input.framesDropped)
     const freezeDurationDelta = this.diffCounter('totalFreezesDurationMs', input.totalFreezesDurationMs)
+    const settling = this.updateSettling(input)
     const resized = this.limitToViewport(input.viewport)
     if (resized) return resized
     const capacity = minPositive(input.capacityBps, input.receiverEstimatedMaxBitrateBps)
@@ -275,7 +338,11 @@ export class AdaptiveVideoQualityController {
       ? playbackDropped / playbackFrames
       : null
 
-    const hidden = Boolean(input.hidden)
+    const dropRatio = playbackDropRatio == null && statsDropRatio == null
+      ? null
+      : Math.max(playbackDropRatio ?? 0, statsDropRatio ?? 0)
+
+    const quiet = input.hidden || settling
     const observedActualSpatial = this.actualSpatial
       ?? this.inferActualSpatial(input.frameWidth, input.frameHeight)
       ?? this.preferredSpatial
@@ -285,20 +352,15 @@ export class AdaptiveVideoQualityController {
       : null
     const currentBitrate = input.bitrateBps != null && input.bitrateBps > 0 ? input.bitrateBps : null
 
-    const cpuStrain = !hidden && (
-      (playbackDropRatio != null && playbackDropRatio >= ADAPTIVE_VIDEO_TUNING.cpuDropRatio)
-      || (statsDropRatio != null && statsDropRatio >= ADAPTIVE_VIDEO_TUNING.statsDropRatio)
-    )
-    const severeCpuStrain = !hidden && (
-      (playbackDropRatio != null && playbackDropRatio >= ADAPTIVE_VIDEO_TUNING.severeCpuDropRatio)
-      || (statsDropRatio != null && statsDropRatio >= ADAPTIVE_VIDEO_TUNING.severeStatsDropRatio)
-    )
+    const cpuStrain = !quiet && dropRatio != null && dropRatio >= ADAPTIVE_VIDEO_TUNING.dropRatio
 
     const lossStrain = lossPercent != null && lossPercent >= ADAPTIVE_VIDEO_TUNING.lossPercent
     const severeLoss = lossPercent != null && lossPercent >= ADAPTIVE_VIDEO_TUNING.severeLossPercent
-    // The browser counts the pause between two changes of a shared screen as a freeze.
-    const freezesCount = !input.screen || (packetsLostDelta ?? 0) > 0
-    const freezeStrain = !hidden && freezesCount
+    // The browser counts the pause between two changes of a shared screen as a freeze, and a
+    // stray lost packet does not make it one.
+    const freezesCount = !input.screen
+      || (lossPercent != null && lossPercent >= ADAPTIVE_VIDEO_TUNING.healthyLossPercent)
+    const freezeStrain = !quiet && freezesCount
       && freezeDurationDelta != null
       && freezeDurationDelta >= ADAPTIVE_VIDEO_TUNING.freezeStrainMs
 
@@ -306,13 +368,15 @@ export class AdaptiveVideoQualityController {
     let severeBandwidthStarved = false
     if (capacity != null && activeLayer && activeLayer.targetBitrate > 0) {
       const referenceBitrate = currentBitrate ?? activeLayer.targetBitrate * 0.5
+      // An estimate follows what arrives, which for a calm screen is far below the layer's target.
+      const targetBitrate = input.screen ? 0 : activeLayer.targetBitrate
       const starvedThreshold = Math.max(
         referenceBitrate * ADAPTIVE_VIDEO_TUNING.bandwidthStarvedRatio,
-        activeLayer.targetBitrate * ADAPTIVE_VIDEO_TUNING.minimumTargetFactor
+        targetBitrate * ADAPTIVE_VIDEO_TUNING.minimumTargetFactor
       )
       const severeThreshold = Math.max(
         referenceBitrate * ADAPTIVE_VIDEO_TUNING.severeBandwidthStarvedRatio,
-        activeLayer.targetBitrate * ADAPTIVE_VIDEO_TUNING.severeMinimumTargetFactor
+        targetBitrate * ADAPTIVE_VIDEO_TUNING.severeMinimumTargetFactor
       )
       bandwidthStarved = capacity < starvedThreshold
       severeBandwidthStarved = capacity < severeThreshold
@@ -322,113 +386,60 @@ export class AdaptiveVideoQualityController {
     const severeNetworkStrain = severeLoss
       || (freezeStrain && freezeDurationDelta != null && freezeDurationDelta >= ADAPTIVE_VIDEO_TUNING.freezeStrainMs * 2)
       || severeBandwidthStarved
-    const strain = cpuStrain || networkStrain
 
-    if (strain) {
+    if (networkStrain || cpuStrain) {
       this.goodStreak = 0
-      const reason: 'cpu' | 'bandwidth' = severeCpuStrain && !severeNetworkStrain
-        ? 'cpu'
-        : networkStrain
-          ? 'bandwidth'
-          : 'cpu'
-      const severe = reason === 'cpu' ? severeCpuStrain : severeNetworkStrain
-      this.badStreak = severe
-        ? Math.max(this.badStreak + 1, ADAPTIVE_VIDEO_TUNING.downgradeStreak)
-        : this.badStreak + 1
-      if (this.badStreak < ADAPTIVE_VIDEO_TUNING.downgradeStreak) return null
-      if (input.now - this.lastChangeAt < ADAPTIVE_VIDEO_TUNING.downgradeCooldownMs) return null
+      const severe = networkStrain
+        ? severeNetworkStrain
+        : dropRatio != null && dropRatio >= ADAPTIVE_VIDEO_TUNING.severeDropRatio
+      this.badStreak += 1
+      this.severeStreak = severe ? this.severeStreak + 1 : 0
+      const requiredStreak = networkStrain
+        ? ADAPTIVE_VIDEO_TUNING.downgradeStreak
+        : ADAPTIVE_VIDEO_TUNING.cpuDowngradeStreak
+      if (this.badStreak < requiredStreak) return null
+      const steps = this.severeStreak >= requiredStreak ? 2 : 1
+      if (networkStrain) return this.lower(input.now, steps, actualSpatial, 'bandwidth')
 
-      const steps = severe ? 2 : 1
-      const previousSpatial = this.preferredSpatial
-      const previousTemporal = this.preferredTemporal
-      let nextSpatial = previousSpatial
-      let nextTemporal = previousTemporal
-
-      if (previousSpatial > 0) {
-        nextSpatial = Math.max(0, Math.min(previousSpatial - steps, actualSpatial))
-      } else if (previousTemporal > 0) {
-        nextTemporal = Math.max(0, previousTemporal - (severe ? 2 : 1))
-      }
-
-      if (nextSpatial === previousSpatial && nextTemporal === previousTemporal) {
-        this.badStreak = 0
+      // A covered window or a busy display drops frames of any size, so fewer pixels do not help.
+      if (this.dropRatioBeforeDowngrade != null && dropRatio != null
+        && dropRatio > this.dropRatioBeforeDowngrade * ADAPTIVE_VIDEO_TUNING.usefulDropImprovement) {
+        this.resetStreaks()
         return null
       }
-
-      this.spatialBeforeViewport = null
-      this.preferredSpatial = nextSpatial
-      this.preferredTemporal = nextTemporal
-      this.actualSpatial = Math.min(actualSpatial, nextSpatial)
-      this.lastChangeAt = input.now
-      this.badStreak = 0
-      this.goodStreak = 0
-      return {
-        spatialLayer: nextSpatial,
-        temporalLayer: nextTemporal,
-        previousSpatial,
-        previousTemporal,
-        reason
-      }
+      this.dropRatioBeforeDowngrade = dropRatio
+      return this.lower(input.now, steps, actualSpatial, 'cpu')
     }
+    if (settling) return null
 
-    this.badStreak = 0
+    this.badStreak = this.severeStreak = 0
+    // Too few packets for a ratio still tell something when none of them went missing.
     const healthyLoss = lossPercent != null
       ? lossPercent < ADAPTIVE_VIDEO_TUNING.healthyLossPercent
-      : Boolean(input.screen) && packetsLostDelta === 0
-    const healthyDrops = (playbackDropRatio == null || playbackDropRatio < ADAPTIVE_VIDEO_TUNING.healthyDropRatio)
-      && (statsDropRatio == null || statsDropRatio < ADAPTIVE_VIDEO_TUNING.healthyDropRatio)
-    const healthyFreezes = !freezesCount || freezeDurationDelta == null || freezeDurationDelta <= 0
+      : packetsLostDelta === 0 && (Boolean(input.screen) || (packetsReceivedDelta ?? 0) > 0)
+    const healthyDrops = input.hidden || dropRatio == null || dropRatio < ADAPTIVE_VIDEO_TUNING.healthyDropRatio
+    const healthyFreezes = !freezesCount || freezeDurationDelta == null
+      || freezeDurationDelta < ADAPTIVE_VIDEO_TUNING.healthyFreezeMs
     if (!healthyLoss || !healthyDrops || !healthyFreezes) {
       this.goodStreak = 0
       return null
     }
 
     this.goodStreak += 1
-    if (input.now - this.lastChangeAt < ADAPTIVE_VIDEO_TUNING.upgradeCooldownMs) return null
+    if (input.now - this.lastChangeAt < this.upgradeWaitMs) return null
     if (this.goodStreak < ADAPTIVE_VIDEO_TUNING.upgradeGoodStreak) return null
 
     const previousSpatial = this.preferredSpatial
-    const previousTemporal = this.preferredTemporal
-
-    if (previousSpatial < this.viewportLimit(input.viewport)) {
-      const nextLayer = this.info.layers[previousSpatial + 1]
-      if (capacity != null && nextLayer && nextLayer.targetBitrate > 0
-        && capacity < nextLayer.targetBitrate * ADAPTIVE_VIDEO_TUNING.upgradeHeadroom) {
-        return null
-      }
-      const nextSpatial = previousSpatial + 1
-      this.preferredSpatial = nextSpatial
-      this.actualSpatial = Math.max(actualSpatial, nextSpatial)
-      this.lastChangeAt = input.now
-      this.goodStreak = 0
-      return {
-        spatialLayer: nextSpatial,
-        temporalLayer: previousTemporal,
-        previousSpatial,
-        previousTemporal,
-        reason: 'upgrade'
-      }
-    }
-
-    if (previousTemporal < maxTemporal) {
-      const currentLayer = this.info.layers[clamp(previousSpatial, 0, Math.max(0, this.info.layers.length - 1))]
-      if (capacity != null && currentLayer && currentLayer.targetBitrate > 0
-        && capacity < currentLayer.targetBitrate * ADAPTIVE_VIDEO_TUNING.upgradeHeadroom) {
-        return null
-      }
-      const nextTemporal = previousTemporal + 1
-      this.preferredTemporal = nextTemporal
-      this.lastChangeAt = input.now
-      this.goodStreak = 0
-      return {
-        spatialLayer: previousSpatial,
-        temporalLayer: nextTemporal,
-        previousSpatial,
-        previousTemporal,
-        reason: 'upgrade'
-      }
-    }
-
-    return null
+    const nextSpatial = this.highestAffordable(
+      Math.min(this.viewportLimit(input.viewport), Math.max(previousSpatial + 1, this.spatialBeforeStrain ?? 0)),
+      capacity
+    )
+    if (nextSpatial <= previousSpatial) return null
+    this.preferredSpatial = nextSpatial
+    this.spatialBeforeStrain = null
+    this.dropRatioBeforeDowngrade = null
+    this.lastChangeAt = this.lastUpgradeAt = input.now
+    this.resetStreaks()
+    return this.decision(previousSpatial, 'upgrade')
   }
 }
