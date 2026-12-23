@@ -63,7 +63,9 @@ export const buildSimulcastPlan = (params: {
   const sourceHeight = positiveNumber(params.height, 1080)
   const sourceFrameRate = positiveNumber(params.frameRate, 30)
   const topMaxBitrate = Math.round(positiveNumber(params.maxBitrate, 8_000_000))
-  const temporalLayers = sourceFrameRate >= 30 ? 3 : sourceFrameRate >= 24 ? 2 : 1
+  // The SFU drops to the lowest temporal layer when bandwidth dips. A third one would turn 30 FPS
+  // into 7.5; with two, 60 FPS never falls below 30 and 30 only passes 15 on its way to a lower layer.
+  const temporalLayers = sourceFrameRate >= 24 ? 2 : 1
   const scalabilityMode = `L1T${temporalLayers}`
 
   const layers: SimulcastVideoLayer[] = SIMULCAST_SCALE_FACTORS.map((scaleResolutionDownBy, index) => {
@@ -280,6 +282,11 @@ export const applyVideoProducerActiveLayers = async (
     return false
   }
   const activeSet = new Set(normalizeActiveSpatialLayers(activeSpatialLayers))
+  // Parameters go stale when anything else changes the sender meanwhile, so try once more.
+  return await setActiveLayers(sender, activeSet) || await setActiveLayers(sender, activeSet)
+}
+
+const setActiveLayers = async (sender: any, activeSet: Set<number>): Promise<boolean> => {
   const parameters = sender.getParameters()
   const currentEncodings = Array.isArray(parameters?.encodings) ? parameters.encodings : []
   if (currentEncodings.length === 0) return false

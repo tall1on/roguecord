@@ -28,7 +28,7 @@ import {
   type SimulcastPlan, type VideoProducerOptions
 } from '../utils/videoSimulcast';
 import { AdaptiveVideoQualityController } from '../utils/adaptiveVideoQuality';
-import { getRegisteredVideoElements, visibleVideoTiles } from '../utils/videoPlaybackQuality';
+import { getRegisteredVideoElements, videoViewport, visibleVideoTiles } from '../utils/videoPlaybackQuality';
 import {
   DEFAULT_SCREEN_STREAM_PREFERENCE,
   SCREEN_RESOLUTION_TARGET_HEIGHT,
@@ -643,18 +643,23 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const applyScreenContentHint = (track: MediaStreamTrack, preference: ScreenStreamPreference) => {
     try {
-      // High-FPS gameplay should prioritize motion/framerate; lower-FPS desktop sharing keeps
-      // sharp text/detail instead.
-      track.contentHint = preference.fps >= 50 ? 'motion' : 'detail';
+      // 'detail' makes the browser drop frames, down to a few per second, whenever a game keeps the
+      // machine busy; 'motion' lowers the resolution instead. Only 15 FPS shares are about text.
+      track.contentHint = preference.fps >= 30 ? 'motion' : 'detail';
     } catch (_error) {
       // contentHint is only a hint; ignore unsupported browsers.
     }
   };
 
+  let screenPlanSize = '';
+  const getScreenSize = (track: MediaStreamTrack) => {
+    const { width, height } = track.getSettings();
+    return { width: width || 1920, height: height || 1080 };
+  };
+
   const getScreenSimulcastPlan = (track: MediaStreamTrack, preference: ScreenStreamPreference): SimulcastPlan => {
-    const settings = track.getSettings();
-    const width = settings.width || 1920;
-    const height = settings.height || 1080;
+    const { width, height } = getScreenSize(track);
+    screenPlanSize = `${width}x${height}`;
     return buildSimulcastPlan({
       source: 'screen',
       width,
@@ -688,6 +693,16 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         fps: preference.fps
       });
     }
+  };
+
+  // A shared window can change size, such as a game leaving its launcher. Viewers pick layers by
+  // the announced sizes, and the bitrate limit depends on them too.
+  const syncScreenSize = async () => {
+    const track = screenShareStream.value?.getVideoTracks()[0];
+    if (!track || !screenProducer.value?.live) return;
+    const { width, height } = getScreenSize(track);
+    if (`${width}x${height}` === screenPlanSize) return;
+    await updateScreenProducerEncoding(track, getScreenStreamPreference(chatStore.currentUser?.id || ''));
   };
 
   const getScreenNativeResolution = (userId: string): { width: number; height: number } | null => {
@@ -1902,14 +1917,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
   const isUserSpeaking = (userId: string) => speakingUserIds.value.has(userId);
 
-  const videoViewport = (rect?: DOMRect) => {
-    const scale = window.devicePixelRatio || 1;
-    return {
-      width: Math.min(rect?.width ?? Infinity, window.innerWidth) * scale,
-      height: Math.min(rect?.height ?? Infinity, window.innerHeight) * scale
-    };
-  };
-
   const evaluateAdaptiveVideoQuality = (recvPayload: any, now: number) => {
     const activeElements = new Set<HTMLVideoElement>();
     for (const video of getRegisteredVideoElements()) {
@@ -1956,8 +1963,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       const rect = video.getBoundingClientRect();
       const isVisible = rect.width > 0 && rect.height > 0 && rect.bottom > 0 && rect.right > 0
         && rect.top < window.innerHeight && rect.left < window.innerWidth;
-      if (isVisible) {
-        const viewport = videoViewport(rect);
+      if (isVisible || document.pictureInPictureElement === video) {
+        const viewport = videoViewport(rect, video);
         const previous = viewports.get(consumerId);
         if (!previous || viewport.width * viewport.height > previous.width * previous.height) {
           viewports.set(consumerId, viewport);
@@ -2226,6 +2233,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
         }
 
         evaluateAdaptiveVideoQuality(recvStatsPayload, now);
+        await syncScreenSize();
       } catch (error) {
         webrtcError('stats', 'Failed to collect WebRTC stats', { error });
       } finally {

@@ -138,13 +138,19 @@ export type ActiveLayerConsumer = {
   paused?: boolean
   kind?: string
   type?: string
-  preferredLayers?: { spatialLayer?: number } | null
+  preferredLayers?: { spatialLayer?: number; temporalLayer?: number } | null
+  currentLayers?: { spatialLayer?: number; temporalLayer?: number } | null
+  appData?: Record<string, unknown>
 }
 
 /**
  * Spatial layers that actually need to be produced for a producer right now: the union of every
  * active (non-paused, non-closed) consumer's preferred spatial layer. Consumers may still request
  * any advertised layer later; the producer will be asked to start it just-in-time.
+ *
+ * The layer a consumer is still being sent stays on until it has switched, otherwise the picture
+ * freezes until the new one starts. A consumer short of bandwidth also gets the layer below: with a
+ * single layer to pick from, the SFU can only lower the frame rate, down to a slideshow.
  */
 export function computeRequiredSpatialLayers(
   producerId: string,
@@ -163,6 +169,15 @@ export function computeRequiredSpatialLayers(
       ? clampNumber(Math.round(pref), 0, safeMaxSpatial)
       : safeMaxSpatial
     required.add(spatialLayer)
+    const current = finiteNumber(consumer.currentLayers?.spatialLayer)
+    if (current != null) required.add(clampNumber(Math.round(current), 0, safeMaxSpatial))
+    if (consumer.appData?.bandwidthLimited !== true) continue
+    if (current != null) {
+      required.add(Math.max(0, Math.min(spatialLayer, Math.round(current)) - 1))
+    } else {
+      // Not even the lowest frame rate fits, so there is no telling which layer would.
+      for (let lower = 0; lower < spatialLayer; lower += 1) required.add(lower)
+    }
   }
   return Array.from(required).sort((a, b) => a - b)
 }
@@ -177,5 +192,54 @@ export function clampPreferredVideoLayers(
   return {
     spatialLayer: clampNumber(Math.round(spatialLayer), 0, maxSpatial),
     temporalLayer: clampNumber(Math.round(temporalLayer ?? maxTemporal), 0, maxTemporal)
+  }
+}
+
+/** A layer switch passes through the lowest frame rate for a moment; only a lasting one counts. */
+const BANDWIDTH_LIMITED_AFTER_MS = 300
+/** Starting a layer costs the sender a key frame, so a link that dips repeatedly keeps its fallback. */
+const BANDWIDTH_RECOVERED_AFTER_MS = 120_000
+
+/**
+ * Marks a consumer the SFU holds below its preferred frame rate as `appData.bandwidthLimited`.
+ * `onChange` runs whenever the layers its producer has to send may have changed.
+ */
+export function watchConsumerBandwidth(consumer: any, onChange: () => void): { layersChanged: () => void; stop: () => void } {
+  // Codecs sent without temporal layers always report 0, which is not a limitation.
+  let highestTemporal = 0
+  let timer: ReturnType<typeof setTimeout> | undefined
+  let pending: boolean | undefined
+  const isLimited = () => {
+    if (consumer.closed || consumer.paused || consumer.producerPaused) return false
+    const current = consumer.currentLayers
+    // Nothing is sent either because it does not fit or because the producer itself is silent.
+    if (!current) return Boolean(consumer.score?.producerScores?.some((score: number) => score > 0))
+    return (current.temporalLayer ?? 0) < Math.min(highestTemporal, consumer.preferredLayers?.temporalLayer ?? highestTemporal)
+  }
+  const stop = () => {
+    clearTimeout(timer)
+    timer = pending = undefined
+  }
+  const check = () => {
+    const limited = isLimited()
+    if (limited === (consumer.appData?.bandwidthLimited === true)) return stop()
+    if (pending === limited) return
+    stop()
+    pending = limited
+    timer = setTimeout(() => {
+      stop()
+      if (consumer.closed || isLimited() !== limited) return
+      consumer.appData = { ...consumer.appData, bandwidthLimited: limited }
+      onChange()
+    }, limited ? BANDWIDTH_LIMITED_AFTER_MS : BANDWIDTH_RECOVERED_AFTER_MS)
+    timer.unref?.()
+  }
+  return {
+    layersChanged() {
+      highestTemporal = Math.max(highestTemporal, consumer.currentLayers?.temporalLayer ?? 0)
+      onChange()
+      check()
+    },
+    stop
   }
 }
