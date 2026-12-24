@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getAccess } from '../../access';
 import { withMessageEmbeds } from '../../messages/embeds';
+import { getLengthProblem } from '../../messageText';
 import {
   createMessage,
   createMessageAttachment,
@@ -83,7 +84,8 @@ const handleGetMessages = async (
 
 const handleSendMessage = async (client: ClientConnection, payload: { channel_id: string, content: string, reply_to_message_id?: string | null, attachments?: Array<{ file_name?: string; mime_type?: string; data_base64?: string }> }) => {
   if (!client.userId) return;
-  const { channel_id, content } = payload;
+  const { channel_id } = payload;
+  const content = typeof payload.content === 'string' ? payload.content : '';
   const replyToMessageId = typeof payload.reply_to_message_id === 'string' && payload.reply_to_message_id.trim()
     ? payload.reply_to_message_id.trim()
     : null;
@@ -91,7 +93,7 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
   if (!channel_id || (!content && attachments.length === 0)) return;
 
   const channel = await getChannelById(channel_id);
-  const problem = channel ? await postingProblem(client.userId, channel, attachments.length > 0) : 'Channel not found';
+  const problem = channel ? await postingProblem(client.userId, channel, attachments.length > 0) ?? getLengthProblem(content) : 'Channel not found';
   if (problem) {
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: problem } }));
     return;
@@ -112,7 +114,7 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     }
   }
 
-  const message = await createMessage(channel_id, client.userId, content || '', replyToMessageId);
+  const message = await createMessage(channel_id, client.userId, content, replyToMessageId);
 
   const createdAttachments: Array<Record<string, unknown>> = [];
 

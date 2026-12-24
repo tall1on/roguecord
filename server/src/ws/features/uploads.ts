@@ -1,6 +1,7 @@
 import type { HandlerMap } from '../registry';
 import { getAccess } from '../../access';
 import { withMessageEmbeds } from '../../messages/embeds';
+import { getLengthProblem } from '../../messageText';
 import {
   createFolderChannelFile,
   createMessage,
@@ -268,7 +269,7 @@ const handleCompleteFileUpload = async (
       throw new Error('User not found');
     }
 
-    const problem = await postingProblem(client.userId, channel, true);
+    const problem = await postingProblem(client.userId, channel, true) ?? getLengthProblem(content);
     if (problem) throw new Error(problem);
 
     let replyToMessage = null;

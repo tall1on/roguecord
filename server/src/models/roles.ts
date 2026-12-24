@@ -24,6 +24,8 @@ export interface ServerRole {
   permissions: ServerPermission[];
   isDefault: boolean;
   isDeletable: boolean;
+  /** Whether everybody may mention it, also without the permission to mention everyone. */
+  mentionable: boolean;
   position: number;
   createdAt: string | null;
   updatedAt: string | null;
@@ -45,6 +47,7 @@ const mapServerRoleRow = (row: any): ServerRole => {
     permissions: normalizeServerRolePermissions(key, row.permissions, { fallbackToLegacy: true }),
     isDefault: Boolean(row.is_default),
     isDeletable: Boolean(row.is_deletable),
+    mentionable: Boolean(row.mentionable),
     position: Number.isFinite(Number(row.position)) ? Number(row.position) : 0,
     createdAt: row.created_at || null,
     updatedAt: row.updated_at || null

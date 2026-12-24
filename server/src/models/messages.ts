@@ -2,7 +2,9 @@ import crypto from 'node:crypto';
 import { getAccess } from '../access';
 import { prisma } from '../db';
 import { type MessageWithUserAndEmbeds, withMessageEmbeds } from '../messages/embeds';
+import { announceMentions } from '../messages/mentions';
 import { sqlStore } from '../sql';
+import { getMessageMentions, type MessageMentions } from './mentions';
 import { hydrateUsersWithServerRoles } from './roles';
 import { getServer } from './server';
 import { dbAll, dbGet, dbRun, getPersistedS3ConfigForMessageSerialization } from './store';
@@ -18,6 +20,7 @@ export interface Message {
   reply_to_message_id?: string | null;
   attachments?: MessageAttachment[];
   reactions: MessageReaction[];
+  mentions?: MessageMentions;
 }
 
 export interface MessageReaction {
@@ -80,10 +83,12 @@ export interface MessageWithUserAndAttachmentData extends MessageWithUserAndEmbe
 }
 
 const enrichMessagesWithReactions = async <T extends { id: string }>(messages: T[]): Promise<Array<T & { reactions: MessageReaction[] }>> => {
-  const reactionMap = await getMessageReactions(messages.map((message) => message.id));
+  const ids = messages.map((message) => message.id);
+  const [reactionMap, mentions] = [await getMessageReactions(ids), await getMessageMentions(ids)];
   return messages.map((message) => ({
     ...message,
-    reactions: reactionMap[message.id] || []
+    reactions: reactionMap[message.id] || [],
+    mentions: mentions.get(message.id)
   }));
 };
 
@@ -93,7 +98,8 @@ export const createMessage = async (channel_id: string, user_id: string, content
   const message = (await dbGet<Omit<Message, 'reactions'>>('SELECT * FROM messages WHERE id = ?', [id]))!;
   return {
     ...message,
-    reactions: []
+    reactions: [],
+    mentions: await announceMentions(message)
   };
 };
 

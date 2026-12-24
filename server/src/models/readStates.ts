@@ -1,3 +1,4 @@
+import { forgetReadMentions, getUnreadMentions } from './mentions';
 import { latestMessage } from './messages';
 import { dbAll, dbRun } from './store';
 
@@ -16,6 +17,8 @@ export interface ChannelUnreadState {
   last_read_message_created_at: string | null;
   latest_message_id: string | null;
   latest_message_created_at: string | null;
+  /** Unread messages that mention this member, the oldest first. */
+  mention_message_ids: string[];
 }
 
 export const ensureChannelReadState = async (userId: string, channelId: string): Promise<void> => {
@@ -94,12 +97,14 @@ export const markChannelReadUpToMessage = async (input: {
       input.messageId
     ]
   );
+  await forgetReadMentions(input);
 };
 
 export const getChannelUnreadStatesForUser = async (userId: string): Promise<ChannelUnreadState[]> => {
   await ensureChannelReadStatesForUser(userId);
 
-  return dbAll<ChannelUnreadState>(
+  const mentions = await getUnreadMentions(userId);
+  const states = await dbAll<Omit<ChannelUnreadState, 'mention_message_ids'>>(
     `
       SELECT
         c.id AS channel_id,
@@ -126,4 +131,5 @@ export const getChannelUnreadStatesForUser = async (userId: string): Promise<Cha
     `,
     [userId]
   );
+  return states.map((state) => ({ ...state, mention_message_ids: mentions.get(state.channel_id) ?? [] }));
 };

@@ -210,6 +210,23 @@ model message_attachments {
   @@index([message_id], map: "idx_message_attachments_message_id")
 }
 
+model mention_recipients {
+  user_id    String
+  channel_id String
+  message_id String
+
+  @@id([user_id, channel_id, message_id])
+  @@index([message_id], map: "idx_mention_recipients_message")
+}
+
+model message_mentions {
+  message_id String
+  kind       String
+  target_id  String @default("")
+
+  @@id([message_id, kind, target_id])
+}
+
 model message_reactions {
   message_id String
   user_id    String
@@ -282,6 +299,7 @@ model server_roles {
   is_default        Int                 @default(0)
   is_deletable      Int                 @default(1)
   permissions       String              @default("[]")
+  mentionable       Int                 @default(0)
   position          Int                 @default(0)
   created_at        DateTime?           @default(now())
   updated_at        DateTime?           @default(now())

@@ -1,4 +1,5 @@
 export * from './channels';
+export * from './mentions';
 export * from './messages';
 export * from './moderation';
 export * from './overrides';

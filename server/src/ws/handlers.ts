@@ -6,6 +6,7 @@ import { channelHandlers } from './features/channels';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
+import { mentionHandlers } from './features/mentions';
 import { messageHandlers } from './features/messages';
 import { moderationHandlers } from './features/moderation';
 import { overrideHandlers } from './features/overrides';
@@ -29,6 +30,7 @@ const registry = createRegistry(
   driveHandlers,
   driveRecordingHandlers,
   folderHandlers,
+  mentionHandlers,
   messageHandlers,
   moderationHandlers,
   overrideHandlers,
