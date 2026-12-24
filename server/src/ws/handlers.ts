@@ -6,9 +6,12 @@ import { channelHandlers } from './features/channels';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
+import { inviteHandlers } from './features/invites';
 import { messageHandlers } from './features/messages';
 import { moderationHandlers } from './features/moderation';
+import { notificationHandlers } from './features/notifications';
 import { overrideHandlers } from './features/overrides';
+import { privilegeKeyHandlers } from './features/privilegeKeys';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
@@ -29,9 +32,12 @@ const registry = createRegistry(
   driveHandlers,
   driveRecordingHandlers,
   folderHandlers,
+  inviteHandlers,
   messageHandlers,
   moderationHandlers,
+  notificationHandlers,
   overrideHandlers,
+  privilegeKeyHandlers,
   profileHandlers,
   roleHandlers,
   serverSettingsHandlers,

@@ -25,8 +25,8 @@ type Definition = {
 const definitions = {
   manage_server_settings: { category: 'administration', label: 'Manage server settings', description: 'Update server overview settings such as title, icon, rules channel, and welcome channel.' },
   manage_storage_settings: { category: 'administration', label: 'Manage storage settings', description: 'View, test, and update local or S3-compatible storage configuration.' },
-  manage_roles: { category: 'administration', label: 'Manage roles', description: 'Create roles, edit lower roles, reorder lower roles, and assign manageable roles to lower members.' },
-  manage_invites: { category: 'administration', label: 'Manage invites', description: 'See and revoke the invites of everybody, and create privilege keys for roles below their own.' },
+  manage_roles: { category: 'administration', label: 'Manage roles', description: 'Create roles, edit lower roles, reorder lower roles, assign manageable roles to lower members, and create privilege keys for them.' },
+  manage_invites: { category: 'administration', label: 'Manage invites', description: 'See and revoke the invites of everybody.' },
   view_audit_log: { category: 'administration', label: 'View audit log', description: 'See who changed what on this server.' },
 
   kick_members: { category: 'moderation', label: 'Kick members', description: 'Kick lower members and optionally remove their message history.' },
