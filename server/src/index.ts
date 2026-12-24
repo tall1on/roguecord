@@ -14,6 +14,7 @@ import {handleMessage, handleClientDisconnect} from './ws/handlers';
 import { setAdminKeyEnabled } from './admin';
 import { startRssPolling } from './rssPolling';
 import { getServer, getServerStorageSettings, getUsersWithLegacyDataUrlAvatars, hasAdminUser, updateUserProfile } from './models';
+import { hasValidFileSignature } from './storage/fileSignature';
 import type { S3StorageConfig } from './storage/s3Storage';
 import { getFileStreamFromS3 } from './storage/s3Storage';
 import { parseUserAvatarDataUrl, storeUserAvatar } from './storage/userAvatarStorage';
@@ -463,7 +464,7 @@ async function startServer() {
                 const channelId = segments[1] || '';
                 const storageName = segments[2] || '';
 
-                if (!isSafeChannelId(channelId) || !isSafeStorageName(storageName)) {
+                if (!isSafeChannelId(channelId) || !isSafeStorageName(storageName) || !hasValidFileSignature(requestUrl)) {
                     sendNotFound(res);
                     return;
                 }

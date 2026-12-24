@@ -1,0 +1,19 @@
+import { startChannels } from './channels'
+import { startMembers } from './members'
+import { startMessages } from './messages'
+import { startVoice } from './voice'
+
+let started = false
+
+/**
+ * Hooks every feature into the app: menu entries, listeners and stores that work in the background.
+ * A new feature adds its `start` function here.
+ */
+export const startFeatures = () => {
+  if (started) return
+  started = true
+  startMembers()
+  startVoice()
+  startChannels()
+  startMessages()
+}

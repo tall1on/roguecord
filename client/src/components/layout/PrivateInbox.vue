@@ -184,7 +184,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
 
 <template>
   <div class="flex flex-1 min-w-0 min-h-0 text-sm text-zinc-100">
-    <ChannelListSidebar v-if="!narrow || showList" :phone-layout="narrow" :is-admin="false" :can-open-server-settings="false" :can-manage-channels="false" @open-admin="$emit('open-settings')">
+    <ChannelListSidebar v-if="!narrow || showList" :phone-layout="narrow" :can-open-server-settings="false" :can-manage-channels="false" @open-admin="$emit('open-settings')">
       <header class="flex items-center px-3 h-14 shrink-0 border-b border-white/5">
         <label class="flex items-center gap-2 rounded-lg bg-zinc-900 text-zinc-400 px-2.5 py-2 w-full focus-within:ring-1 ring-indigo-400">
           <Search :size="15" /><input v-model="search" type="search" placeholder="Find a conversation" aria-label="Find a conversation" class="min-w-0 flex-1 bg-transparent outline-none text-xs text-white" />

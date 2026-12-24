@@ -859,7 +859,7 @@ onBeforeUnmount(() => {
         {{ recordingLabel }}
       </span>
       <button
-        v-if="cameraPhoneLayout && isJoined"
+        v-if="cameraPhoneLayout && isJoined && webrtcStore.canShareCamera"
         type="button"
         class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 p-2 transition-colors hover:bg-zinc-800 disabled:cursor-wait disabled:opacity-50"
         :class="webrtcStore.cameraProducer ? 'text-indigo-300' : 'text-zinc-300'"
@@ -997,7 +997,7 @@ onBeforeUnmount(() => {
             <LocateFixed class="mr-1 inline h-4 w-4" /><span class="drive-gps-label">{{ driveStore.isSharing ? (phoneLayout ? 'GPS on' : 'Stop sharing GPS') : 'Share GPS' }}</span>
           </button>
           <button
-            v-if="!cameraPhoneLayout"
+            v-if="!cameraPhoneLayout && webrtcStore.canShareCamera"
             type="button"
             class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 p-2 transition-colors hover:bg-zinc-800 disabled:cursor-wait disabled:opacity-50"
             :class="[

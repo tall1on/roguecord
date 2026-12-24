@@ -1,0 +1,230 @@
+import type { ServerPermission } from '../../utils/serverPermissions';
+
+/** What a part of the store does with messages from the server, by message type. */
+export type MessageHandlers = Record<string, (payload: any, normalized: boolean) => void | Promise<void>>;
+
+export interface User {
+  id: string;
+  username: string;
+  avatar_url: string | null;
+  avatar_mime_type?: string | null;
+  driver_avatar_url?: string | null;
+  driver_avatar_mime_type?: string | null;
+  status_emoji?: string | null;
+  status_text?: string | null;
+  status?: PresenceStatus;
+  role: string;
+  role_ids?: string[];
+  roles?: ServerRole[];
+  created_at: string;
+}
+
+export type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible';
+
+export interface Category {
+  id: string;
+  name: string;
+  position: number;
+}
+
+export interface Channel {
+  id: string;
+  category_id: string | null;
+  name: string;
+  type: 'text' | 'voice' | 'drive' | 'rss' | 'folder';
+  position: number;
+  feed_url?: string | null;
+}
+
+export interface FolderChannelFile {
+  id: string;
+  channel_id: string;
+  original_name: string;
+  storage_name?: string;
+  mime_type: string | null;
+  size_bytes: number;
+  uploader_user_id: string;
+  uploader_username?: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export type MessageEmbedType = 'youtube' | 'twitch' | 'spotify' | 'x' | 'link';
+
+export interface MessageEmbed {
+  type: MessageEmbedType;
+  provider: string;
+  url: string;
+  displayUrl: string;
+  title: string;
+  description: string | null;
+  thumbnailUrl: string | null;
+  embedUrl: string | null;
+  authorName?: string | null;
+  authorUsername?: string | null;
+  publishedAt?: string | null;
+  mediaType?: 'image' | 'video' | null;
+  mediaUrl?: string | null;
+  mediaThumbnailUrl?: string | null;
+}
+
+export interface MessageReaction {
+  emoji: string;
+  count: number;
+  reacted_by_current_user: boolean;
+}
+
+export interface Message {
+  id: string;
+  channel_id: string;
+  user_id: string;
+  content: string;
+  created_at: string;
+  user?: User;
+  embeds?: MessageEmbed[];
+  attachments?: MessageAttachment[];
+  reply_to_message_id?: string | null;
+  reply_to_message?: MessageReplyReference | null;
+  reactions: MessageReaction[];
+  /** Whom the message mentions. The server decides this, so it only names what the author may mention. */
+  mentions?: MessageMentions;
+}
+
+export interface MessageMentions {
+  users: string[];
+  roles: string[];
+  everyone: boolean;
+}
+
+export interface MessageReplyReference {
+  id: string;
+  channel_id: string;
+  user_id: string;
+  content: string;
+  created_at: string;
+  user?: User;
+  attachments?: MessageAttachment[];
+  reactions?: MessageReaction[];
+}
+
+export interface MessageAttachment {
+  id: string;
+  message_id?: string;
+  original_name: string;
+  mime_type: string | null;
+  size_bytes: number;
+  storage_provider?: 'data_dir' | 's3';
+  storage_key?: string | null;
+  url: string | null;
+}
+
+export interface PendingMessageUploadProgress {
+  fileName: string;
+  loadedBytes: number;
+  totalBytes: number;
+}
+
+export interface ChannelUnreadState {
+  channel_id: string;
+  unread: boolean | number;
+  last_read_message_id?: string | null;
+  last_read_message_created_at?: string | null;
+  latest_message_id?: string | null;
+  latest_message_created_at?: string | null;
+}
+
+export interface ChannelMessagePageState {
+  hasMore: boolean;
+  isLoading: boolean;
+  oldestMessageCreatedAt: string | null;
+  oldestMessageId: string | null;
+  initialized: boolean;
+}
+
+export interface SavedConnection {
+  id: string;
+  name: string;
+  address: string;
+  iconUrl?: string | null;
+  cachedIconUrl?: string | null;
+}
+
+export interface Server {
+  id: string;
+  name: string;
+  title: string;
+  iconPath?: string | null;
+  updatedAt?: string | null;
+  rulesChannelId?: string | null;
+  welcomeChannelId?: string | null;
+  storageType?: 'data_dir' | 's3';
+}
+
+export interface ServerStorageS3Settings {
+  provider: 'generic_s3' | 'cloudflare_r2';
+  providerUrl: string;
+  endpoint: string;
+  region: string;
+  bucket: string;
+  prefix: string;
+  hasAccessKey: boolean;
+  hasSecretKey: boolean;
+}
+
+export interface ServerStorageTestResult {
+  ok: boolean;
+  message: string;
+}
+
+export type ServerStorageMigrationStatus = 'idle' | 'running' | 'failed';
+
+export interface ServerStorageMigrationState {
+  status: ServerStorageMigrationStatus;
+  target: 'data_dir' | 's3' | null;
+  total: number;
+  done: number;
+  message: string | null;
+  startedAt: string | null;
+  updatedAt: string | null;
+}
+
+export interface ServerStorageSettings {
+  storageType: 'data_dir' | 's3';
+  storageLastError: string | null;
+  s3: ServerStorageS3Settings;
+  migration: ServerStorageMigrationState;
+}
+
+export interface ServerRole {
+  id: string;
+  serverId: string;
+  key: string;
+  name: string;
+  color: string | null;
+  permissions: ServerPermission[];
+  isDefault: boolean;
+  isDeletable: boolean;
+  position: number;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+export type ServerRoleFormInput = {
+  id: string;
+  name: string;
+  color: string | null;
+  permissions?: ServerPermission[];
+};
+
+export interface ActiveMainPanel {
+  type: 'text' | 'voice' | 'folder';
+  channelId: string | null;
+}
+
+export type ModerationDeleteMode = 'none' | 'hours' | 'all';
+
+export interface ModerationNotice {
+  title: string;
+  message: string;
+  action: 'kick' | 'ban';
+}

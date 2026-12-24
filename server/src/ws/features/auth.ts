@@ -1,5 +1,6 @@
 import type { Handler, HandlerMap } from '../registry';
 import crypto from 'node:crypto';
+import { getAccess } from '../../access';
 import { consumeAdminKey, setAdminKeyEnabled } from '../../admin';
 import { isMlDsaKey, refuseHost, validHistory, validPublicKey, verifyAuthSignature } from '../../authKeys';
 import { withMessageEmbeds } from '../../messages/embeds';
@@ -25,7 +26,7 @@ import {
   updateUserProfile,
   updateUserRole
 } from '../../models';
-import { userHasPermission } from '../../permissions';
+import { PERMISSIONS_VERSION, userHasPermission } from '../../permissions';
 import {
   buildDriverAvatarClientUrl,
   type ParsedDriverAvatarDataUrl,
@@ -33,6 +34,8 @@ import {
 } from '../../storage/driverAvatarStorage';
 import { buildUserAvatarClientUrl, type ParsedUserAvatarDataUrl, parseUserAvatarDataUrl } from '../../storage/userAvatarStorage';
 import { ClientConnection, connectionManager } from '../connectionManager';
+import { broadcastToChannel } from '../shared/channelAccess';
+import { rememberView } from './accessSync';
 import { enableInbox } from '../inbox';
 import {
   broadcastPresenceUpdate,
@@ -302,9 +305,10 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
         const userWithUpdatedIp = await getResolvedUser(user.id);
         await enableInbox(client, user.id, user.public_key);
         const onlineUserIds = new Set(connectionManager.getOnlineUserIds());
+        rememberView(client, await getAccess(), user.id);
         client.ws.send(JSON.stringify({
           type: 'authenticated',
-          payload: { user: serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), server, inbox: 1 }
+          payload: { user: serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), server, inbox: 1, permissionsVersion: PERMISSIONS_VERSION }
         }));
 
         // Send full member list to the newly authenticated user
@@ -337,7 +341,7 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
         const onlineUserIdsList = connectionManager.getOnlineUserIds();
         const onlineUserIdsSet = new Set(onlineUserIdsList);
         const permissions = await getPermissionContext(user.id);
-        const memberIps = permissions && userHasPermission(permissions.roles, 'moderate_members')
+        const memberIps = permissions && userHasPermission(permissions.roles, 'view_member_ips')
           ? Object.fromEntries(await getLastIps()) : {};
         client.ws.send(JSON.stringify({
           type: 'member_list',
@@ -366,7 +370,7 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
             const message = await createMessage(server.welcomeChannelId, systemUser.id, welcomeContent);
             const messageWithUser = await withMessageEmbeds({ ...message, user: systemUser });
             
-            connectionManager.broadcastToAuthenticated({
+            await broadcastToChannel(server.welcomeChannelId, {
               type: 'new_message',
               payload: { message: messageWithUser }
             });

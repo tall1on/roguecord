@@ -7,11 +7,13 @@ import {
   deleteFolderChannelFileById,
   getChannelById,
   getFolderChannelFileById,
-  getFolderChannelFiles
+  getFolderChannelFiles,
+  getUserById
 } from '../../models';
 import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../../storage/localFiles';
 import { buildS3StorageKey, deleteFileFromS3, downloadFileFromS3, uploadFileToS3 } from '../../storage/s3Storage';
-import { ClientConnection, connectionManager } from '../connectionManager';
+import type { ClientConnection } from '../connectionManager';
+import { broadcastToChannel, requireChannelPermission } from '../shared/channelAccess';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
   getNormalizedFileExtension,
@@ -19,7 +21,6 @@ import {
   sanitizeFileName,
   storeFile
 } from '../shared/files';
-import { requireServerPermission } from '../shared/permissionContext';
 import { getPersistedS3Config, getStorageRuntimeConfig } from '../shared/storageConfig';
 
 const handleFolderListFiles = async (client: ClientConnection, payload: { channel_id?: string }) => {
@@ -32,6 +33,8 @@ const handleFolderListFiles = async (client: ClientConnection, payload: { channe
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Folder channel not found' } }));
     return;
   }
+
+  if (!(await requireChannelPermission(client, channelId, 'view_channel', '', 'Folder channel not found'))) return;
 
   const files = await getFolderChannelFiles(channelId);
   client.ws.send(JSON.stringify({
@@ -61,11 +64,9 @@ const handleFolderUploadFile = async (
     return;
   }
 
-  const permissionContext = await requireServerPermission(client, 'manage_folder_files', 'Insufficient permissions to upload files');
-  if (!permissionContext) {
-    return;
-  }
-  const user = permissionContext.user;
+  if (!(await requireChannelPermission(client, channelId, 'manage_folder_files', 'Insufficient permissions to upload files', 'Folder channel not found'))) return;
+  const user = await getUserById(client.userId);
+  if (!user) return;
 
   let fileBuffer: Buffer;
   try {
@@ -131,7 +132,7 @@ const handleFolderUploadFile = async (
       uploader_username: user.username
     };
 
-    connectionManager.broadcastToAuthenticated({
+    await broadcastToChannel(channelId, {
       type: 'folder_file_uploaded',
       payload: {
         channel_id: channelId,
@@ -170,6 +171,8 @@ const handleFolderDownloadFile = async (
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Folder channel not found' } }));
     return;
   }
+
+  if (!(await requireChannelPermission(client, channelId, 'view_channel', '', 'Folder channel not found'))) return;
 
   const file = await getFolderChannelFileById(fileId);
   if (!file || file.channel_id !== channelId) {
@@ -234,9 +237,7 @@ const handleFolderDeleteFile = async (
     return;
   }
 
-  if (!(await requireServerPermission(client, 'manage_folder_files', 'Insufficient permissions to delete files'))) {
-    return;
-  }
+  if (!(await requireChannelPermission(client, channelId, 'manage_folder_files', 'Insufficient permissions to delete files', 'Folder channel not found'))) return;
 
   const file = await getFolderChannelFileById(fileId);
   if (!file || file.channel_id !== channelId) {
@@ -270,7 +271,7 @@ const handleFolderDeleteFile = async (
     return;
   }
 
-  connectionManager.broadcastToAuthenticated({
+  await broadcastToChannel(channelId, {
     type: 'folder_file_deleted',
     payload: {
       channel_id: channelId,

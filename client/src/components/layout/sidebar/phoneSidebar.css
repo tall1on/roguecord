@@ -1,0 +1,51 @@
+/* Every part of the sidebar uses this, because scoped styles do not reach into child components. */
+.phone-layout button {
+  min-width: 44px;
+  min-height: 44px;
+  flex-shrink: 0;
+}
+
+.phone-layout header {
+  padding-inline: 8px;
+}
+
+.phone-layout header > div {
+  gap: 0;
+}
+
+.phone-layout header button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.phone-layout .channel-scroll .cursor-pointer {
+  min-height: 44px;
+}
+
+.phone-layout .channel-scroll svg {
+  flex-shrink: 0;
+}
+
+.phone-layout .channel-scroll button {
+  opacity: 1;
+}
+
+.phone-layout .user-panel {
+  height: auto;
+  min-height: calc(52px + env(safe-area-inset-bottom, 0px));
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.phone-layout .voice-error {
+  max-height: min(64px, 15dvh);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.phone-layout .voice-stats {
+  bottom: calc(100% + 4px);
+  width: calc(100% - 16px);
+  max-height: 40dvh;
+  overflow: auto;
+}

@@ -1,45 +1,42 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { RouterView } from 'vue-router'
-import { useRouter } from 'vue-router'
+import { RouterView, useRouter } from 'vue-router'
 import { ArrowLeft, Minus, Square, X, AlertCircle } from 'lucide-vue-next'
-import { useChatStore, type Channel, type ServerPermission } from '../stores/chat'
+import { useChatStore } from '../stores/chat'
 import { useWebRtcStore } from '../stores/webrtc'
 import { useTrackRecordingUploadsStore } from '../stores/trackRecordingUploads'
 import { useDriveStore } from '../stores/drive'
 import LoginModal from '../components/layout/modals/LoginModal.vue'
 import CreateServerModal from '../components/layout/modals/CreateServerModal.vue'
-import CreateChannelModal from '../components/layout/modals/CreateChannelModal.vue'
-import UserSettingsModal from '../components/layout/modals/UserSettingsModal.vue'
 import InviteModal from '../components/layout/modals/InviteModal.vue'
 import ServerListSidebar from '../components/layout/ServerListSidebar.vue'
 import ChannelListSidebar from '../components/layout/ChannelListSidebar.vue'
 import MemberListSidebar from '../components/layout/MemberListSidebar.vue'
+import { canOpenServerSettings as mayOpenServerSettings } from '../components/settings/serverSections'
+import AppContextMenu from '../components/ui/AppContextMenu.vue'
+import AppDialogs from '../components/ui/AppDialogs.vue'
+import { startFeatures } from '../features'
+import { openServerSettings, openUserSettings, serverSettingsSection, userSettingsSection } from '../ui/settings'
 import { isTauri } from '../utils/isTauri'
 import { setDesktopBusy } from '../utils/desktop'
 import { isCachyOS } from '../utils/isCachyOS'
-import { imageBlobToDataUrl } from '../utils/imageWorkerClient'
+import { autoConnectLastServer } from '../utils/preferences'
 import { useTouchPhone } from '../composables/usePhoneLayout'
 import { usePhonePane } from '../composables/usePhonePane'
 
 const ServerSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/ServerSettingsModal.vue'))
+const UserSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/UserSettingsModal.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
 const CameraOrientationDialog = defineAsyncComponent(() => import('../components/voice/CameraOrientationDialog.vue'))
 
-type ServerSettingsNavGroup = {
-  id: string
-  label: string
-  expanded: boolean
-  items: Array<{ id: string; label: string }>
-}
-
-type SettingsSection = 'general' | 'audio' | 'connections' | 'drive' | 'identity' | 'server'
-
+startFeatures()
 const chatStore = useChatStore()
 const webrtcStore = useWebRtcStore()
+
 watch(() => !!webrtcStore.activeVoiceChannelId || !!chatStore.pendingMessageUploadProgress?.length, busy => {
   void setDesktopBusy(busy)
 }, { immediate: true })
+
 const trackRecordingUploads = useTrackRecordingUploadsStore()
 useDriveStore()
 const router = useRouter()
@@ -47,336 +44,54 @@ const inMessages = computed(() => router.currentRoute.value.name === 'messages')
 const { isPhone, contentOpen, openContent, closeContent } = usePhonePane()
 const isTouchPhone = useTouchPhone()
 const phoneBackButton = ref<HTMLButtonElement | null>(null)
+
 // Phones get Drive Together as an overlay of its own instead of the panel inside the home view.
 const phoneDriveChannel = computed(() => isTouchPhone.value && chatStore.activeMainPanel.type === 'voice'
   ? chatStore.activeServerChannels.find((channel) => channel.id === chatStore.activeMainPanel.channelId && channel.type === 'drive')
   : undefined)
+
 const phoneDriveOpen = computed(() => Boolean(phoneDriveChannel.value) && contentOpen.value && !inMessages.value)
+
 watch(phoneDriveOpen, (open) => {
   if (open) void nextTick(() => phoneBackButton.value?.focus({ preventScroll: true }))
 })
+
 const reopenVoiceChannel = (channelId: string) => {
   chatStore.setActiveVoicePanel(channelId)
   openContent()
 }
+
 const showMembers = ref(false)
 watch([contentOpen, inMessages, () => chatStore.activeConnectionId, () => chatStore.activeMainPanel.channelId], () => { showMembers.value = false })
+
 watch(isPhone, (phone) => {
   // Shrinking the window or turning the device keeps the open channel in view.
   if (phone && !inMessages.value && chatStore.activeMainPanel.channelId) openContent({ replace: true })
 })
+
 watch(() => chatStore.activeConnectionId, (id) => { if (!id && !inMessages.value) closeContent() })
+
 // A channel behind the lists is not being read either.
 watch(() => inMessages.value || !contentOpen.value, hidden => chatStore.setInboxOpen(hidden), { immediate: true })
+
 const isTauriApp = isTauri()
 const cachyOSBuild = isCachyOS()
 const tauriWindow = shallowRef<Awaited<ReturnType<typeof import('@tauri-apps/api/window')['getCurrentWindow']>> | null>(null)
 let unlistenWindowResized: null | (() => void) = null
-
 const usernameInput = ref('')
 const showCreateServerModal = ref(false)
 const newServerAddress = ref('')
 const isMaximized = ref(false)
-
-const showCreateChannelModal = ref(false)
-const newChannelName = ref('')
-const newChannelType = ref<Channel['type']>('text')
-const newChannelFeedUrl = ref('')
-const selectedCategoryId = ref<string | null>(null)
-const createChannelError = ref<string | null>(null)
-const creatingCategory = ref(false)
-
 const showInviteModal = ref(false)
-const showServerSettingsModal = ref(false)
-const showSettingsPage = ref(false)
-const activeSettingsSection = ref<SettingsSection>('general')
-const autoConnectLastServer = ref<boolean>(JSON.parse(localStorage.getItem('settings:autoConnectLastServer') ?? 'true'))
 
-const s3ConnectionTestState = ref<'idle' | 'testing' | 'success' | 'error'>('idle')
-const s3ConnectionTestMessage = ref<string | null>(null)
-const s3LastSuccessfulFingerprint = ref<string | null>(null)
-const serverSettingsSaveMessage = ref<string | null>(null)
-const serverSettingsSaveError = ref<string | null>(null)
-const serverSettingsStorageSavePending = ref(false)
-const serverSettingsStorageMigrationLock = ref(false)
-const serverIconDataUrl = ref<string | null>(null)
-const removeServerIcon = ref(false)
-const serverIconPreviewUrl = ref<string | null>(null)
-const serverIconError = ref<string | null>(null)
-let serverIconSelectionToken = 0
-
-const serverSettingsForm = ref({
-  title: '',
-  rulesChannelId: '',
-  welcomeChannelId: '',
-  roles: [] as Array<{
-    id: string
-    key: string
-    name: string
-    color: string
-    permissions: ServerPermission[]
-    isDefault: boolean
-    isDeletable: boolean
-    position: number
-  }>,
-  storage: {
-    storageType: 'data_dir' as 'data_dir' | 's3',
-    provider: 'generic_s3' as 'generic_s3' | 'cloudflare_r2',
-    providerUrl: '',
-    endpoint: '',
-    region: '',
-    bucket: '',
-    accessKey: '',
-    secretKey: '',
-    prefix: '',
-    hasAccessKey: false,
-    hasSecretKey: false,
-    status: 'data_dir' as 'data_dir' | 's3',
-    lastError: null as string | null
-  }
-})
-
-const activeServerSettingsSection = ref('general-settings')
-const serverSettingsNavGroups = ref<ServerSettingsNavGroup[]>([
-  {
-    id: 'server',
-    label: 'Server Settings',
-    expanded: true,
-    items: [
-      { id: 'general-settings', label: 'General Settings' },
-      { id: 'role-settings', label: 'Roles' },
-      { id: 'storage-settings', label: 'Storage / S3' }
-    ]
-  }
-])
-
-const isServerSettingsSectionAllowed = (sectionId: string) => {
-  if (sectionId === 'general-settings') return canManageServerSettings.value
-  if (sectionId === 'role-settings') return canManageRoles.value
-  if (sectionId === 'storage-settings') return canManageStorageSettings.value
-  return false
-}
-
-const visibleServerSettingsNavGroups = computed(() => serverSettingsNavGroups.value
-  .map((group) => ({
-    ...group,
-    items: group.items.filter((item) => isServerSettingsSectionAllowed(item.id))
-  }))
-  .filter((group) => group.items.length > 0)
-)
-
-const getDefaultServerSettingsSection = () => {
-  if (canManageServerSettings.value) return 'general-settings'
-  if (canManageRoles.value) return 'role-settings'
-  if (canManageStorageSettings.value) return 'storage-settings'
-  return 'general-settings'
-}
-
-const isAdmin = computed(() => chatStore.currentUserIsAdmin)
-const canManageServerSettings = computed(() => chatStore.currentUserHasPermission('manage_server_settings'))
-const canManageStorageSettings = computed(() => chatStore.currentUserHasPermission('manage_storage_settings'))
 const canManageChannels = computed(() => chatStore.currentUserHasPermission('manage_channels'))
-const canManageRoles = computed(() => chatStore.currentUserHasPermission('manage_roles'))
-const canOpenServerSettings = computed(() => canManageServerSettings.value || canManageStorageSettings.value || canManageRoles.value)
+const canOpenServerSettings = computed(() => mayOpenServerSettings(chatStore))
 const shouldShowMemberList = computed(() => chatStore.activeMainPanel.type !== 'voice')
-const createChannelModalTitle = computed(() => creatingCategory.value ? 'Create Category' : 'Create Channel')
-const createChannelNameLabel = computed(() => creatingCategory.value ? 'Category Name' : 'Channel Name')
-const createChannelNamePlaceholder = computed(() => creatingCategory.value ? 'new-category' : 'new-channel')
-const createChannelSubmitLabel = computed(() => creatingCategory.value ? 'Create Category' : 'Create Channel')
 
 const activeServer = computed(() => {
   const connection = chatStore.savedConnections.find((c) => c.id === chatStore.activeConnectionId)
   return { name: chatStore.server?.title || connection?.name || 'RougeCord', address: connection?.address ?? '' }
 })
-
-const populateServerSettingsStorageForm = () => {
-  const storageSettings = chatStore.serverStorageSettings
-  serverSettingsForm.value.storage.storageType = storageSettings.storageType
-  serverSettingsForm.value.storage.provider = storageSettings.s3.provider
-  serverSettingsForm.value.storage.providerUrl = storageSettings.s3.providerUrl
-  serverSettingsForm.value.storage.endpoint = storageSettings.s3.endpoint
-  serverSettingsForm.value.storage.region = storageSettings.s3.region
-  serverSettingsForm.value.storage.bucket = storageSettings.s3.bucket
-  serverSettingsForm.value.storage.prefix = storageSettings.s3.prefix
-  serverSettingsForm.value.storage.hasAccessKey = storageSettings.s3.hasAccessKey
-  serverSettingsForm.value.storage.hasSecretKey = storageSettings.s3.hasSecretKey
-  serverSettingsForm.value.storage.accessKey = ''
-  serverSettingsForm.value.storage.secretKey = ''
-  serverSettingsForm.value.storage.status = storageSettings.storageType
-  serverSettingsForm.value.storage.lastError = storageSettings.storageLastError
-}
-
-const populateServerRoleSettingsForm = () => {
-  serverSettingsForm.value.roles = chatStore.serverRoles.map((role) => ({
-    id: role.id,
-    key: role.key,
-    name: role.name,
-    color: role.color || '#9ca3af',
-    permissions: [...role.permissions],
-    isDefault: role.isDefault,
-    isDeletable: role.isDeletable,
-    position: role.position
-  }))
-}
-
-const getCurrentStorageFingerprint = () => {
-  const storage = serverSettingsForm.value.storage
-  return JSON.stringify({
-    storageType: storage.storageType,
-    provider: storage.provider,
-    providerUrl: storage.providerUrl.trim(),
-    endpoint: storage.endpoint.trim(),
-    region: storage.region.trim(),
-    bucket: storage.bucket.trim(),
-    accessKeyChanged: storage.accessKey.trim().length > 0,
-    secretKeyChanged: storage.secretKey.trim().length > 0,
-    prefix: storage.prefix.trim()
-  })
-}
-
-const hasStorageSettingsChanges = computed(() => {
-  const currentStorage = chatStore.serverStorageSettings
-  const formStorage = serverSettingsForm.value.storage
-
-  const currentFingerprint = JSON.stringify({
-    storageType: currentStorage.storageType,
-    provider: currentStorage.s3.provider,
-    providerUrl: (currentStorage.s3.providerUrl || '').trim(),
-    endpoint: (currentStorage.s3.endpoint || '').trim(),
-    region: (currentStorage.s3.region || '').trim(),
-    bucket: (currentStorage.s3.bucket || '').trim(),
-    hasAccessKey: currentStorage.s3.hasAccessKey,
-    hasSecretKey: currentStorage.s3.hasSecretKey,
-    prefix: (currentStorage.s3.prefix || '').trim()
-  })
-
-  const nextFingerprint = JSON.stringify({
-    storageType: formStorage.storageType,
-    provider: formStorage.provider,
-    providerUrl: formStorage.providerUrl.trim(),
-    endpoint: formStorage.endpoint.trim(),
-    region: formStorage.region.trim(),
-    bucket: formStorage.bucket.trim(),
-    hasAccessKey: formStorage.accessKey.trim().length > 0 ? true : currentStorage.s3.hasAccessKey,
-    hasSecretKey: formStorage.secretKey.trim().length > 0 ? true : currentStorage.s3.hasSecretKey,
-    prefix: formStorage.prefix.trim()
-  })
-
-  return currentFingerprint !== nextFingerprint
-})
-
-const hasGeneralSettingsChanges = computed(() => {
-  const server = chatStore.server
-  if (!server) {
-    return false
-  }
-
-  const currentTitle = (server.title || server.name || '').trim()
-  const nextTitle = serverSettingsForm.value.title.trim()
-  const currentRulesChannelId = server.rulesChannelId || ''
-  const nextRulesChannelId = serverSettingsForm.value.rulesChannelId || ''
-  const currentWelcomeChannelId = server.welcomeChannelId || ''
-  const nextWelcomeChannelId = serverSettingsForm.value.welcomeChannelId || ''
-
-  return (
-    currentTitle !== nextTitle ||
-    currentRulesChannelId !== nextRulesChannelId ||
-    currentWelcomeChannelId !== nextWelcomeChannelId
-  )
-})
-
-const hasRoleSettingsChanges = computed(() => {
-  const currentRoles = chatStore.serverRoles
-  const nextRoles = serverSettingsForm.value.roles
-
-  if (currentRoles.length !== nextRoles.length) {
-    return true
-  }
-
-  return currentRoles.some((role, index) => {
-    const nextRole = nextRoles[index]
-    if (!nextRole || nextRole.id !== role.id) {
-      return true
-    }
-
-    const nextName = nextRole.name.trim()
-    const nextColor = (nextRole.color || '').trim().toLowerCase()
-    const currentColor = (role.color || '').trim().toLowerCase()
-    const currentPermissions = role.permissions.join('\u0000')
-    const nextPermissions = nextRole.permissions.join('\u0000')
-
-    return nextName !== role.name || nextColor !== currentColor || nextPermissions !== currentPermissions || nextRole.position !== role.position
-  })
-})
-
-const hasServerSettingsChanges = computed(() =>
-  hasGeneralSettingsChanges.value ||
-  hasRoleSettingsChanges.value ||
-  hasStorageSettingsChanges.value ||
-  Boolean(serverIconDataUrl.value) ||
-  removeServerIcon.value
-)
-
-const isStorageModeSwitchPending = computed(() => {
-  const currentStorageType = chatStore.serverStorageSettings.storageType
-  const nextStorageType = serverSettingsForm.value.storage.storageType
-  return hasStorageSettingsChanges.value && currentStorageType !== nextStorageType
-})
-
-const isServerSettingsStorageLocked = computed(() =>
-  serverSettingsStorageSavePending.value ||
-  serverSettingsStorageMigrationLock.value ||
-  chatStore.serverStorageSettings.migration.status === 'running'
-)
-
-const serverSettingsSaveDisabled = computed(() => !canSaveServerSettings.value || isServerSettingsStorageLocked.value)
-
-const serverSettingsSaveButtonLabel = computed(() => {
-  if (serverSettingsStorageSavePending.value) {
-    return 'Saving storage changes...'
-  }
-
-  if (chatStore.serverStorageSettings.migration.status === 'running') {
-    return 'Storage migration running...'
-  }
-
-  if (serverSettingsStorageMigrationLock.value) {
-    return 'Waiting for migration status...'
-  }
-
-  return 'Save Changes'
-})
-
-const canSaveServerSettings = computed(() => {
-  if (!hasStorageSettingsChanges.value) {
-    return true
-  }
-
-  if (serverSettingsForm.value.storage.storageType !== 's3') {
-    return true
-  }
-
-  return s3ConnectionTestState.value === 'success' && s3LastSuccessfulFingerprint.value === getCurrentStorageFingerprint()
-})
-
-watch(
-  () => serverSettingsForm.value.storage.provider,
-  (provider) => {
-    if (provider === 'cloudflare_r2') {
-      serverSettingsForm.value.storage.endpoint = ''
-      serverSettingsForm.value.storage.region = ''
-      serverSettingsForm.value.storage.bucket = ''
-      return
-    }
-
-    serverSettingsForm.value.storage.providerUrl = ''
-  }
-)
-
-const resetServerSettingsStorageLock = () => {
-  serverSettingsStorageSavePending.value = false
-  serverSettingsStorageMigrationLock.value = false
-}
 
 const login = () => {
   if (usernameInput.value.trim()) {
@@ -392,365 +107,10 @@ const handleCreateServer = async () => {
   }
 }
 
-const openCreateChannelModal = (payload: { categoryId: string | null; type?: Channel['type']; createCategory?: boolean }) => {
-  if (!canManageChannels.value) return
-
-  createChannelError.value = null
-  chatStore.clearError()
-  creatingCategory.value = Boolean(payload.createCategory)
-  selectedCategoryId.value = payload.categoryId
-  newChannelName.value = ''
-  newChannelFeedUrl.value = ''
-  if (payload.type) {
-    newChannelType.value = payload.type
-  } else if (!creatingCategory.value) {
-    newChannelType.value = 'text'
-  }
-  showCreateChannelModal.value = true
-}
-
-const handleCreateChannel = () => {
-  if (!canManageChannels.value) return
-
-  const trimmedName = newChannelName.value.trim()
-  const trimmedFeedUrl = newChannelFeedUrl.value.trim()
-  if (!trimmedName) {
-    createChannelError.value = creatingCategory.value ? 'Category name is required' : 'Channel name is required'
-    return
-  }
-
-  if (creatingCategory.value) {
-    createChannelError.value = null
-    chatStore.clearError()
-    chatStore.createCategory(trimmedName)
-    showCreateChannelModal.value = false
-    return
-  }
-
-  if (newChannelType.value === 'rss' && !trimmedFeedUrl) {
-    createChannelError.value = 'RSS feed URL is required'
-    return
-  }
-
-  createChannelError.value = null
-  chatStore.clearError()
-  chatStore.createChannel(selectedCategoryId.value, trimmedName, newChannelType.value, trimmedFeedUrl)
-  showCreateChannelModal.value = false
-}
-
-const handleTestStorageConnection = async () => {
-  if (!canManageStorageSettings.value) return
-
-  serverSettingsSaveError.value = null
-  serverSettingsSaveMessage.value = null
-  s3ConnectionTestState.value = 'testing'
-  s3ConnectionTestMessage.value = 'Testing storage connection...'
-
-  const result = await chatStore.testServerStorageSettings({
-    storageType: serverSettingsForm.value.storage.storageType,
-    s3: serverSettingsForm.value.storage.storageType === 's3'
-      ? {
-          provider: serverSettingsForm.value.storage.provider,
-          providerUrl: serverSettingsForm.value.storage.providerUrl,
-          endpoint: serverSettingsForm.value.storage.endpoint,
-          region: serverSettingsForm.value.storage.region,
-          bucket: serverSettingsForm.value.storage.bucket,
-          accessKey: serverSettingsForm.value.storage.accessKey,
-          secretKey: serverSettingsForm.value.storage.secretKey,
-          prefix: serverSettingsForm.value.storage.prefix
-        }
-      : undefined
-  })
-
-  if (result.ok) {
-    s3ConnectionTestState.value = 'success'
-    s3ConnectionTestMessage.value = result.message
-    s3LastSuccessfulFingerprint.value = getCurrentStorageFingerprint()
-    return
-  }
-
-  s3ConnectionTestState.value = 'error'
-  s3ConnectionTestMessage.value = result.message
-  s3LastSuccessfulFingerprint.value = null
-}
-
-const getRoleReorderUpdates = () => {
-  return serverSettingsForm.value.roles
-    .filter((role) => !role.isDefault && role.key !== 'admin' && role.key !== 'all_users')
-    .filter((role) => {
-      const currentRole = chatStore.serverRoles.find((entry) => entry.id === role.id)
-      return currentRole && currentRole.position !== role.position
-    })
-    .map((role) => ({
-      id: role.id,
-      position: role.position
-    }))
-}
-
-const handleCreateServerRole = (payload: { name: string; color: string | null; permissions: ServerPermission[] }) => {
-  if (!chatStore.server?.id || !canManageRoles.value) return
-
-  serverSettingsSaveError.value = null
-  serverSettingsSaveMessage.value = 'Creating role...'
-  chatStore.createServerRole(chatStore.server.id, payload.name, payload.color, payload.permissions)
-}
-
-const handleDeleteServerRole = (roleId: string) => {
-  if (!chatStore.server?.id || !canManageRoles.value) return
-
-  serverSettingsSaveError.value = null
-  serverSettingsSaveMessage.value = 'Deleting role...'
-  chatStore.deleteServerRole(chatStore.server.id, roleId)
-}
-
-const handleMoveServerRole = (payload: { roleId: string; direction: 'up' | 'down' }) => {
-  if (!canManageRoles.value) return
-
-  const rolesByPosition = [...serverSettingsForm.value.roles]
-    .filter((role) => !role.isDefault && role.key !== 'admin' && role.key !== 'all_users')
-    .sort((left, right) => left.position - right.position || left.name.localeCompare(right.name))
-  const currentIndex = rolesByPosition.findIndex((role) => role.id === payload.roleId)
-  const targetIndex = payload.direction === 'up' ? currentIndex + 1 : currentIndex - 1
-  const movingRole = rolesByPosition[currentIndex]
-  const targetRole = rolesByPosition[targetIndex]
-
-  if (!movingRole || !targetRole) return
-
-  const movingServerRole = chatStore.serverRoles.find((role) => role.id === movingRole.id)
-  const targetServerRole = chatStore.serverRoles.find((role) => role.id === targetRole.id)
-  if (!chatStore.canManageServerRole(movingServerRole) || !chatStore.canManageServerRole(targetServerRole)) {
-    return
-  }
-
-  const movingPosition = movingRole.position
-  movingRole.position = targetRole.position
-  targetRole.position = movingPosition
-  serverSettingsForm.value.roles = [...serverSettingsForm.value.roles].sort((left, right) => left.position - right.position || left.name.localeCompare(right.name))
-}
-
-const saveServerSettings = async () => {
-  if (!chatStore.server) {
-    return
-  }
-
-  if (isServerSettingsStorageLocked.value) {
-    return
-  }
-
-  serverSettingsSaveError.value = null
-  serverSettingsSaveMessage.value = null
-
-  const wantsGeneralSave = hasGeneralSettingsChanges.value || Boolean(serverIconDataUrl.value) || removeServerIcon.value
-  const wantsStorageSave = hasStorageSettingsChanges.value
-  const wantsRoleSave = hasRoleSettingsChanges.value
-
-  if (wantsGeneralSave && !canManageServerSettings.value) {
-    serverSettingsSaveError.value = 'You do not have permission to change general server settings.'
-    return
-  }
-
-  if (wantsStorageSave && !canManageStorageSettings.value) {
-    serverSettingsSaveError.value = 'You do not have permission to change storage settings.'
-    return
-  }
-
-  if (wantsRoleSave && !canManageRoles.value) {
-    serverSettingsSaveError.value = 'You do not have permission to manage roles.'
-    return
-  }
-
-  const nextStoragePayload = wantsStorageSave
-      ? {
-        storageType: serverSettingsForm.value.storage.storageType,
-        s3: serverSettingsForm.value.storage.storageType === 's3'
-          ? {
-              provider: serverSettingsForm.value.storage.provider,
-              providerUrl: serverSettingsForm.value.storage.providerUrl,
-              endpoint: serverSettingsForm.value.storage.endpoint,
-              region: serverSettingsForm.value.storage.region,
-              bucket: serverSettingsForm.value.storage.bucket,
-              accessKey: serverSettingsForm.value.storage.accessKey,
-              secretKey: serverSettingsForm.value.storage.secretKey,
-              prefix: serverSettingsForm.value.storage.prefix
-            }
-          : undefined
-      }
-    : undefined
-
-  if (nextStoragePayload && !canSaveServerSettings.value) {
-    serverSettingsSaveError.value = 'Run a successful storage connection test before saving.'
-    return
-  }
-
-  if (isStorageModeSwitchPending.value) {
-    serverSettingsStorageSavePending.value = true
-    serverSettingsStorageMigrationLock.value = true
-  }
-
-  try {
-    const roleReorderUpdates = canManageRoles.value ? getRoleReorderUpdates() : []
-    if (roleReorderUpdates.length > 0) {
-      chatStore.reorderServerRoles(chatStore.server.id, roleReorderUpdates)
-    }
-
-    const updatedRoleCount = canManageRoles.value
-      ? await chatStore.updateServerRoles(
-          serverSettingsForm.value.roles.map((role) => ({
-            id: role.id,
-            name: role.name,
-            color: role.color || null,
-            permissions: role.permissions
-          }))
-        )
-      : 0
-
-    if (wantsGeneralSave || wantsStorageSave) {
-      chatStore.updateServerSettings(
-        chatStore.server.id,
-        serverSettingsForm.value.title,
-        serverSettingsForm.value.rulesChannelId || null,
-        serverSettingsForm.value.welcomeChannelId || null,
-        nextStoragePayload,
-        {
-          iconDataUrl: serverIconDataUrl.value,
-          removeIcon: removeServerIcon.value
-        }
-      )
-    }
-
-    serverSettingsForm.value.storage.accessKey = ''
-    serverSettingsForm.value.storage.secretKey = ''
-
-    if (updatedRoleCount > 0 || roleReorderUpdates.length > 0) {
-      serverSettingsSaveMessage.value = wantsGeneralSave || wantsStorageSave ? 'Saving settings and roles...' : 'Saving roles...'
-    } else if (wantsGeneralSave || wantsStorageSave) {
-      serverSettingsSaveMessage.value = 'Saving settings...'
-    } else {
-      serverSettingsSaveMessage.value = 'No changes to save.'
-    }
-  } catch (error) {
-    serverSettingsSaveError.value = error instanceof Error ? error.message : 'Failed to prepare role changes'
-    serverSettingsSaveMessage.value = null
-    resetServerSettingsStorageLock()
-  }
-}
-
-const handleServerIconSelected = async (file: File) => {
-  if (!canManageServerSettings.value) return
-
-  serverIconError.value = null
-
-  if (!file.type.startsWith('image/')) {
-    serverIconError.value = 'Please select an image file (PNG, JPG, WEBP, etc.).'
-    return
-  }
-
-  const selectionToken = ++serverIconSelectionToken
-  let result = ''
-  try {
-    result = await imageBlobToDataUrl(file, { maxSide: 256 })
-  } catch (_error) {
-    if (selectionToken === serverIconSelectionToken) {
-      serverIconError.value = 'Failed to read image. Please try again.'
-    }
-    return
-  }
-
-  if (selectionToken !== serverIconSelectionToken) {
-    return
-  }
-
-  if (!result.startsWith('data:image/')) {
-    serverIconError.value = 'Failed to read image. Please try another file.'
-    return
-  }
-
-  serverIconDataUrl.value = result
-  serverIconPreviewUrl.value = result
-  removeServerIcon.value = false
-}
-
-const handleRemoveServerIcon = () => {
-  if (!canManageServerSettings.value) return
-
-  serverIconSelectionToken += 1
-  serverIconError.value = null
-  serverIconDataUrl.value = null
-  serverIconPreviewUrl.value = null
-  removeServerIcon.value = true
-}
-
-const handleChatStoreMessage = (message: any) => {
-  if (showCreateChannelModal.value) {
-    if (message.type === 'channel_created') {
-      showCreateChannelModal.value = false
-      newChannelName.value = ''
-      newChannelType.value = 'text'
-      newChannelFeedUrl.value = ''
-      createChannelError.value = null
-      chatStore.clearError()
-      return
-    }
-
-    if (message.type === 'error') {
-      createChannelError.value = message.payload?.message || 'Failed to create channel'
-    }
-  }
-
-  if (!showServerSettingsModal.value) {
-    return
-  }
-
-  if (message.type === 'server_role_created' || message.type === 'server_role_updated' || message.type === 'server_role_deleted' || message.type === 'server_roles_reordered') {
-    serverSettingsSaveError.value = null
-    if (!serverSettingsSaveMessage.value || serverSettingsSaveMessage.value === 'Creating role...' || serverSettingsSaveMessage.value === 'Deleting role...') {
-      serverSettingsSaveMessage.value = 'Roles saved.'
-    }
-    return
-  }
-
-  if (message.type === 'server_settings_updated' || message.type === 'SERVER_UPDATED') {
-    serverSettingsSaveMessage.value = 'Settings saved.'
-    serverSettingsSaveError.value = null
-
-    if (serverSettingsStorageSavePending.value) {
-      serverSettingsStorageSavePending.value = false
-    }
-
-    return
-  }
-
-  if (message.type === 'error') {
-    serverSettingsSaveError.value = message.payload?.message || 'Failed to save settings'
-    serverSettingsSaveMessage.value = null
-
-    if (serverSettingsStorageSavePending.value) {
-      resetServerSettingsStorageLock()
-    }
-  }
-}
-
 const handleRemoveServer = () => {
   if (chatStore.activeConnectionId && confirm('Are you sure you want to remove this server?')) {
     chatStore.removeSavedConnection(chatStore.activeConnectionId)
   }
-}
-
-const toggleServerSettingsGroup = (groupId: string) => {
-  serverSettingsNavGroups.value = serverSettingsNavGroups.value.map((group) =>
-    group.id === groupId ? { ...group, expanded: !group.expanded } : group
-  )
-}
-
-const selectServerSettingsSection = (sectionId: string) => {
-  if (!isServerSettingsSectionAllowed(sectionId)) return
-  activeServerSettingsSection.value = sectionId
-}
-
-const openSettings = (section: SettingsSection = 'general') => {
-  activeSettingsSection.value = section
-  showSettingsPage.value = true
-  void webrtcStore.refreshAudioDevices()
 }
 
 const syncWindowState = async () => {
@@ -788,126 +148,9 @@ const closeWindow = async () => {
 
 const handleGlobalKeyDown = (event: KeyboardEvent) => {
   if (event.key !== 'Escape') return
-  showSettingsPage.value = false
+  userSettingsSection.value = null
   showMembers.value = false
 }
-
-watch(autoConnectLastServer, (value) => {
-  localStorage.setItem('settings:autoConnectLastServer', JSON.stringify(value))
-})
-
-watch(showServerSettingsModal, (newVal) => {
-  serverIconSelectionToken += 1
-  if (newVal && chatStore.server) {
-    activeServerSettingsSection.value = getDefaultServerSettingsSection()
-    if (canManageStorageSettings.value) {
-      chatStore.requestServerStorageSettings()
-    }
-    chatStore.requestServerRoles()
-    serverSettingsNavGroups.value = serverSettingsNavGroups.value.map((group) => ({
-      ...group,
-      expanded: true
-    }))
-    serverSettingsForm.value.title = chatStore.server.title || chatStore.server.name || ''
-    serverSettingsForm.value.rulesChannelId = chatStore.server.rulesChannelId || ''
-    serverSettingsForm.value.welcomeChannelId = chatStore.server.welcomeChannelId || ''
-    populateServerRoleSettingsForm()
-    populateServerSettingsStorageForm()
-    serverIconDataUrl.value = null
-    removeServerIcon.value = false
-    serverIconError.value = null
-    serverIconPreviewUrl.value = chatStore.resolveServerIconUrl(chatStore.server.iconPath || null)
-    s3ConnectionTestState.value = 'idle'
-    s3ConnectionTestMessage.value = null
-    s3LastSuccessfulFingerprint.value = null
-    serverSettingsSaveMessage.value = null
-    serverSettingsSaveError.value = null
-    resetServerSettingsStorageLock()
-  }
-})
-
-watch(
-  () => chatStore.serverRoles,
-  (nextRoles, previousRoles) => {
-    if (!showServerSettingsModal.value) {
-      return
-    }
-
-    const previousSignature = JSON.stringify(
-      (previousRoles || []).map((role) => ({
-        id: role.id,
-        name: role.name,
-        color: role.color,
-        permissions: role.permissions,
-        position: role.position,
-        updatedAt: role.updatedAt
-      }))
-    )
-    const nextSignature = JSON.stringify(
-      (nextRoles || []).map((role) => ({
-        id: role.id,
-        name: role.name,
-        color: role.color,
-        permissions: role.permissions,
-        position: role.position,
-        updatedAt: role.updatedAt
-      }))
-    )
-
-    if (previousSignature === nextSignature) {
-      return
-    }
-
-    populateServerRoleSettingsForm()
-  },
-  { deep: false }
-)
-
-watch(
-  () => chatStore.serverStorageSettings,
-  (storageSettings) => {
-    if (!showServerSettingsModal.value) {
-      return
-    }
-    populateServerSettingsStorageForm()
-
-    if (storageSettings.migration.status === 'running') {
-      serverSettingsStorageSavePending.value = false
-      serverSettingsStorageMigrationLock.value = true
-      return
-    }
-
-    if (serverSettingsStorageMigrationLock.value) {
-      serverSettingsStorageMigrationLock.value = false
-    }
-  },
-  { deep: true }
-)
-
-watch(
-  () => [
-    showServerSettingsModal.value,
-    serverSettingsForm.value.storage.storageType,
-    serverSettingsForm.value.storage.provider,
-    serverSettingsForm.value.storage.providerUrl,
-    serverSettingsForm.value.storage.endpoint,
-    serverSettingsForm.value.storage.region,
-    serverSettingsForm.value.storage.bucket,
-    serverSettingsForm.value.storage.accessKey,
-    serverSettingsForm.value.storage.secretKey,
-    serverSettingsForm.value.storage.prefix
-  ],
-  () => {
-    if (!showServerSettingsModal.value || s3ConnectionTestState.value !== 'success') {
-      return
-    }
-
-    if (s3LastSuccessfulFingerprint.value !== getCurrentStorageFingerprint()) {
-      s3ConnectionTestState.value = 'idle'
-      s3ConnectionTestMessage.value = 'Storage inputs changed. Test connection again before saving.'
-    }
-  }
-)
 
 watch(
   () => chatStore.moderationNotice,
@@ -919,7 +162,6 @@ watch(
 
 onMounted(() => {
   document.addEventListener('keydown', handleGlobalKeyDown)
-  chatStore.addMessageListener(handleChatStoreMessage)
   chatStore.clearError()
   void webrtcStore.initAudioSystem()
   // Resume any track recordings that were captured but not yet uploaded (e.g. after a reload).
@@ -948,7 +190,6 @@ onMounted(() => {
 
 onUnmounted(() => {
   document.removeEventListener('keydown', handleGlobalKeyDown)
-  chatStore.removeMessageListener(handleChatStoreMessage)
   unlistenWindowResized?.()
   unlistenWindowResized = null
 })
@@ -1003,50 +244,8 @@ onUnmounted(() => {
       @create="handleCreateServer"
     />
 
-    <CreateChannelModal
-      v-model:visible="showCreateChannelModal"
-      v-model:channel-name="newChannelName"
-      v-model:channel-type="newChannelType"
-      v-model:channel-feed-url="newChannelFeedUrl"
-      :title="createChannelModalTitle"
-      :name-label="createChannelNameLabel"
-      :name-placeholder="createChannelNamePlaceholder"
-      :create-label="createChannelSubmitLabel"
-      :show-type-selector="!creatingCategory"
-      :error-message="createChannelError || chatStore.lastError"
-      @create="handleCreateChannel"
-    />
-
-    <ServerSettingsModal
-      v-model:visible="showServerSettingsModal"
-      v-model:form="serverSettingsForm"
-      :active-section="activeServerSettingsSection"
-      :nav-groups="visibleServerSettingsNavGroups"
-      :save-disabled="serverSettingsSaveDisabled"
-      :save-label="serverSettingsSaveButtonLabel"
-      :has-unsaved-changes="hasServerSettingsChanges"
-      :can-manage-general-settings="canManageServerSettings"
-      :can-manage-storage-settings="canManageStorageSettings"
-      :can-manage-roles="canManageRoles"
-      :s3-test-state="s3ConnectionTestState"
-      :s3-test-message="s3ConnectionTestMessage"
-      :save-message="serverSettingsSaveMessage"
-      :save-error="serverSettingsSaveError"
-      :storage-settings="chatStore.serverStorageSettings"
-      :storage-locked="isServerSettingsStorageLocked"
-      :icon-preview-url="serverIconPreviewUrl"
-      :icon-error="serverIconError"
-      :can-remove-icon="Boolean(serverIconPreviewUrl || chatStore.server?.iconPath)"
-      @toggle-group="toggleServerSettingsGroup"
-      @select-section="selectServerSettingsSection"
-      @test-storage="handleTestStorageConnection"
-      @select-icon="handleServerIconSelected"
-      @remove-icon="handleRemoveServerIcon"
-      @create-role="handleCreateServerRole"
-      @delete-role="handleDeleteServerRole"
-      @move-role="handleMoveServerRole"
-      @save="saveServerSettings"
-    />
+    <ServerSettingsModal v-if="serverSettingsSection !== null" />
+    <UserSettingsModal v-if="userSettingsSection !== null" />
 
     <InviteModal
       v-model:visible="showInviteModal"
@@ -1066,12 +265,6 @@ onUnmounted(() => {
       </button>
       <button class="mt-2 w-full rounded py-2 text-sm text-zinc-300 hover:bg-zinc-800" autofocus @click="webrtcStore.chooseCamera(null)">Cancel</button>
     </dialog>
-
-    <UserSettingsModal
-      v-model:visible="showSettingsPage"
-      v-model:activeSection="activeSettingsSection"
-      v-model:autoConnectLastServer="autoConnectLastServer"
-    />
 
     <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden relative">
       <ServerListSidebar v-show="!isPhone || !contentOpen" :phone-layout="isPhone" @open-create-server="showCreateServerModal = true" />
@@ -1103,18 +296,16 @@ onUnmounted(() => {
         </div>
       </div>
 
-      <RouterView v-if="inMessages" @open-settings="openSettings('general')" />
+      <RouterView v-if="inMessages" @open-settings="openUserSettings()" />
       <ChannelListSidebar v-else
         v-show="!isPhone || !contentOpen"
         :phone-layout="isPhone"
-        :is-admin="isAdmin"
         :can-open-server-settings="canOpenServerSettings"
         :can-manage-channels="canManageChannels"
-        @open-server-settings="canOpenServerSettings ? showServerSettingsModal = true : undefined"
+        @open-server-settings="openServerSettings()"
         @open-invite="showInviteModal = true"
         @remove-server="handleRemoveServer"
-        @open-admin="openSettings(canOpenServerSettings ? 'server' : 'general')"
-        @open-create-channel="openCreateChannelModal"
+        @open-admin="openUserSettings(canOpenServerSettings ? 'server' : 'general')"
         @open-channel="openContent()"
         @reopen-voice="reopenVoiceChannel"
       />
@@ -1136,6 +327,8 @@ onUnmounted(() => {
     </div>
 
     <CameraOrientationDialog />
+    <AppContextMenu />
+    <AppDialogs />
   </div>
 </template>
 

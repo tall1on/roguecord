@@ -404,10 +404,10 @@ export const extractEmbedsFromContent = async (content: string): Promise<Message
   return embeds.filter(embed => embed !== null);
 };
 
-export const withMessageEmbeds = async <T extends Pick<Message, 'content'>>(message: T) => {
+export const withMessageEmbeds = async <T extends Pick<Message, 'content'>>(message: T, allowed = true) => {
   return {
     ...message,
-    embeds: await extractEmbedsFromContent(message.content)
+    embeds: allowed ? await extractEmbedsFromContent(message.content) : []
   };
 };
 

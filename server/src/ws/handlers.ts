@@ -8,6 +8,7 @@ import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
 import { messageHandlers } from './features/messages';
 import { moderationHandlers } from './features/moderation';
+import { overrideHandlers } from './features/overrides';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
@@ -30,6 +31,7 @@ const registry = createRegistry(
   folderHandlers,
   messageHandlers,
   moderationHandlers,
+  overrideHandlers,
   profileHandlers,
   roleHandlers,
   serverSettingsHandlers,
@@ -95,6 +97,6 @@ export const handleClientDisconnect = (client: ClientConnection) => {
 
   // Broadcast to others that this user is offline, only if they have no other active connections
   if (!connectionManager.isUserOnline(client.userId, client)) {
-    void broadcastPresenceUpdate(client.userId);
+    broadcastPresenceUpdate(client.userId).catch((error) => console.error('Could not announce a disconnect:', error));
   }
 };

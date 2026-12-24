@@ -3,6 +3,7 @@ import { computed, ref, shallowReactive, shallowRef, watch, watchEffect } from '
 import { createMediaPublication, type MediaSourceType } from '../utils/mediaPublication';
 import { Device } from 'mediasoup-client';
 import { useChatStore } from './chat';
+import { onServerEvent } from './serverEvents';
 import { useDriveCameraShare } from '../composables/useDriveCameraShare';
 import {
   applyVoiceCameraTrackPreference,
@@ -248,6 +249,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     (channel) => channel.id === activeVoiceChannelId.value && channel.type === 'drive'
   ));
   const lastActiveVoiceChannelId = ref<string | null>(null);
+  const canShareCamera = computed(() => chatStore.canInChannel(activeVoiceChannelId.value, 'stream_video'));
+  const canShareScreen = computed(() => chatStore.canInChannel(activeVoiceChannelId.value, 'share_screen'));
   let voiceRejoinTimer: ReturnType<typeof setTimeout> | null = null;
   let voiceRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let lastVoiceRecoveryAt: number | null = null;
@@ -929,7 +932,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   } = useDriveCameraShare({
     getChannelId: () => activeVoiceChannelId.value,
     isDriveChannel: () => isDriveChannel.value,
-    isChannelSupported: () => Boolean(activeVoiceChannelId.value),
+    isChannelSupported: () => Boolean(activeVoiceChannelId.value) && canShareCamera.value,
     getCaptureConstraints: () => {
       if (isDriveChannel.value) return getDriveCameraCaptureConstraints();
       return getVoiceCameraCaptureConstraints(
@@ -1130,6 +1133,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       return;
     }
     if (screenProducer.value) return;
+    if (!canShareScreen.value) {
+      screenShareError.value = 'You cannot share your screen in this channel.';
+      return;
+    }
 
     const channelId = activeVoiceChannelId.value;
     screenShareError.value = null;
@@ -3596,6 +3603,13 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   // Register listener
   chatStore.addMessageListener(handleMessage);
 
+  // The server has stopped sending what is no longer allowed, so nothing should be captured for it either.
+  onServerEvent('channel_permissions', () => {
+    if (!activeVoiceChannelId.value) return;
+    if (screenProducer.value && !canShareScreen.value) stopScreenShare();
+    if (cameraProducer.value && !canShareCamera.value) stopCameraShare();
+  });
+
   // Keep the screen awake while in a call or waiting to reconnect to one
   const { enable: enableWakeLock, disable: disableWakeLock } = useWakeLock();
   watch([activeVoiceChannelId, lastActiveVoiceChannelId], ([activeId, lastActiveId]) => {
@@ -3644,6 +3658,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   return {
     activeVoiceChannelId,
     isDriveChannel,
+    canShareCamera,
+    canShareScreen,
     voiceParticipants,
     channelParticipants,
     callStartedAt,

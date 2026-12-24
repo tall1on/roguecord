@@ -6,7 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { PrismaClient } from '@prisma/client';
 import { databaseUrl, initializeDatabase } from '../src/database';
+import { DEFAULT_MEMBER_PERMISSIONS } from '../src/permissions';
 import { sqlStore } from '../src/sql';
+
+const migrationCount = readdirSync(join(__dirname, '..', 'prisma', 'migrations')).filter((name) => /^\d/.test(name)).length;
 
 function fixture(t: TestContext, sql?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'roguecord db '));
@@ -75,7 +78,7 @@ test('legacy migration preserves identities, channel history, timestamps and cro
   await client.dm_members.delete({ where: { uid: 'u' } });
   assert.equal(await client.dm_prekeys.count(), 0);
   assert.deepEqual(await client.$queryRaw`PRAGMA foreign_key_check`, []);
-  assert.equal((await client.$queryRaw<unknown[]>`SELECT * FROM _prisma_migrations WHERE finished_at IS NOT NULL`).length, 3);
+  assert.equal((await client.$queryRaw<unknown[]>`SELECT * FROM _prisma_migrations WHERE finished_at IS NOT NULL`).length, migrationCount);
 });
 
 test('invalid legacy data rejects startup and rolls back the complete import', async t => {
@@ -88,4 +91,27 @@ test('invalid legacy data rejects startup and rolls back the complete import', a
     assert.equal(original.prepare('SELECT type FROM channels').get()?.type, 'unsupported');
     assert.deepEqual(original.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name), ['channels']);
   } finally { original.close(); }
+});
+
+test('permissions keep what everybody could do, and later changes survive a restart', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const mod = await client.server_roles.create({ data: { id: 'mod', server_id: (await client.servers.findFirstOrThrow()).id, key: 'custom', name: 'Mod', position: 1,
+    permissions: '["moderate_members","manage_messages"]' } });
+  // As it was before the migration.
+  await client.$executeRaw`UPDATE server_roles SET permissions='[]' WHERE key='all_users'`;
+  await client.$executeRaw`DROP TABLE channel_permission_overrides`;
+  await client.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name='0004_permissions'`;
+  await client.$disconnect();
+  await start();
+  const everyone = () => client.server_roles.findFirstOrThrow({ where: { key: 'all_users' } });
+  assert.deepEqual(JSON.parse((await everyone()).permissions).sort(), [...DEFAULT_MEMBER_PERMISSIONS].sort());
+  assert.deepEqual(JSON.parse((await client.server_roles.findUniqueOrThrow({ where: { id: mod.id } })).permissions),
+    ['kick_members', 'ban_members', 'timeout_members', 'view_member_ips', 'manage_messages']);
+  assert.equal(await client.channel_permission_overrides.count(), 0);
+
+  await client.server_roles.update({ where: { id: (await everyone()).id }, data: { permissions: '["view_channel"]' } });
+  await client.$disconnect();
+  await start();
+  assert.equal((await everyone()).permissions, '["view_channel"]');
 });

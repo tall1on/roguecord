@@ -87,7 +87,7 @@ const handleKickMember = async (
   }
 ) => {
   if (!client.userId) return;
-  const moderationContext = await requireServerPermission(client, 'moderate_members', 'Insufficient permissions');
+  const moderationContext = await requireServerPermission(client, 'kick_members', 'Insufficient permissions');
   if (!moderationContext) {
     return;
   }
@@ -195,7 +195,7 @@ const handleBanMember = async (
   }
 ) => {
   if (!client.userId) return;
-  const moderationContext = await requireServerPermission(client, 'moderate_members', 'Insufficient permissions');
+  const moderationContext = await requireServerPermission(client, 'ban_members', 'Insufficient permissions');
   if (!moderationContext) {
     return;
   }

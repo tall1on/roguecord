@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { useWebRtcStore } from '../../../stores/webrtc'
 import { preset, profiles, type Profile } from '../../../audio/voiceSettings'
 import type { Meter } from '../../../audio/AudioProcessingPipeline'
@@ -46,6 +46,7 @@ function clear() {
 }
 watch([() => store.activeVoiceChannelId, () => store.selectedInputDeviceId, () => store.inputVolume, voice], clear)
 onBeforeUnmount(clear)
+onDeactivated(clear)
 
 async function record() {
   clear()

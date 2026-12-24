@@ -1,4 +1,5 @@
 import type { HandlerMap } from '../registry';
+import { getAccess } from '../../access';
 import { withMessageEmbeds } from '../../messages/embeds';
 import {
   createFolderChannelFile,
@@ -20,7 +21,8 @@ import {
   MAX_UPLOAD_FILE_SIZE_BYTES,
   sanitizeUploadFileName
 } from '../../uploads';
-import { ClientConnection, connectionManager } from '../connectionManager';
+import type { ClientConnection } from '../connectionManager';
+import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermission } from '../shared/channelAccess';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
   createMessageAttachmentRecord,
@@ -29,7 +31,6 @@ import {
   storeFile
 } from '../shared/files';
 import { getResolvedUser } from '../shared/members';
-import { hasResolvedPermission, requireServerPermission } from '../shared/permissionContext';
 import { getStorageRuntimeConfig } from '../shared/storageConfig';
 
 const handleBeginFileUpload = async (
@@ -61,12 +62,15 @@ const handleBeginFileUpload = async (
       return;
     }
 
-    if (!(await requireServerPermission(client, 'manage_folder_files', 'Insufficient permissions to upload files'))) {
+    if (!(await requireChannelPermission(client, channelId, 'manage_folder_files', 'Insufficient permissions to upload files', 'Folder channel not found'))) {
       return;
     }
-  } else if (channel.type !== 'text' && channel.type !== 'rss') {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Message channel not found' } }));
-    return;
+  } else {
+    const problem = channel.type === 'text' || channel.type === 'rss' ? await postingProblem(client.userId, channel, true) : 'Message channel not found';
+    if (problem) {
+      client.ws.send(JSON.stringify({ type: 'error', payload: { message: problem } }));
+      return;
+    }
   }
 
   const extension = getNormalizedFileExtension(originalName);
@@ -186,8 +190,8 @@ const handleCompleteFileUpload = async (
   }
   if (uploads.some((upload) => upload.receivedBytes !== upload.expectedSize)) return sendError('Upload is incomplete');
 
-  if (pendingUpload.kind === 'folder_file' && !(await requireServerPermission(client, 'manage_folder_files', 'Insufficient permissions to upload files'))) {
-    return;
+  if (pendingUpload.kind === 'folder_file' && !(await canInChannel(client.userId, pendingUpload.channelId, 'manage_folder_files'))) {
+    return sendError('Insufficient permissions to upload files');
   }
 
   const stored: Awaited<ReturnType<typeof finalizePendingUpload>>[] = [];
@@ -229,7 +233,7 @@ const handleCompleteFileUpload = async (
       });
       recorded = true;
 
-      connectionManager.broadcastToAuthenticated({
+      await broadcastToChannel(pendingUpload.channelId, {
         type: 'folder_file_uploaded',
         payload: {
           channel_id: pendingUpload.channelId,
@@ -264,14 +268,13 @@ const handleCompleteFileUpload = async (
       throw new Error('User not found');
     }
 
-    if (channel.type === 'rss' && !(await hasResolvedPermission(client.userId, 'send_rss_messages'))) {
-      throw new Error('RSS channels are read-only for your role');
-    }
+    const problem = await postingProblem(client.userId, channel, true);
+    if (problem) throw new Error(problem);
 
     let replyToMessage = null;
     if (replyToMessageId) {
       replyToMessage = await getMessageById(replyToMessageId);
-      if (!replyToMessage || replyToMessage.channel_id !== channelId) {
+      if (!replyToMessage || replyToMessage.channel_id !== channelId || !(await canInChannel(client.userId, channelId, 'read_message_history'))) {
         throw new Error('Reply target not found');
       }
     }
@@ -314,9 +317,9 @@ const handleCompleteFileUpload = async (
             attachments: replyAttachmentMap[replyToMessage.id] || []
           }
         : null
-    });
+    }, (await getAccess()).embedsLinksOf(user, channelId));
 
-    connectionManager.broadcastToAuthenticated({
+    await broadcastToChannel(channelId, {
       type: 'new_message',
       payload: { message: messageWithUser }
     });

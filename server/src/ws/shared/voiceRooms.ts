@@ -1,8 +1,10 @@
 import { type Peer, type Room, rooms } from '../../mediasoup';
+import type { ServerPermission } from '../../permissions';
 import { logVoiceCallEnded } from '../../voice/callTimer';
 import { clearVoiceChannelStats } from '../../voiceAnalytics';
-import { ClientConnection, connectionManager } from '../connectionManager';
+import type { ClientConnection } from '../connectionManager';
 import { driveParticipants } from '../drive';
+import { broadcastToChannel } from './channelAccess';
 
 export type MediaSource = 'mic' | 'screen' | 'screen-audio' | 'camera';
 
@@ -16,6 +18,10 @@ export const normalizeMediaSource = (source: unknown, kind?: unknown): MediaSour
   }
   return kind === 'audio' ? 'mic' : 'camera';
 };
+
+/** What a member needs to send this. */
+export const mediaPermission = (source: MediaSource): ServerPermission =>
+  source === 'mic' ? 'speak' : source === 'camera' ? 'stream_video' : 'share_screen';
 
 export const closeRouterSafely = (room: Room) => {
   try {
@@ -64,7 +70,7 @@ export const cleanupRoomIfEmpty = (channelId: string, room: Room): boolean => {
   closeRouterSafely(room);
   if (rooms.get(channelId) === room) rooms.delete(channelId);
   clearVoiceChannelStats(channelId);
-  connectionManager.broadcastToAuthenticated({
+  void broadcastToChannel(channelId, {
     type: 'voice_call_ended',
     payload: { channel_id: channelId }
   });

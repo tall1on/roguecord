@@ -197,6 +197,11 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
     getLastIps: async () => new Map(),
     deleteChannel: async () => []
   } } as NodeModule;
+  const accessPath = require.resolve('../src/access');
+  const access = { can: () => true, channel: () => ({}) };
+  require.cache[accessPath] = { id: accessPath, filename: accessPath, loaded: true, exports: {
+    currentAccess: () => access, getAccess: async () => access, onAccessChanged: () => {}, invalidateAccess: () => {}
+  } } as NodeModule;
   const dbPath = require.resolve('../src/db');
   const leaderboardRows = [
     {

@@ -33,6 +33,19 @@ model categories {
   channels channels[]
 }
 
+model channel_permission_overrides {
+  target_type  String
+  target_id    String
+  subject_type String
+  subject_id   String
+  allow        String    @default("[]")
+  deny         String    @default("[]")
+  updated_at   DateTime? @default(now())
+
+  @@id([target_type, target_id, subject_type, subject_id])
+  @@index([subject_type, subject_id], map: "idx_channel_permission_overrides_subject")
+}
+
 model channel_read_states {
   user_id                      String
   channel_id                   String

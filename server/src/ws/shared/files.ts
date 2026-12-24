@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { createMessageAttachment, getMessageAttachments } from '../../models';
+import { signFilePath } from '../../storage/fileSignature';
 import { resolveSafeStoredFilePath } from '../../storage/localFiles';
 import { createPresignedReadUrlForS3, deleteFileFromS3, type S3StorageConfig } from '../../storage/s3Storage';
 import { StorageBusyError, withStorageWrite } from '../../storage/storageGate';
@@ -36,7 +37,7 @@ const buildStoredFileUrl = (storageProvider: 'data_dir' | 's3', channelId: strin
   if (storageProvider === 's3' && storageKey) {
     return null;
   }
-  return `/files/${encodeURIComponent(channelId)}/${encodeURIComponent(storageName)}`;
+  return signFilePath(`/files/${encodeURIComponent(channelId)}/${encodeURIComponent(storageName)}`);
 };
 
 export const buildAttachmentReadUrl = async (input: {

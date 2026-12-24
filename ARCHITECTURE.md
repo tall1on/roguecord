@@ -4,34 +4,54 @@ This document outlines the architecture for RogueCord, a Discord clone monorepo 
 
 ## 1. Project Structure Overview
 
-The repository is structured as a monorepo containing both the client and server applications.
+The repository is a monorepo with the client and the server. [README.md](README.md#repository-structure) lists the folders. Both sides are split by feature:
 
 ```text
-roguecord/
-├── client/                 # Vue.js + Vite frontend
-│   ├── src/
-│   │   ├── assets/         # Static assets (images, global styles)
-│   │   ├── components/     # Reusable UI components (Sidebar, ServerIcon, ChatMessage)
-│   │   ├── views/          # Main application views (MainLayout, ServerView)
-│   │   ├── stores/         # State management (Pinia) for Users, Servers, Channels
-│   │   ├── webrtc/         # Mediasoup client logic and WebRTC managers
-│   │   ├── ws/             # WebSocket client wrapper
-│   │   └── App.vue         # Root Vue component
-│   ├── index.html
-│   ├── package.json
-│   └── vite.config.ts
-├── server/                 # Node.js native HTTPS server
-│   ├── src/
-│   │   ├── db/             # SQLite database setup, migrations, and queries
-│   │   ├── ws/             # WebSocket server and event handlers
-│   │   ├── webrtc/         # Mediasoup server logic (routers, transports, producers, consumers)
-│   │   ├── http/           # Native HTTPS request handlers (static files, basic API)
-│   │   └── index.ts        # Entry point, HTTPS server setup
-│   ├── certs/              # SSL/TLS certificates for HTTPS/WebRTC
-│   ├── package.json
-│   └── tsconfig.json
-└── ARCHITECTURE.md         # This file
+server/src/
+├── permissions.ts          # All rights and how they combine. No imports, because the client uses the same file
+├── access.ts               # Who may do what where: a snapshot that is rebuilt after changes
+├── models/                 # Database access, one file per topic, exported together from models/index.ts
+└── ws/
+    ├── handlers.ts         # Dispatcher: message type -> handler
+    ├── features/           # One file per feature, each exports a HandlerMap
+    └── shared/             # Helpers that several features use (channelAccess, files, voiceRooms, ...)
+
+client/src/
+├── features/               # Hooks each feature into the app; index.ts starts them once
+├── stores/                 # Pinia stores. chat.ts is assembled from the parts in stores/chat/
+├── ui/                     # State of menus, dialogs and settings windows
+├── components/
+│   ├── chat/               # Message list, message, composer, folder channels
+│   ├── dialogs/            # Opened with openDialog()
+│   ├── layout/             # Sidebars and the frames of the settings windows
+│   ├── settings/           # userSections.ts and serverSections.ts list the pages in user/ and server/
+│   ├── ui/                 # DialogFrame, AppDialogs, AppContextMenu
+│   └── voice/, drive/
+├── utils/, workers/        # Pure logic, and the web workers that run it
+└── views/, layouts/
 ```
+
+### Adding a feature
+
+**Server**
+1. Data: a new folder in `prisma/migrations/` with the next number, the same change in `prisma/schema.prisma`, and queries in `models/`. Existing databases are migrated on start, so a migration must also be right for old data. `tests/database.test.ts` checks the number of migrations.
+2. Messages: a new file in `ws/features/` exporting a `HandlerMap`, and one line in `ws/handlers.ts`.
+3. Rights: check them in the handler with `requireServerPermission` or `requireChannelPermission`. Never trust the client.
+4. Sending: `broadcastToChannel` for everything that belongs to a channel, so that nobody hears of channels they cannot see. `connectionManager.broadcastToAuthenticated` is only for what every member may know.
+5. Tests: `tests/harness.ts` starts a real server with an empty database.
+
+**Client**
+1. `onServerEvent(type, handler)` from `stores/serverEvents.ts` receives server messages in a store of its own; `onServerReset` clears that store when the app leaves the server. `chatStore.request(type, payload, matcher)` waits for an answer and rejects with the error of the server.
+2. `features/<name>.ts` exports a start function, called from `features/index.ts`. It adds menu entries with `addMenuSection(kind, …)`.
+3. Dialogs: a component with `DialogFrame`, opened with `openDialog(component, props)`. Settings pages: one entry in `userSections.ts` or `serverSections.ts`.
+4. Show only what is allowed: `chatStore.canInChannel(channelId, permission)`, `chatStore.canInCategory(categoryId, permission)`, `chatStore.currentUserHasPermission(permission)`.
+5. Load pages and dialogs with a dynamic `import()`, and move heavy calculations to a worker.
+
+### Permissions
+
+A role allows a set of rights. Rights marked with `channel: true` in `SERVER_PERMISSION_METADATA` can be allowed or denied again for a category and for a single channel, for a role or for one member. They apply in this order, and later ones win: all roles together, the category, the channel. Within a category or channel: `all_users`, then the other roles (an allow beats a deny), then the member. Admins can do everything. Without `view_channel` nothing else in a channel is allowed, and to that member the channel does not exist.
+
+`access.ts` keeps this calculated for all members. Whatever changes roles, overrides, channels or categories calls `invalidateAccess()`; `syncAccess()` then sends each client what appeared, changed or disappeared for them.
 
 ## 2. Database Schema (SQLite)
 

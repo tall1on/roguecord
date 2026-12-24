@@ -91,7 +91,7 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 | Presence &amp; profiles | Presence status plus custom status emoji and status text; editable usernames. |
 | User avatars | PNG/JPG/GIF avatar upload (≤10 MB), stored locally or in S3 and served via a local route or pre-signed URL; legacy data-URL avatars are backfilled on boot. |
 | Server identity &amp; settings | Single server per instance with editable title, icon (≤2 MB), rules channel, and welcome channel; a welcome message is posted on first join. |
-| Roles &amp; permissions | Custom server roles with color and position-based hierarchy, eight granular permissions across Administration / Moderation / Content, built-in `admin` and `all_users` roles, role create/edit/delete/reorder, and member role assignment with hierarchy enforcement (shared client/server logic). |
+| Roles &amp; permissions | Custom server roles with color and position-based hierarchy, granular permissions across Administration / Moderation / Channels &amp; messages / Voice, allow/deny overrides per category and channel for roles and single members (enforced by the server for lists, history, live events, uploads, files and voice), built-in `admin` and `all_users` roles, role create/edit/delete/reorder, and member role assignment with hierarchy enforcement (shared client/server logic). |
 | Moderation | Kick and ban by identity (public key) and/or IP, optional message-history purge, ban-rule matching at authentication, and offline enforcement applied on the target's next reconnect. |
 | Folder channels | File-storage channels with list/upload/download/delete and extension + size restrictions; local or S3 storage. |
 | RSS channels | Background polling of RSS/Atom feeds with content-fingerprint de-duplication; new items are posted as an RSS bot user. |
@@ -108,7 +108,7 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 
 ## Architecture
 
-RogueCord runs as a single, self-contained server instance per community. The client and server communicate primarily over a **WebSocket JSON message protocol** — almost every app action (authentication, channels, messages, reactions, uploads, roles, moderation, voice signaling, and storage settings) is a message type dispatched in [`handleMessage()`](server/src/ws/handlers.ts:1737). The same listener also serves binary assets (server icons, avatars, attachments, folder files, and emoji SVGs) over HTTP with range-request support.
+RogueCord runs as a single, self-contained server instance per community. The client and server communicate primarily over a **WebSocket JSON message protocol** — almost every app action (authentication, channels, messages, reactions, uploads, roles, moderation, voice signaling, and storage settings) is a message type dispatched in [`handleMessage()`](server/src/ws/handlers.ts). The same listener also serves binary assets (server icons, avatars, attachments, folder files, and emoji SVGs) over HTTP with range-request support.
 
 Real-time voice and screen sharing run through a **Mediasoup SFU** ([`mediasoup.ts`](server/src/mediasoup.ts:1)), and all persistent state lives in a **self-migrating SQLite database** ([`db.ts`](server/src/db.ts:1)).
 
@@ -141,7 +141,8 @@ For a deeper component-level breakdown, see [`ARCHITECTURE.md`](ARCHITECTURE.md)
 roguecord/
 ├─ client/                      # Vue 3 + Vite + TypeScript frontend, packaged as a Tauri desktop app
 │  ├─ src/
-│  │  ├─ components/            # Chat, layout sidebars, and modals (server/user settings, roles, storage)
+│  │  ├─ components/            # Chat, sidebars, dialogs, settings pages, voice
+│  │  ├─ features/              # Hooks each feature into the app (menus, listeners)
 │  │  ├─ layouts/              # App shell / main layout
 │  │  ├─ stores/               # Pinia stores (chat, webrtc, ...)
 │  │  ├─ utils/                # Shared helpers (e.g. serverPermissions.ts)
@@ -154,10 +155,11 @@ roguecord/
 │  │  ├─ index.ts              # HTTP + WebSocket bootstrap and static/media file serving
 │  │  ├─ db.ts                 # SQLite connection + self-migrating schema bootstrap
 │  │  ├─ models/               # Data access + domain queries
-│  │  ├─ ws/                   # Connection manager + message handlers
+│  │  ├─ ws/                   # Connection manager, message dispatcher, one handler file per feature
 │  │  ├─ messages/             # Message link/media embeds
 │  │  ├─ storage/              # S3 and user-avatar storage backends
-│  │  ├─ permissions.ts        # Shared roles/permissions logic
+│  │  ├─ permissions.ts        # Roles/permissions logic, shared with the client
+│  │  ├─ access.ts             # What each member may do in each channel
 │  │  ├─ mediasoup.ts          # Mediasoup worker/router/transport logic
 │  │  ├─ rssPolling.ts         # RSS/Atom polling service
 │  │  ├─ rssDedup.ts           # RSS de-duplication helpers

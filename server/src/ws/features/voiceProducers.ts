@@ -1,3 +1,4 @@
+import type { Producer } from 'mediasoup/types';
 import type { HandlerMap } from '../registry';
 import { createWebRtcTransport, type Peer, type Room, rooms } from '../../mediasoup';
 import { getClientIceConfig } from '../../turn';
@@ -6,7 +7,8 @@ import { sanitizeSimulcastVideoInfo } from '../../videoLayers';
 import { ClientConnection, connectionManager } from '../connectionManager';
 import { trackRecordings } from '../driveTrackRecordingsRuntime';
 import { driveTracksStore } from '../driveTracks';
-import { isRoomPeerOwned, type MediaSource, normalizeMediaSource } from '../shared/voiceRooms';
+import { broadcastToChannel, canInChannel } from '../shared/channelAccess';
+import { isRoomPeerOwned, mediaPermission, type MediaSource, normalizeMediaSource } from '../shared/voiceRooms';
 import { reconcileProducerActiveLayers } from './voiceConsumers';
 
 const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { channel_id: string, direction: 'send' | 'recv', rtpCapabilities?: unknown }) => {
@@ -213,6 +215,11 @@ const handleMediaInterest = async (client: ClientConnection, type: string, paylo
     setViewer(room, owner, source, peer, payload.enabled === true, transport_id);
     return;
   }
+  // Without speaking rights the microphone is still offered, but stays paused.
+  if (payload.available === true && source !== 'mic' && !(await canInChannel(peer.id, channel_id, mediaPermission(source)))) {
+    return sendProduceError(client, payload, source, 'You cannot share this in this channel');
+  }
+  if (!isRoomPeerOwned(room, client, peer)) return;
   peer.offers ??= new Map();
   if (payload.available === true) {
     if (peer.transportDirections.get(transport_id) !== 'send' || peer.offers.has(source)) return;
@@ -228,6 +235,13 @@ const handleMediaInterest = async (client: ClientConnection, type: string, paylo
     const runs = await driveTracksStore.getActiveRuns(channel_id, peer.id).catch(() => []);
     if (isRoomPeerOwned(room, client, peer)) trackRecordings.sync(channel_id, peer.id, runs);
   }
+};
+
+const sendProduceError = (client: ClientConnection, payload: { channel_id: string; request_id?: string; kind?: unknown }, source: MediaSource, message: string) => {
+  if (client.ws.readyState !== 1) return;
+  client.ws.send(JSON.stringify({ type: 'webrtc_error', payload: {
+    channel_id: payload.channel_id, stage: 'produce', kind: payload.kind, source, request_id: payload.request_id ?? null, message
+  } }));
 };
 
 const handleProduce = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, kind: any, rtpParameters: any, source?: MediaSource, simulcast?: unknown, request_id?: string, offer_id?: string }) => {
@@ -270,6 +284,9 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     client.ws.send(JSON.stringify({ type: 'webrtc_error', payload: { channel_id, stage: 'produce', request_id, message: 'No active subscription' } }));
     return;
   }
+  const mayShare = async () => normalizedSource === 'mic' || canInChannel(peer.id, channel_id, mediaPermission(normalizedSource));
+  if (!(await mayShare())) return sendProduceError(client, payload, normalizedSource, 'You cannot share this in this channel');
+  if (!isRoomPeerOwned(room, client, peer)) return;
   let producer;
   try {
     producer = await transport.produce({
@@ -351,7 +368,12 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
   // Voice mute/deafen flags should only gate microphone producers.
   // Screen-share audio must continue to flow so viewers can hear shared system audio,
   // and screen/camera video must not be paused by voice-state flags.
-  if (normalizedSource === 'mic' && (peer.isMuted || peer.isDeafened) && typeof producer.pause === 'function') {
+  if (!(await mayShare())) {
+    cleanupProduced();
+    return sendProduceError(client, payload, normalizedSource, 'You cannot share this in this channel');
+  }
+  const maySpeak = normalizedSource !== 'mic' || await canInChannel(peer.id, channel_id, 'speak');
+  if (normalizedSource === 'mic' && (peer.isMuted || peer.isDeafened || !maySpeak) && typeof producer.pause === 'function') {
     try {
       await producer.pause();
     } catch (error) {
@@ -449,34 +471,49 @@ const handleCloseProducer = async (client: ClientConnection, payload: { channel_
   const producer = peer.producers.get(producer_id);
   if (!producer) return;
 
-  const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
-  const source: MediaSource = normalizeMediaSource(producerSource, producer.kind);
+  const source = normalizeMediaSource(producer.appData?.source, producer.kind);
+  closeProducer(room, peer, producer, source);
+  if (!producer.appData?.offerId && source === 'camera') await syncCameraRecording(room, peer);
+};
 
-
+const closeProducer = (room: Room, peer: Peer, producer: Producer, source: MediaSource) => {
   try {
     if (typeof producer.close === 'function') producer.close();
   } catch (error) {
-    console.warn('[WebRTC][server][producer] producer.close failed', { channel_id, producer_id, error });
+    console.warn('[WebRTC][server][producer] producer.close failed', { channel_id: room.id, producer_id: producer.id, error });
   }
-  peer.producers.delete(producer_id);
+  peer.producers.delete(producer.id);
 
-  connectionManager.broadcastToAuthenticated({
+  void broadcastToChannel(room.id, {
     type: 'producer_closed',
     payload: {
-      channel_id,
-      producer_id,
-      user_id: client.userId,
+      channel_id: room.id,
+      producer_id: producer.id,
+      user_id: peer.id,
       kind: producer.kind,
       source
     }
   });
+};
 
-  if (!producer.appData?.offerId && source === 'camera' && room.type === 'drive') {
-    // Turning the camera off ends any in-progress recording for this driver's active run.
-    const runs = await driveTracksStore.getActiveRuns(channel_id, client.userId).catch(() => []);
-    if (!isRoomPeerOwned(room, client, peer)) return;
-    trackRecordings.sync(channel_id, client.userId, runs);
+/** Turning the camera off ends any in-progress recording for this driver's active run. */
+const syncCameraRecording = async (room: Room, peer: Peer) => {
+  if (room.type !== 'drive') return;
+  const runs = await driveTracksStore.getActiveRuns(room.id, peer.id).catch(() => []);
+  if (room.peers.get(peer.id) === peer) trackRecordings.sync(room.id, peer.id, runs);
+};
+
+/** Ends a stream for everybody, because its owner may not send it anymore. */
+export const withdrawMedia = async (room: Room, peer: Peer, source: MediaSource) => {
+  const producers = [...peer.producers.values()].filter((producer) => normalizeMediaSource(producer.appData?.source, producer.kind) === source);
+  const offer = peer.offers?.get(source);
+  if (!producers.length && !offer) return;
+  peer.offers?.delete(source);
+  for (const producer of producers) closeProducer(room, peer, producer, source);
+  if (offer) {
+    for (const viewer of room.peers.values()) if (viewer !== peer) sendOffer(room, peer, viewer, source, offer.id, false);
   }
+  if (source === 'camera') await syncCameraRecording(room, peer);
 };
 
 const handleUpdateProducerSimulcast = (

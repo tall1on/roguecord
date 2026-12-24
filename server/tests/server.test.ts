@@ -1,74 +1,21 @@
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { after, before, test } from 'node:test';
+import { before, test } from 'node:test';
 import { ml_dsa87 } from '@noble/post-quantum/ml-dsa.js';
 import type { Room } from '../src/mediasoup';
-import type { ClientConnection } from '../src/ws/connectionManager';
+import { startServer, type TestServer } from './harness';
 
-const directory = mkdtempSync(join(tmpdir(), 'roguecord-server-'));
-let database: typeof import('../src/db');
-let models: typeof import('../src/models');
-let handlers: typeof import('../src/ws/handlers');
-let rooms: Map<string, Room>;
-let connectionManager: typeof import('../src/ws/connectionManager').connectionManager;
 let clientAddress: typeof import('../src/clientAddress').clientAddress;
-let serverId = '';
+let directory: TestServer['directory'], database: TestServer['database'], models: TestServer['models'], rooms: TestServer['rooms'], serverId: string;
+let member: TestServer['member'], grant: TestServer['grant'], channel: TestServer['channel'], upload: TestServer['upload'];
 
 before(async () => {
-  process.env.ROGUECORD_DATA_DIR = directory;
-  database = require('../src/db');
-  await database.databaseReady();
-  models = require('../src/models');
-  handlers = require('../src/ws/handlers');
-  ({ rooms } = require('../src/mediasoup'));
-  ({ connectionManager } = require('../src/ws/connectionManager'));
+  ({ directory, database, models, rooms, serverId, member, grant, channel, upload } = await startServer());
   process.env.TRUSTED_PROXIES = '10.0.0.0/8, fd00::/8, nonsense';
   ({ clientAddress } = require('../src/clientAddress'));
-  serverId = (await models.getServer())!.id;
 });
-after(async () => {
-  await database.prisma.$disconnect();
-  rmSync(directory, { recursive: true, force: true });
-});
-
-function connect(ip = '192.0.2.1') {
-  const messages: any[] = [];
-  const client = connectionManager.addClient({
-    readyState: 1, send: (text: string) => messages.push(JSON.parse(text)), close() { this.readyState = 3; }
-  } as any, ip) as ClientConnection;
-  return {
-    client, messages,
-    send: (type: string, payload: unknown) => handlers.handleMessage(client, JSON.stringify({ type, payload })),
-    last: (type: string) => messages.filter(message => message.type === type).at(-1)?.payload,
-    leave: () => handlers.handleClientDisconnect(client)
-  };
-}
-/** Signs in, which creates the account. */
-async function member(name: string, ip?: string, pair = ml_dsa87.keygen()) {
-  const key = 'ml-dsa-87:' + Buffer.from(pair.publicKey).toString('base64');
-  const c = connect(ip);
-  await c.send('auth:request', { username: name, publicKey: key });
-  const { challenge, serverId: id } = c.messages.at(-1).payload;
-  const text = JSON.stringify(['roguecord:auth:v2', 'chat.example', id, challenge, key]);
-  await c.send('auth:response', { host: 'chat.example', signature: Buffer.from(ml_dsa87.sign(Buffer.from(text), pair.secretKey)).toString('hex') });
-  assert.ok(c.last('authenticated'), JSON.stringify(c.messages.at(-1)));
-  return { ...c, id: c.client.userId!, pair };
-}
-const grant = async (userId: string, permissions: string[]) => {
-  const role = await models.createServerRole({ serverId, name: permissions.join(), color: null, permissions });
-  await models.setUserServerRoles(serverId, userId, [role.id]);
-};
-const channel = (type: 'text' | 'voice' | 'folder' = 'text') => models.createChannel(null, `c-${crypto.randomUUID()}`, type);
-
-async function upload(c: ReturnType<typeof connect>, channelId: string, name: string, text: string, kind = 'message_attachment') {
-  await c.send('begin_file_upload', { kind, channel_id: channelId, file_name: name, size_bytes: text.length });
-  const id = c.last('file_upload_ready').upload_id as string;
-  await c.send('upload_file_chunk', { upload_id: id, offset: 0, data_base64: Buffer.from(text).toString('base64') });
-  return id;
-}
 
 test('IP addresses reach moderators only', async () => {
   const pair = ml_dsa87.keygen();

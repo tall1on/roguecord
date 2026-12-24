@@ -2,6 +2,7 @@ import type { HandlerMap } from '../registry';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { getAccess } from '../../access';
 import { withMessageEmbeds } from '../../messages/embeds';
 import {
   createMessage,
@@ -20,7 +21,8 @@ import {
 import { getHighestRolePosition } from '../../permissions';
 import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../../storage/localFiles';
 import { buildS3StorageKey, uploadFileToS3 } from '../../storage/s3Storage';
-import { ClientConnection, connectionManager } from '../connectionManager';
+import type { ClientConnection } from '../connectionManager';
+import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermission } from '../shared/channelAccess';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
   buildAttachmentReadUrl,
@@ -32,7 +34,7 @@ import {
   storeFile
 } from '../shared/files';
 import { getResolvedUser } from '../shared/members';
-import { hasResolvedPermission, requireServerPermission } from '../shared/permissionContext';
+import { getPermissionContext } from '../shared/permissionContext';
 import { getStorageRuntimeConfig } from '../shared/storageConfig';
 
 const MESSAGE_PAGE_SIZE = 25;
@@ -56,8 +58,9 @@ const handleGetMessages = async (
     : undefined;
   const isOlderPageRequest = Boolean(before);
 
-  // Ideally verify user has access to this channel's server
-  const page = await getChannelMessages(channel_id, MESSAGE_PAGE_SIZE, before);
+  const access = await getAccess();
+  const readable = access.can(client.userId, channel_id, 'read_message_history');
+  const page = readable ? await getChannelMessages(channel_id, MESSAGE_PAGE_SIZE, before) : { messages: [], hasMore: false };
   const messagesWithAttachments = await enrichMessageAttachmentsForClient(page.messages);
   const oldestMessage = page.messages[0];
 
@@ -67,6 +70,7 @@ const handleGetMessages = async (
       channel_id,
       messages: messagesWithAttachments,
       has_more: page.hasMore,
+      history_hidden: !readable,
       page_size: MESSAGE_PAGE_SIZE,
       is_older_page: isOlderPageRequest,
       request_before_created_at: beforeCreatedAt || null,
@@ -87,8 +91,9 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
   if (!channel_id || (!content && attachments.length === 0)) return;
 
   const channel = await getChannelById(channel_id);
-  if (!channel) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Channel not found' } }));
+  const problem = channel ? await postingProblem(client.userId, channel, attachments.length > 0) : 'Channel not found';
+  if (problem) {
+    client.ws.send(JSON.stringify({ type: 'error', payload: { message: problem } }));
     return;
   }
 
@@ -98,15 +103,10 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     return;
   }
 
-  if (channel.type === 'rss' && !(await hasResolvedPermission(client.userId, 'send_rss_messages'))) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'RSS channels are read-only for your role' } }));
-    return;
-  }
-
   let replyToMessage = null;
   if (replyToMessageId) {
     replyToMessage = await getMessageById(replyToMessageId);
-    if (!replyToMessage || replyToMessage.channel_id !== channel_id) {
+    if (!replyToMessage || replyToMessage.channel_id !== channel_id || !(await canInChannel(client.userId, channel_id, 'read_message_history'))) {
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Reply target not found' } }));
       return;
     }
@@ -210,11 +210,9 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
           attachments: replyAttachmentMap[replyToMessage.id] || []
         }
       : null
-  });
+  }, (await getAccess()).embedsLinksOf(user, channel_id));
 
-  // Broadcast to all authenticated users (for simplicity, as requested)
-  // A better approach would be to broadcast only to users in the server
-  connectionManager.broadcastToAuthenticated({
+  await broadcastToChannel(channel_id, {
     type: 'new_message',
     payload: { message: messageWithUser }
   });
@@ -251,10 +249,15 @@ const handleToggleMessageReaction = async (
     return;
   }
 
-  await toggleMessageReaction(messageId, client.userId, emoji);
+  // Taking back an own reaction is always possible.
+  const { userId } = client;
+  const isOwn = (await getMessageReactionSummary(messageId)).some((reaction) => reaction.emoji === emoji && reaction.user_ids.includes(userId));
+  if (!(await requireChannelPermission(client, channelId, isOwn ? 'view_channel' : 'add_reactions', 'You cannot add reactions in this channel', 'Message channel not found'))) return;
+
+  await toggleMessageReaction(messageId, userId, emoji);
   const reactions = await getMessageReactionSummary(messageId);
 
-  connectionManager.broadcastToAuthenticated({
+  await broadcastToChannel(channelId, {
     type: 'message_reactions_updated',
     payload: {
       channel_id: channelId,
@@ -298,11 +301,11 @@ const handleDeleteMessage = async (
     return;
   }
 
-  if (message.user_id !== client.userId) {
-    const permissionContext = await requireServerPermission(client, 'manage_messages', 'Insufficient permissions to delete message');
-    if (!permissionContext) {
-      return;
-    }
+  const isAuthor = message.user_id === client.userId;
+  if (!(await requireChannelPermission(client, channelId, isAuthor ? 'view_channel' : 'manage_messages', 'Insufficient permissions to delete message', 'Message channel not found'))) return;
+  if (!isAuthor) {
+    const permissionContext = await getPermissionContext(client.userId);
+    if (!permissionContext) return;
 
     const messageAuthor = await getUserById(message.user_id);
     const messageAuthorRoles = messageAuthor
@@ -336,7 +339,7 @@ const handleDeleteMessage = async (
     return;
   }
 
-  connectionManager.broadcastToAuthenticated({
+  await broadcastToChannel(channelId, {
     type: 'message_deleted',
     payload: {
       channel_id: channelId,

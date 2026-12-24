@@ -1,4 +1,5 @@
 import type { HandlerMap } from '../registry';
+import type { AccessSnapshot } from '../../access';
 import { getOrCreateRoom, getPeer, type Peer, type Room, rooms } from '../../mediasoup';
 import { getChannelById, getUserById } from '../../models';
 import {
@@ -11,6 +12,7 @@ import { ClientConnection, connectionManager } from '../connectionManager';
 import { driveParticipants } from '../drive';
 import { trackRecordings } from '../driveTrackRecordingsRuntime';
 import { broadcastActiveRuns, driveTracksStore, endDriveTrackRun } from '../driveTracks';
+import { broadcastToChannel, canInChannel, requireChannelPermission } from '../shared/channelAccess';
 import { getResolvedUser } from '../shared/members';
 import {
   beginPendingRoomJoin,
@@ -18,10 +20,11 @@ import {
   endPendingRoomJoin,
   getPendingRoomJoinCount,
   isRoomPeerOwned,
-  type MediaSource,
+  mediaPermission,
   normalizeMediaSource
 } from '../shared/voiceRooms';
 import { reconcileAllProducerActiveLayers } from './voiceConsumers';
+import { withdrawMedia } from './voiceProducers';
 
 const handleJoinVoiceChannel = async (
   client: ClientConnection,
@@ -53,6 +56,8 @@ const handleJoinVoiceChannel = async (
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Voice or drive channel not found' } }));
       return;
     }
+    if (!(await requireChannelPermission(client, channel_id, 'connect', 'You cannot join this channel', 'Voice or drive channel not found'))) return;
+    if (!isWanted()) return;
 
     // Keep the room alive while a join is still acquiring it, so a concurrent leave/abort
     // cannot close the router out from under this join.
@@ -87,7 +92,7 @@ const handleJoinVoiceChannel = async (
         room.peers.delete(userId);
         reconcileAllProducerActiveLayers(room);
         removeVoiceClientStats(channel_id, userId);
-        connectionManager.broadcastToAuthenticated({
+        void broadcastToChannel(channel_id, {
           type: 'user_left_voice',
           payload: { channel_id, user_id: userId }
         });
@@ -101,7 +106,13 @@ const handleJoinVoiceChannel = async (
 
       // Re-validate after room acquisition in case the channel was deleted or changed while creating the router.
       const currentChannel = await getChannelById(channel_id);
+      const mayConnect = await canInChannel(userId, channel_id, 'connect');
       if (!isWanted()) {
+        abortJoin();
+        return;
+      }
+      if (currentChannel && !mayConnect) {
+        client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'You cannot join this channel' } }));
         abortJoin();
         return;
       }
@@ -198,8 +209,7 @@ const handleJoinVoiceChannel = async (
         callJustStarted = true;
       }
 
-      // Notify all authenticated users
-      connectionManager.broadcastToAuthenticated({
+          void broadcastToChannel(channel_id, {
         type: 'user_joined_voice',
         payload: {
           channel_id,
@@ -208,7 +218,7 @@ const handleJoinVoiceChannel = async (
       });
 
       if (callJustStarted) {
-        connectionManager.broadcastToAuthenticated({
+        void broadcastToChannel(channel_id, {
           type: 'voice_call_started',
           payload: { channel_id, started_at: room.callStartedAt }
         });
@@ -295,8 +305,7 @@ const leaveVoiceRoom = (client: ClientConnection, payload: { channel_id: string 
   }
   removeVoiceClientStats(channel_id, client.userId);
 
-  // Notify all authenticated users
-  connectionManager.broadcastToAuthenticated({
+  void broadcastToChannel(channel_id, {
     type: 'user_left_voice',
     payload: { channel_id, user_id: client.userId }
   });
@@ -389,6 +398,38 @@ const handleGetVoiceRoomAnalytics = async (client: ClientConnection, payload: { 
   }
 };
 
+/** Pauses the microphone of somebody who is muted, deafened or may not speak, and resumes it when none of these applies. */
+export const updateMicrophone = async (room: Room, peer: Peer) => {
+  for (const producer of [...peer.producers.values()]) {
+    // Pausing screen/camera producers causes remote video frame freeze/black screen.
+    if (normalizeMediaSource(producer.appData?.source, producer.kind) !== 'mic') continue;
+    const maySpeak = await canInChannel(peer.id, room.id, 'speak');
+    if (peer.isMuted || peer.isDeafened || !maySpeak) {
+      if (producer.paused !== true && typeof producer.pause === 'function') await producer.pause();
+    } else if (producer.paused !== false && typeof producer.resume === 'function') await producer.resume();
+  }
+};
+
+/** Ends calls and streams of people who may no longer take part in them. */
+export const enforceVoiceAccess = async (access: AccessSnapshot) => {
+  for (const [channel_id, room] of [...rooms]) {
+    if (!access.channel(channel_id)) continue;
+    for (const peer of [...room.peers.values()]) {
+      const client = peer.ownerClient;
+      if (client && !access.can(peer.id, channel_id, 'connect')) {
+        leaveVoiceRoom(client, { channel_id });
+        // Clients leave the call on this message. The reason is for those that can show it.
+        if (client.ws.readyState === 1) client.ws.send(JSON.stringify({ type: 'voice_session_taken_over', payload: { channel_id, reason: 'no_access' } }));
+        continue;
+      }
+      for (const source of ['camera', 'screen', 'screen-audio'] as const) {
+        if (!access.can(peer.id, channel_id, mediaPermission(source))) await withdrawMedia(room, peer, source);
+      }
+      await updateMicrophone(room, peer);
+    }
+  }
+};
+
 const handleVoiceStateUpdate = async (client: ClientConnection, payload: { channel_id: string, isMuted: boolean, isDeafened: boolean, request_id?: string }) => {
   if (!client.userId) return;
   const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
@@ -418,28 +459,10 @@ const handleVoiceStateUpdate = async (client: ClientConnection, payload: { chann
   peer.isMuted = isMuted;
   peer.isDeafened = isDeafened;
 
-  for (const producer of peer.producers.values()) {
-    const producerSource = (producer.appData as { source?: unknown } | undefined)?.source;
-    const source: MediaSource = normalizeMediaSource(producerSource, producer.kind);
+  await updateMicrophone(room, peer);
+  if (!isRoomPeerOwned(room, client, peer)) return;
 
-    // Mute/deafen state must only gate microphone producers.
-    // Pausing screen/camera producers causes remote video frame freeze/black screen.
-    if (source !== 'mic') {
-      continue;
-    }
-
-    if (isMuted || isDeafened) {
-      if (typeof producer.pause !== 'function') continue;
-      await producer.pause();
-    } else {
-      if (typeof producer.resume !== 'function') continue;
-      await producer.resume();
-    }
-    if (!isRoomPeerOwned(room, client, peer)) return;
-  }
-
-  // Broadcast to all authenticated users
-  connectionManager.broadcastToAuthenticated({
+  void broadcastToChannel(channel_id, {
     type: 'voice_state_updated',
     payload: {
       channel_id,
