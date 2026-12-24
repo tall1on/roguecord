@@ -28,7 +28,7 @@ export function broadcastToChannel(channelId: string, message: object): Promise<
   return turn;
 }
 
-const sendError = (client: ClientConnection, message: string) => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
+export const sendError = (client: ClientConnection, message: string) => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
 
 export const canInChannel = async (userId: string | undefined, channelId: string, permission: ServerPermission): Promise<boolean> =>
   (await getAccess()).can(userId, channelId, permission);

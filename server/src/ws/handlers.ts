@@ -6,12 +6,17 @@ import { channelHandlers } from './features/channels';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
+import { messageCleanupHandlers } from './features/messageCleanup';
+import { messageEditingHandlers } from './features/messageEditing';
+import { messagePinHandlers } from './features/messagePins';
 import { messageHandlers } from './features/messages';
+import { messageSearchHandlers } from './features/messageSearch';
 import { moderationHandlers } from './features/moderation';
 import { overrideHandlers } from './features/overrides';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
+import { typingHandlers } from './features/typing';
 import { uploadHandlers } from './features/uploads';
 import { handleLeaveVoiceChannel, voiceHandlers } from './features/voice';
 import { voiceConsumerHandlers } from './features/voiceConsumers';
@@ -29,12 +34,17 @@ const registry = createRegistry(
   driveHandlers,
   driveRecordingHandlers,
   folderHandlers,
+  messageCleanupHandlers,
+  messageEditingHandlers,
   messageHandlers,
+  messagePinHandlers,
+  messageSearchHandlers,
   moderationHandlers,
   overrideHandlers,
   profileHandlers,
   roleHandlers,
   serverSettingsHandlers,
+  typingHandlers,
   uploadHandlers,
   voiceHandlers,
   voiceConsumerHandlers,

@@ -231,6 +231,9 @@ model messages {
   content             String
   reply_to_message_id String?
   created_at          DateTime?             @default(now())
+  edited_at           DateTime?
+  pinned_at           DateTime?
+  pinned_by           String?
   channel_read_states channel_read_states[]
   message_attachments message_attachments[]
   message_reactions   message_reactions[]
@@ -239,6 +242,16 @@ model messages {
   users               users                 @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   channels            channels              @relation(fields: [channel_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   rss_channel_items   rss_channel_items[]
+
+  @@index([channel_id, created_at], map: "idx_messages_channel_created")
+  @@index([user_id, created_at], map: "idx_messages_user_created")
+  @@index([created_at], map: "idx_messages_created")
+}
+
+/// Numbers the messages for the full text index `message_search`, which Prisma cannot describe. Triggers fill both.
+model message_search_entries {
+  id         Int    @id
+  message_id String @unique
 }
 
 model moderation_actions {

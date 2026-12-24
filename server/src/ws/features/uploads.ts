@@ -31,6 +31,7 @@ import {
   storeFile
 } from '../shared/files';
 import { getResolvedUser } from '../shared/members';
+import { messageTextProblem } from '../shared/messageTargets';
 import { getStorageRuntimeConfig } from '../shared/storageConfig';
 
 const handleBeginFileUpload = async (
@@ -268,7 +269,7 @@ const handleCompleteFileUpload = async (
       throw new Error('User not found');
     }
 
-    const problem = await postingProblem(client.userId, channel, true);
+    const problem = await postingProblem(client.userId, channel, true) ?? messageTextProblem(content, true);
     if (problem) throw new Error(problem);
 
     let replyToMessage = null;

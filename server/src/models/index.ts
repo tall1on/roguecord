@@ -1,5 +1,7 @@
 export * from './channels';
+export * from './messagePins';
 export * from './messages';
+export * from './messageSearch';
 export * from './moderation';
 export * from './overrides';
 export * from './readStates';

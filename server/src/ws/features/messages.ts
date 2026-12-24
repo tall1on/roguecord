@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { getAccess } from '../../access';
+import { recordAudit } from '../../audit';
 import { withMessageEmbeds } from '../../messages/embeds';
 import {
   createMessage,
@@ -10,19 +11,21 @@ import {
   deleteMessageById,
   getChannelById,
   getChannelMessages,
+  getChannelMessagesAfter,
+  getChannelMessagesAround,
   getMessageAttachments,
   getMessageById,
   getMessageReactionSummary,
   getUserById,
-  getUserServerRoles,
   markChannelReadUpToMessage,
+  type MessagePage,
+  type MessagePageCursor,
   toggleMessageReaction
 } from '../../models';
-import { getHighestRolePosition } from '../../permissions';
 import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../../storage/localFiles';
 import { buildS3StorageKey, uploadFileToS3 } from '../../storage/s3Storage';
 import type { ClientConnection } from '../connectionManager';
-import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermission } from '../shared/channelAccess';
+import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermission, sendError } from '../shared/channelAccess';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
   buildAttachmentReadUrl,
@@ -34,49 +37,65 @@ import {
   storeFile
 } from '../shared/files';
 import { getResolvedUser } from '../shared/members';
-import { getPermissionContext } from '../shared/permissionContext';
+import { isId, messageTextProblem, moderatableAuthors, requireMessage } from '../shared/messageTargets';
 import { getStorageRuntimeConfig } from '../shared/storageConfig';
 
 const MESSAGE_PAGE_SIZE = 25;
 
+const readCursor = (createdAt: unknown, id: unknown): MessagePageCursor | undefined =>
+  isId(id) && typeof createdAt === 'string' && createdAt.length > 0 && createdAt.length <= 40 ? { createdAt, id } : undefined;
+
+const NO_MESSAGES: MessagePage = { messages: [], hasMore: false, oldest: null, newest: null };
+
+/** The newest messages, those `before` or `after` a message, or `around_id` a message. */
 const handleGetMessages = async (
   client: ClientConnection,
-  payload: { channel_id: string; before_created_at?: string; before_id?: string; limit?: number }
+  payload: { channel_id: string; before_created_at?: string; before_id?: string; after_created_at?: string; after_id?: string; around_id?: string }
 ) => {
   if (!client.userId) return;
-  const { channel_id } = payload;
-  if (!channel_id) return;
+  const channel_id = payload?.channel_id;
+  if (!isId(channel_id)) return;
 
-  const beforeCreatedAt = typeof payload.before_created_at === 'string' ? payload.before_created_at : undefined;
-  const beforeId = typeof payload.before_id === 'string' ? payload.before_id : undefined;
+  const before = readCursor(payload.before_created_at, payload.before_id);
+  const after = before ? undefined : readCursor(payload.after_created_at, payload.after_id);
+  const aroundId = !before && !after && isId(payload.around_id) ? payload.around_id : undefined;
 
-  const before = beforeCreatedAt && beforeId
-    ? {
-        createdAt: beforeCreatedAt,
-        id: beforeId
-      }
-    : undefined;
-  const isOlderPageRequest = Boolean(before);
-
-  const access = await getAccess();
-  const readable = access.can(client.userId, channel_id, 'read_message_history');
-  const page = readable ? await getChannelMessages(channel_id, MESSAGE_PAGE_SIZE, before) : { messages: [], hasMore: false };
+  const readable = (await getAccess()).can(client.userId, channel_id, 'read_message_history');
+  let page = NO_MESSAGES;
+  let hasNewer = false;
+  if (aroundId) {
+    const around = readable ? await getChannelMessagesAround(channel_id, aroundId, MESSAGE_PAGE_SIZE) : null;
+    if (!around) return sendError(client, 'Message not found');
+    page = around;
+    hasNewer = around.hasNewer;
+  } else if (readable && after) {
+    page = await getChannelMessagesAfter(channel_id, MESSAGE_PAGE_SIZE, after);
+    hasNewer = page.hasMore;
+  } else if (readable) {
+    page = await getChannelMessages(channel_id, MESSAGE_PAGE_SIZE, before);
+  }
   const messagesWithAttachments = await enrichMessageAttachmentsForClient(page.messages);
-  const oldestMessage = page.messages[0];
 
   client.ws.send(JSON.stringify({
     type: 'messages_list',
     payload: {
       channel_id,
       messages: messagesWithAttachments,
-      has_more: page.hasMore,
+      // Older messages. A page after a message says nothing about them.
+      has_more: after ? null : page.hasMore,
+      // Whether there are newer messages than this page. For a page before a message, that is not known.
+      has_newer: before ? null : hasNewer,
       history_hidden: !readable,
       page_size: MESSAGE_PAGE_SIZE,
-      is_older_page: isOlderPageRequest,
-      request_before_created_at: beforeCreatedAt || null,
-      request_before_id: beforeId || null,
-      before_created_at: oldestMessage?.created_at || null,
-      before_id: oldestMessage?.id || null
+      is_older_page: Boolean(before),
+      request_before_created_at: before?.createdAt ?? null,
+      request_before_id: before?.id ?? null,
+      request_after_id: after?.id ?? null,
+      request_around_id: aroundId ?? null,
+      before_created_at: page.oldest?.createdAt ?? null,
+      before_id: page.oldest?.id ?? null,
+      after_created_at: page.newest?.createdAt ?? null,
+      after_id: page.newest?.id ?? null
     }
   }));
 };
@@ -88,10 +107,11 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     ? payload.reply_to_message_id.trim()
     : null;
   const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
-  if (!channel_id || (!content && attachments.length === 0)) return;
+  if (!isId(channel_id) || (!content && attachments.length === 0)) return;
 
   const channel = await getChannelById(channel_id);
-  const problem = channel ? await postingProblem(client.userId, channel, attachments.length > 0) : 'Channel not found';
+  const problem = (channel ? await postingProblem(client.userId, channel, attachments.length > 0) : 'Channel not found')
+    ?? messageTextProblem(content || '', attachments.length > 0);
   if (problem) {
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: problem } }));
     return;
@@ -229,25 +249,12 @@ const handleToggleMessageReaction = async (
 ) => {
   if (!client.userId) return;
 
-  const channelId = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
-  const messageId = typeof payload?.message_id === 'string' ? payload.message_id : '';
   const emoji = typeof payload?.emoji === 'string' ? payload.emoji.trim() : '';
-  if (!channelId || !messageId || !isReactionEmoji(emoji)) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Invalid reaction payload' } }));
-    return;
-  }
-
-  const channel = await getChannelById(channelId);
-  if (!channel || (channel.type !== 'text' && channel.type !== 'rss')) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Message channel not found' } }));
-    return;
-  }
-
-  const message = await getMessageById(messageId);
-  if (!message || message.channel_id !== channelId) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Message not found' } }));
-    return;
-  }
+  if (!isReactionEmoji(emoji)) return sendError(client, 'Invalid reaction payload');
+  const target = await requireMessage(client, payload);
+  if (!target) return;
+  const channelId = target.channel.id;
+  const messageId = target.message.id;
 
   // Taking back an own reaction is always possible.
   const { userId } = client;
@@ -282,39 +289,15 @@ const handleDeleteMessage = async (
 ) => {
   if (!client.userId) return;
 
-  const channelId = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
-  const messageId = typeof payload?.message_id === 'string' ? payload.message_id : '';
-  if (!channelId || !messageId) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Invalid delete payload' } }));
-    return;
-  }
-
-  const channel = await getChannelById(channelId);
-  if (!channel || (channel.type !== 'text' && channel.type !== 'rss')) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Message channel not found' } }));
-    return;
-  }
-
-  const message = await getMessageById(messageId);
-  if (!message || message.channel_id !== channelId) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Message not found' } }));
-    return;
-  }
-
+  const target = await requireMessage(client, payload);
+  if (!target) return;
+  const { access, channel, message } = target;
+  const channelId = channel.id;
   const isAuthor = message.user_id === client.userId;
-  if (!(await requireChannelPermission(client, channelId, isAuthor ? 'view_channel' : 'manage_messages', 'Insufficient permissions to delete message', 'Message channel not found'))) return;
   if (!isAuthor) {
-    const permissionContext = await getPermissionContext(client.userId);
-    if (!permissionContext) return;
-
-    const messageAuthor = await getUserById(message.user_id);
-    const messageAuthorRoles = messageAuthor
-      ? await getUserServerRoles(permissionContext.serverId, messageAuthor.id, messageAuthor.role)
-      : [];
-
-    if (messageAuthor && getHighestRolePosition(messageAuthorRoles) >= getHighestRolePosition(permissionContext.roles)) {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'You can only delete messages from members below your highest role' } }));
-      return;
+    if (!(await requireChannelPermission(client, channelId, 'manage_messages', 'Insufficient permissions to delete message', 'Message channel not found'))) return;
+    if (!(await moderatableAuthors(access, client.userId, [message.user_id])).size) {
+      return sendError(client, 'You can only delete messages from members below your highest role');
     }
   }
 
@@ -346,6 +329,16 @@ const handleDeleteMessage = async (
       message_id: message.id
     }
   });
+  if (!isAuthor) {
+    await recordAudit({
+      actorId: client.userId,
+      action: 'message.delete',
+      targetType: 'message',
+      targetId: message.id,
+      targetName: (await getUserById(message.user_id))?.username ?? null,
+      details: { channel_id: channelId, channel_name: channel.name, author_id: message.user_id, files: attachments.length }
+    });
+  }
 
   client.ws.send(JSON.stringify({
     type: 'message_delete_success',
