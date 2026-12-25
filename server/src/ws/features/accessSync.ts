@@ -5,6 +5,7 @@ import { CHANNEL_PERMISSION_KEYS, PERMISSIONS_VERSION } from '../../permissions'
 import { rooms } from '../../mediasoup';
 import { connectionManager, type ClientConnection } from '../connectionManager';
 import { getResolvedUser } from '../shared/members';
+import { syncAllModeration } from './moderationSync';
 import { enforceVoiceAccess } from './voice';
 
 /** What one client may do per channel and category. Most of them are the same, so each distinct list is sent once. */
@@ -61,6 +62,8 @@ export async function sendVoiceParticipants(client: ClientConnection) {
 }
 
 async function syncClients() {
+  // First, so that clients know why they lose rights.
+  await syncAllModeration();
   const access = await getAccess();
   const missingCalls: ClientConnection[] = [];
   for (const client of connectionManager.getClients()) {

@@ -7,6 +7,23 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model audit_log {
+  id          Int     @id @default(autoincrement())
+  actor_id    String
+  action      String
+  target_type String?
+  target_id   String?
+  target_name String?
+  reason      String?
+  details     String  @default("{}")
+  created_at  BigInt
+
+  @@index([actor_id], map: "idx_audit_log_actor")
+  @@index([target_id], map: "idx_audit_log_target")
+  @@index([action], map: "idx_audit_log_action")
+  @@index([created_at], map: "idx_audit_log_created")
+}
+
 model ban_rules {
   id                                       String    @id
   target_user_id                           String?
@@ -19,6 +36,7 @@ model ban_rules {
   active                                   Int       @default(1)
   created_at                               DateTime? @default(now())
   revoked_at                               DateTime?
+  expires_at                               BigInt?
   users_ban_rules_moderator_user_idTousers users     @relation("ban_rules_moderator_user_idTousers", fields: [moderator_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   users_ban_rules_target_user_idTousers    users?    @relation("ban_rules_target_user_idTousers", fields: [target_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
@@ -76,6 +94,26 @@ model channels {
 
   @@index([position], map: "idx_channels_position")
   @@index([category_id, position], map: "idx_channels_category_position")
+}
+
+// The index idx_complaints_open_pair, one open complaint per pair, exists only in the migration: it is partial.
+model complaints {
+  id                  Int     @id @default(autoincrement())
+  reporter_user_id    String
+  target_user_id      String
+  reason              String
+  channel_id          String?
+  message_id          String?
+  message_content     String?
+  message_attachments Int     @default(0)
+  message_created_at  String?
+  status              String  @default("open")
+  handled_by_user_id  String?
+  handled_at          BigInt?
+  created_at          BigInt
+
+  @@index([status, id], map: "idx_complaints_status")
+  @@index([reporter_user_id, created_at], map: "idx_complaints_reporter")
 }
 
 model dm_members {
@@ -192,6 +230,14 @@ model folder_channel_files {
   @@index([storage_provider], map: "idx_folder_channel_files_storage_provider")
   @@index([uploader_user_id], map: "idx_folder_channel_files_uploader_id")
   @@index([channel_id], map: "idx_folder_channel_files_channel_id")
+}
+
+model member_timeouts {
+  user_id           String  @id
+  until             BigInt
+  reason            String?
+  moderator_user_id String
+  created_at        BigInt
 }
 
 model message_attachments {
@@ -354,6 +400,7 @@ model users {
   role                                                           String?                @default("user")
   created_at                                                     DateTime?              @default(now())
   public_key_id                                                  String?                @unique(map: "idx_users_public_key_id")
+  nickname                                                       String?
   ban_rules_ban_rules_moderator_user_idTousers                   ban_rules[]            @relation("ban_rules_moderator_user_idTousers")
   ban_rules_ban_rules_target_user_idTousers                      ban_rules[]            @relation("ban_rules_target_user_idTousers")
   channel_read_states                                            channel_read_states[]

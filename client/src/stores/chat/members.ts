@@ -185,12 +185,10 @@ export const useMembers = ({
     },
     user_updated: (payload: any, normalized: boolean) => {
       const updatedUser = normalized ? payload.user as User : normalizeUser(payload.user);
-      const index = users.value.findIndex(u => u.id === updatedUser.id);
-      if (index !== -1) {
-        users.value[index] = updatedUser;
-      } else {
-        users.value.push(updatedUser);
-      }
+      // A new array, because the names in calls follow it.
+      users.value = users.value.some((user) => user.id === updatedUser.id)
+        ? users.value.map((user) => user.id === updatedUser.id ? updatedUser : user)
+        : [...users.value, updatedUser];
       if (currentUser.value?.id === updatedUser.id) {
         currentUser.value = updatedUser;
         pendingPresenceStatus.value = normalizePresenceStatus(currentUser.value.status);

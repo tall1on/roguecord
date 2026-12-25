@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { useIdentityVault } from '../utils/identityVault';
+import { formatMoment } from '../utils/dateText';
 import { rememberServer, unexpectedAddress } from '../utils/knownServers';
 import { removeLegacyStoredAvatar } from '../utils/avatarStorage';
 import {
@@ -44,6 +45,12 @@ export type * from './chat/types';
 const NEW_NOTIFICATION_SOUND_DEBOUNCE_MS = 1000;
 const PING_INTERVAL_MS = 25000;
 const PONG_TIMEOUT_MS = 20000;
+
+/** The end and the reason of a kick or ban, as sentences. */
+const describeRemoval = (payload: any) => [
+  typeof payload?.expiresAt === 'number' ? ` It ends ${formatMoment(payload.expiresAt)}.` : '',
+  payload?.reason ? ` Reason: ${payload.reason}` : ''
+].join('');
 
 const compareChannels = (a: Channel, b: Channel) => {
   const aCategory = a.category_id || '';
@@ -216,8 +223,6 @@ export const useChatStore = defineStore('chat', () => {
   const { handlers: adminHandlers, resetServerAdmin, ...serverAdmin } = useServerAdmin({
     server,
     serverRoles: roles.serverRoles,
-    users: members.users,
-    onlineUserIds: members.onlineUserIds,
     lastError,
     send,
     applyServerState,
@@ -625,7 +630,7 @@ export const useChatStore = defineStore('chat', () => {
           serverAdmin.requestServerStorageSettings();
         }
         serverAdmin.requestServerRoles();
-        profile.saveLocalUsername(payload.user.username);
+        profile.saveLocalUsername(payload.user.account_name || payload.user.username);
         getChannels();
         break;
         
@@ -646,7 +651,7 @@ export const useChatStore = defineStore('chat', () => {
       case 'moderation_action_enforced': {
         const incomingAction = payload.actionType || payload.action;
         const action = incomingAction === 'ban' ? 'ban' : 'kick';
-        const reasonText = payload.reason ? ` Reason: ${payload.reason}` : '';
+        const reasonText = describeRemoval(payload);
         moderationNotice.value = {
           action,
           title: action === 'ban' ? 'You were banned' : 'You were kicked',
@@ -665,7 +670,7 @@ export const useChatStore = defineStore('chat', () => {
         isInitialSyncPending.value = false;
         hasReceivedInitialChannels.value = false;
         hasReceivedInitialMemberList.value = false;
-        const reasonText = payload?.reason ? ` Reason: ${payload.reason}` : '';
+        const reasonText = describeRemoval(payload);
         moderationNotice.value = {
           action: 'ban',
           title: 'Access denied (banned)',
@@ -821,6 +826,10 @@ export const useChatStore = defineStore('chat', () => {
     send('get_channels');
   };
 
+  const requestModerationState = () => {
+    send('get_moderation_state');
+  };
+
   const setFallbackActiveTextChannel = (availableChannels: Channel[]) => {
     const firstTextChannel = availableChannels.find((c: Channel) => c.type === 'text' || c.type === 'rss');
     activateChannel(firstTextChannel || null);
@@ -882,6 +891,7 @@ export const useChatStore = defineStore('chat', () => {
     ...folders,
     ...serverAdmin,
     request: socketWait.request,
+    requestModerationState,
     normalizeIncomingMessage,
     inbox: inbox.state,
     setInboxOpen(open: boolean) {

@@ -1,5 +1,6 @@
 import { defineAsyncComponent, type Component } from 'vue'
 import type { useChatStore } from '../../stores/chat'
+import { useModerationStore } from '../../stores/moderation'
 
 type ChatStore = ReturnType<typeof useChatStore>
 
@@ -48,6 +49,30 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     allowed: (chat) => chat.currentUserHasPermission('manage_storage_settings'),
     component: defineAsyncComponent(() => import('./server/StorageSection.vue')),
     sharedForm: true
+  },
+  {
+    id: 'complaints',
+    label: 'Complaints',
+    title: 'Complaints',
+    group: 'moderation',
+    allowed: () => useModerationStore().canHandleComplaints,
+    component: defineAsyncComponent(() => import('./server/ComplaintsSection.vue'))
+  },
+  {
+    id: 'bans',
+    label: 'Bans',
+    title: 'Bans',
+    group: 'moderation',
+    allowed: (chat) => useModerationStore().supported && chat.currentUserHasPermission('ban_members'),
+    component: defineAsyncComponent(() => import('./server/BansSection.vue'))
+  },
+  {
+    id: 'audit-log',
+    label: 'Audit Log',
+    title: 'Audit Log',
+    group: 'moderation',
+    allowed: (chat) => useModerationStore().supported && chat.currentUserHasPermission('view_audit_log'),
+    component: defineAsyncComponent(() => import('./server/AuditLogSection.vue'))
   }
 ]
 

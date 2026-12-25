@@ -1,6 +1,9 @@
 import crypto from 'node:crypto';
+import { invalidateAccess, type MemberTimeout } from '../access';
+import { db } from '../db';
 import { deleteMessagesWhere } from './messages';
 import { dbAll, dbGet, dbRun } from './store';
+import { activeBan, shownName } from './users';
 
 export type ModerationActionType = 'kick' | 'ban';
 
@@ -34,7 +37,16 @@ export interface BanRule {
   active: number;
   created_at: string;
   revoked_at: string | null;
+  /** Milliseconds since 1970. Null stays until somebody lifts it. */
+  expires_at: number | null;
 }
+
+export interface BanWithNames extends BanRule {
+  username: string | null;
+  account_name: string | null;
+  moderator_name: string | null;
+}
+
 
 export const deleteMessagesByUser = async (userId: string, mode: MessageDeleteMode, hours?: number) => {
   if (mode === 'all') return deleteMessagesWhere('user_id = ?', [userId]);
@@ -99,9 +111,10 @@ export const markModerationActionEnforced = async (actionId: string): Promise<vo
   await dbRun('UPDATE moderation_actions SET enforced = 1, enforced_at = CURRENT_TIMESTAMP WHERE id = ?', [actionId]);
 };
 
+/** Kicks of members who were offline. Bans are checked by their rules, which can have ended since. */
 export const getPendingModerationActions = async (userId: string): Promise<ModerationAction[]> => {
   return dbAll<ModerationAction>(
-    'SELECT * FROM moderation_actions WHERE target_user_id = ? AND enforced = 0 ORDER BY created_at ASC',
+    "SELECT * FROM moderation_actions WHERE target_user_id = ? AND enforced = 0 AND action_type = 'kick' ORDER BY created_at ASC",
     [userId]
   );
 };
@@ -114,6 +127,7 @@ export const createBanRule = async (input: {
   blacklistIp: boolean;
   reason?: string | null;
   moderatorUserId: string;
+  expiresAt?: number | null;
 }): Promise<BanRule> => {
   const id = crypto.randomUUID();
   await dbRun(
@@ -127,8 +141,9 @@ export const createBanRule = async (input: {
         blacklist_ip,
         reason,
         moderator_user_id,
+        expires_at,
         active
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
     `,
     [
       id,
@@ -138,7 +153,8 @@ export const createBanRule = async (input: {
       input.blacklistIdentity ? 1 : 0,
       input.blacklistIp ? 1 : 0,
       input.reason || null,
-      input.moderatorUserId
+      input.moderatorUserId,
+      input.expiresAt ?? null
     ]
   );
 
@@ -158,7 +174,7 @@ export const getMatchingActiveBan = async (input: {
     `
       SELECT *
       FROM ban_rules
-      WHERE active = 1
+      WHERE ${activeBan}
         AND (
           (
             blacklist_identity = 1
@@ -172,7 +188,7 @@ export const getMatchingActiveBan = async (input: {
             AND (? IS NOT NULL AND target_ip = ?)
           )
         )
-      ORDER BY created_at DESC
+      ORDER BY expires_at IS NULL DESC, expires_at DESC, created_at DESC
       LIMIT 1
     `,
     [
@@ -184,4 +200,30 @@ export const getMatchingActiveBan = async (input: {
       effectiveIp
     ]
   );
+};
+
+/** The newest first. */
+export const getActiveBans = (id?: string) => dbAll<BanWithNames>(
+  `SELECT b.*, ${shownName('u')} AS username, u.username AS account_name, ${shownName('m')} AS moderator_name
+    FROM (SELECT *, rowid AS position FROM ban_rules WHERE ${activeBan}${id === undefined ? '' : ' AND id = ?'}) b
+    LEFT JOIN users u ON u.id = b.target_user_id LEFT JOIN users m ON m.id = b.moderator_user_id
+    ORDER BY b.position DESC`, id === undefined ? [] : [id]);
+
+/** False if somebody else was faster. */
+export const revokeBan = async (id: string): Promise<boolean> =>
+  await db.run('UPDATE ban_rules SET active = 0, revoked_at = CURRENT_TIMESTAMP WHERE id = ? AND active = 1', [id]) > 0;
+
+export const setMemberTimeout = async (timeout: MemberTimeout): Promise<void> => {
+  await dbRun(`INSERT INTO member_timeouts (user_id, until, reason, moderator_user_id, created_at) VALUES (?, ?, ?, ?, ?)
+    ON CONFLICT(user_id) DO UPDATE SET until = excluded.until, reason = excluded.reason,
+      moderator_user_id = excluded.moderator_user_id, created_at = excluded.created_at`,
+    [timeout.user_id, timeout.until, timeout.reason, timeout.moderator_user_id, Date.now()]);
+  invalidateAccess();
+};
+
+/** False if there was none. */
+export const deleteMemberTimeout = async (userId: string): Promise<boolean> => {
+  const [removed] = await dbAll<{ until: number }>('DELETE FROM member_timeouts WHERE user_id = ? RETURNING until', [userId]);
+  invalidateAccess();
+  return !!removed && removed.until > Date.now();
 };

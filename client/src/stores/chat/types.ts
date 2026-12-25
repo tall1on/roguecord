@@ -5,7 +5,10 @@ export type MessageHandlers = Record<string, (payload: any, normalized: boolean)
 
 export interface User {
   id: string;
+  /** The nickname if there is one. */
   username: string;
+  account_name?: string;
+  nickname?: string | null;
   avatar_url: string | null;
   avatar_mime_type?: string | null;
   driver_avatar_url?: string | null;

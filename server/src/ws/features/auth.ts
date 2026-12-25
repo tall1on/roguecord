@@ -140,7 +140,8 @@ async function rejectBannedAuth(client: ClientConnection, pending: PendingAuth) 
     client.ws.send(JSON.stringify({
       type: 'auth:banned',
       payload: {
-        reason: activeBan.reason || 'You are banned from this server.',
+        reason: activeBan.reason,
+        expiresAt: activeBan.expires_at,
         blacklistIdentity: activeBan.blacklist_identity === 1,
         blacklistIp: activeBan.blacklist_ip === 1,
         targetIp: normalizedIp || null
@@ -204,7 +205,7 @@ async function applyAuthProfile(pending: PendingAuth, user: Awaited<ReturnType<t
     );
   } else {
     const nextUsername = sanitizeUsernameForProfile(username);
-    const shouldUpdateUsername = Boolean(nextUsername && nextUsername !== user.username);
+    const shouldUpdateUsername = Boolean(nextUsername && nextUsername !== user.account_name);
     const shouldUpdateAvatar = payload.avatarUrl !== undefined;
     const shouldUpdateDriverAvatar = payload.driverAvatarUrl !== undefined;
     const shouldUpdateStatusEmoji = payload.statusEmoji !== undefined && (user.status_emoji || null) !== (nextStatusEmoji ?? null);
@@ -308,7 +309,8 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
         rememberView(client, await getAccess(), user.id);
         client.ws.send(JSON.stringify({
           type: 'authenticated',
-          payload: { user: serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), server, inbox: 1, permissionsVersion: PERMISSIONS_VERSION }
+          // Clients keep this name for the next sign-in, so here it is the one of the account. The member list has the nickname.
+          payload: { user: { ...serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), username: user.account_name }, server, inbox: 1, permissionsVersion: PERMISSIONS_VERSION }
         }));
 
         // Send full member list to the newly authenticated user

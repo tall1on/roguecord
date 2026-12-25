@@ -1,17 +1,22 @@
 import { rooms } from '../mediasoup';
 import { connectionManager, type ClientConnection } from './connectionManager';
 import { driveParticipants } from './drive';
+import { auditLogHandlers } from './features/auditLog';
 import { authHandlers } from './features/auth';
 import { channelHandlers } from './features/channels';
+import { complaintHandlers } from './features/complaints';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
 import { messageHandlers } from './features/messages';
 import { moderationHandlers } from './features/moderation';
+import { moderationSyncHandlers } from './features/moderationSync';
+import { nicknameHandlers } from './features/nicknames';
 import { overrideHandlers } from './features/overrides';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
+import { timeoutHandlers } from './features/timeouts';
 import { uploadHandlers } from './features/uploads';
 import { handleLeaveVoiceChannel, voiceHandlers } from './features/voice';
 import { voiceConsumerHandlers } from './features/voiceConsumers';
@@ -24,17 +29,22 @@ import { clientOwnsAnyRoom } from './shared/voiceRooms';
 
 const registry = createRegistry(
   { ping: client => client.ws.send(JSON.stringify({ type: 'pong', payload: {} })) },
+  auditLogHandlers,
   authHandlers,
   channelHandlers,
+  complaintHandlers,
   driveHandlers,
   driveRecordingHandlers,
   folderHandlers,
   messageHandlers,
   moderationHandlers,
+  moderationSyncHandlers,
+  nicknameHandlers,
   overrideHandlers,
   profileHandlers,
   roleHandlers,
   serverSettingsHandlers,
+  timeoutHandlers,
   uploadHandlers,
   voiceHandlers,
   voiceConsumerHandlers,

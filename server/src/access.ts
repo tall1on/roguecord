@@ -7,12 +7,20 @@ import {
   parseChannelPermissions,
   resolveChannelPermissions,
   resolveUserPermissions,
+  rolesIncludeAdmin,
+  TIMEOUT_PERMISSIONS,
   type OverrideSubject,
   type OverrideTarget,
   type PermissionOverride,
   type PermissionReason,
   type ServerPermission
 } from './permissions';
+
+/** `until` is in milliseconds since 1970. */
+export type MemberTimeout = { user_id: string; until: number; reason: string | null; moderator_user_id: string };
+
+const limitToTimeout = (granted: Iterable<ServerPermission>): Set<ServerPermission> =>
+  new Set([...granted].filter((permission) => TIMEOUT_PERMISSIONS.includes(permission)));
 
 export type AccessRole = { id: string; key: string; name: string; permissions: string; position: number };
 
@@ -28,7 +36,8 @@ export class AccessSnapshot {
     readonly categories: readonly Category[],
     readonly overrides: readonly PermissionOverride[],
     private readonly assigned: ReadonlyMap<string, ReadonlySet<string>>,
-    private readonly legacyRoles: ReadonlyMap<string, string>
+    private readonly legacyRoles: ReadonlyMap<string, string>,
+    readonly timeouts: ReadonlyMap<string, MemberTimeout> = new Map()
   ) {
     this.channelsById = new Map(channels.map((channel) => [channel.id, channel]));
   }
@@ -44,10 +53,20 @@ export class AccessSnapshot {
     return this.roles.filter((role) => role.key === ALL_USERS_ROLE_KEY || ids?.has(role.id) || role.key === legacy);
   }
 
+  /** The timeout a member is in. Admins are immune, also when they became one later. */
+  timeoutOf(userId: string): MemberTimeout | null {
+    const timeout = this.timeouts.get(userId);
+    return timeout && !rolesIncludeAdmin(this.rolesOf(userId)) ? timeout : null;
+  }
+
   /** Permissions on the whole server, without any overrides. */
   serverPermissions(userId: string): ReadonlySet<ServerPermission> {
     let granted = this.byMember.get(userId);
-    if (!granted) this.byMember.set(userId, granted = new Set(resolveUserPermissions(this.rolesOf(userId))));
+    if (!granted) {
+      granted = new Set(resolveUserPermissions(this.rolesOf(userId)));
+      if (this.timeoutOf(userId)) granted = limitToTimeout(granted);
+      this.byMember.set(userId, granted);
+    }
     return granted;
   }
 
@@ -66,14 +85,23 @@ export class AccessSnapshot {
     return !!userId && this.channelPermissions(userId, channelId).has(permission);
   }
 
-  /** Whether links of this author show a preview. The server's own accounts always may. */
+  /** Whether links of this author show a preview. The server's own accounts always may. A timeout changes nothing in old messages. */
   embedsLinksOf(author: { id: string; role?: string | null }, channelId: string): boolean {
-    return author.role === 'system' || author.role === 'bot' || this.can(author.id, channelId, 'embed_links');
+    if (author.role === 'system' || author.role === 'bot') return true;
+    const channel = this.channelsById.get(channelId);
+    return !!channel && (this.timeoutOf(author.id) ? this.withoutTimeout(author.id, channel) : this.resolve(author.id, channel)).has('embed_links');
   }
 
   explain(userId: string, channelId: string): Map<ServerPermission, PermissionReason> | null {
     const channel = this.channelsById.get(channelId);
-    return channel ? explainChannelPermissions({ userId, roles: this.rolesOf(userId), channel, overrides: this.overrides }) : null;
+    if (!channel) return null;
+    const reasons = explainChannelPermissions({ userId, roles: this.rolesOf(userId), channel, overrides: this.overrides });
+    if (this.timeoutOf(userId)) {
+      for (const [permission, { granted }] of reasons) {
+        if (granted && !TIMEOUT_PERMISSIONS.includes(permission)) reasons.set(permission, { granted: false, by: 'timeout' });
+      }
+    }
+    return reasons;
   }
 
   visibleChannels(userId: string): Channel[] {
@@ -90,10 +118,15 @@ export class AccessSnapshot {
     const key = `${userId} ${channel.id || `category:${channel.category_id}`}`;
     let granted = this.byChannel.get(key);
     if (!granted) {
-      granted = resolveChannelPermissions({ userId, roles: this.rolesOf(userId), channel, overrides: this.overrides });
+      granted = this.withoutTimeout(userId, channel);
+      if (this.timeoutOf(userId)) granted = limitToTimeout(granted);
       this.byChannel.set(key, granted);
     }
     return granted;
+  }
+
+  private withoutTimeout(userId: string, channel: { id: string; category_id: string | null }): ReadonlySet<ServerPermission> {
+    return resolveChannelPermissions({ userId, roles: this.rolesOf(userId), channel, overrides: this.overrides });
   }
 }
 
@@ -106,6 +139,18 @@ export const mapOverrideRow = (row: Record<string, unknown>): PermissionOverride
   deny: parseChannelPermissions(row.deny)
 });
 
+const MAX_TIMER_MS = 2 ** 31 - 1;
+let expiry: NodeJS.Timeout | undefined;
+
+/** Timers cannot run for longer than 24 days. One that fires early only loads the same again and sets the next. */
+function endTimeoutsOnTime(timeouts: readonly MemberTimeout[]) {
+  clearTimeout(expiry);
+  if (!timeouts.length) return;
+  const next = Math.min(...timeouts.map(({ until }) => until)) - Date.now();
+  expiry = setTimeout(invalidateAccess, Math.min(Math.max(next, 1), MAX_TIMER_MS));
+  expiry.unref();
+}
+
 async function load(): Promise<AccessSnapshot> {
   const roles = await db.all<AccessRole>('SELECT id, key, name, permissions, position FROM server_roles WHERE server_id = (SELECT id FROM servers LIMIT 1)');
   const channels = await db.all<Channel>('SELECT * FROM channels ORDER BY COALESCE(category_id, id) ASC, position ASC, name COLLATE NOCASE ASC');
@@ -113,6 +158,8 @@ async function load(): Promise<AccessSnapshot> {
   const overrides = await db.all<Record<string, unknown>>('SELECT * FROM channel_permission_overrides');
   const members = await db.all<{ user_id: string; server_role_id: string }>('SELECT user_id, server_role_id FROM user_server_roles');
   const legacy = await db.all<{ id: string; role: string }>("SELECT id, role FROM users WHERE role IS NOT NULL AND lower(trim(role)) <> 'user'");
+  const timeouts = await db.all<MemberTimeout>('SELECT user_id, until, reason, moderator_user_id FROM member_timeouts WHERE until > ?', [Date.now()]);
+  endTimeoutsOnTime(timeouts);
   const assigned = new Map<string, Set<string>>();
   for (const { user_id, server_role_id } of members) {
     const ids = assigned.get(user_id);
@@ -120,7 +167,8 @@ async function load(): Promise<AccessSnapshot> {
     else assigned.set(user_id, new Set([server_role_id]));
   }
   return new AccessSnapshot(roles.map((role) => ({ ...role, key: normalizeRoleKey(role.key) })), channels, categories,
-    overrides.map(mapOverrideRow), assigned, new Map(legacy.map(({ id, role }) => [id, normalizeRoleKey(role)])));
+    overrides.map(mapOverrideRow), assigned, new Map(legacy.map(({ id, role }) => [id, normalizeRoleKey(role)])),
+    new Map(timeouts.map((timeout) => [timeout.user_id, timeout])));
 }
 
 let version = 0;
@@ -148,7 +196,7 @@ export function getAccess(): Promise<AccessSnapshot> {
   return loading;
 }
 
-/** Call after every write to roles, their members, channels, categories or overrides. */
+/** Call after every write to roles, their members, channels, categories, overrides or timeouts. */
 export function invalidateAccess(): void {
   version++;
   current = null;

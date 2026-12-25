@@ -51,7 +51,7 @@ client/src/
 
 A role allows a set of rights. Rights marked with `channel: true` in `SERVER_PERMISSION_METADATA` can be allowed or denied again for a category and for a single channel, for a role or for one member. They apply in this order, and later ones win: all roles together, the category, the channel. Within a category or channel: `all_users`, then the other roles (an allow beats a deny), then the member. Admins can do everything. Without `view_channel` nothing else in a channel is allowed, and to that member the channel does not exist.
 
-`access.ts` keeps this calculated for all members. Whatever changes roles, overrides, channels or categories calls `invalidateAccess()`; `syncAccess()` then sends each client what appeared, changed or disappeared for them.
+Members in a timeout keep their rank, but `TIMEOUT_PERMISSIONS` is all they can still do; the snapshot applies it, so handlers need no check of their own. `access.ts` keeps this calculated for all members. Whatever changes roles, overrides, channels or categories calls `invalidateAccess()`; `syncAccess()` then sends each client what appeared, changed or disappeared for them.
 
 ## 2. Database Schema (SQLite)
 

@@ -1,10 +1,12 @@
 import { useChatStore, type Channel, type Message } from '../stores/chat'
+import { formatMoment } from './dateText'
 
 type PostChannel = Pick<Channel, 'id' | 'type'>
 
 /** Why the signed-in member cannot write in a channel, or null if they can. The server checks the same again. */
 export const getPostingProblem = (channel: PostChannel): string | null => {
   const chat = useChatStore()
+  if (chat.ownTimeout) return `You are timed out until ${formatMoment(chat.ownTimeout.until)}`
   if (channel.type === 'rss') return chat.canInChannel(channel.id, 'send_rss_messages') ? null : 'This RSS channel is read-only for your role'
   return chat.canInChannel(channel.id, 'send_messages') ? null : 'You cannot write in this channel'
 }

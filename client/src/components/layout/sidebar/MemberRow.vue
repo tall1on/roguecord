@@ -1,9 +1,20 @@
 <script setup lang="ts">
+import { Clock } from 'lucide-vue-next'
+import { computed } from 'vue'
+import { useModerationStore } from '../../../stores/moderation'
+import { formatMoment } from '../../../utils/dateText'
 import AppAvatar from '../../common/AppAvatar.vue'
 import type { User } from '../../../stores/chat'
 import type { ChatViewMemberViewData } from '../../../utils/chatViewCore'
 
-defineProps<{ user: User; view: ChatViewMemberViewData; offline?: boolean }>()
+const props = defineProps<{ user: User; view: ChatViewMemberViewData; offline?: boolean }>()
+
+const moderation = useModerationStore()
+/** Only moderators hear of the timeouts of others. */
+const timeoutLabel = computed(() => {
+  const timeout = moderation.timeouts.get(props.user.id)
+  return timeout ? `Timed out until ${formatMoment(timeout.until)}` : ''
+})
 </script>
 
 <template>
@@ -20,5 +31,6 @@ defineProps<{ user: User; view: ChatViewMemberViewData; offline?: boolean }>()
       <div class="text-[13px] truncate transition-colors" :class="offline ? 'font-medium group-hover:text-zinc-300' : 'font-semibold group-hover:text-white'" :style="{ color: offline ? view.offlineColor : view.onlineColor }">{{ user.username }}</div>
       <div v-if="view.statusLine" v-twemoji="view.statusLine" class="text-[11px] truncate mt-0.5 transition-colors" :class="offline ? 'text-zinc-600 group-hover:text-zinc-500' : 'text-zinc-500 group-hover:text-zinc-400'"></div>
     </div>
+    <span v-if="timeoutLabel" class="ml-2 shrink-0 text-amber-300" role="img" :aria-label="timeoutLabel" :title="timeoutLabel"><Clock class="h-4 w-4" /></span>
   </div>
 </template>

@@ -10,6 +10,7 @@ import {
   isAdminRoleKey,
   isAllUsersRoleKey,
   isRoleLowerThanHighest,
+  limitRolesToTimeout,
   resolveUserPermissions,
   rolesIncludeAdmin,
   userHasServerPermission,
@@ -34,6 +35,8 @@ type OwnChannelPermissions = {
 /** Roles, and what they allow on the server and in single channels. */
 export const useRoles = ({ server, currentUser }: RolesContext) => {
   const serverRoles = ref<ServerRole[]>([]);
+  /** Set while the signed-in member is in a timeout. Never for admins. */
+  const ownTimeout = ref<{ until: number; reason: string | null } | null>(null);
 
   /** Older servers let every member do what later became permissions, and do not say so. */
   let membersHaveDefaults = true;
@@ -74,7 +77,8 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     }
 
     const everyone = getServerRoleByKey(ALL_USERS_ROLE_KEY);
-    return everyone && !resolved.some((role) => role.id === everyone.id) ? [...resolved, everyone] : resolved;
+    if (everyone && !resolved.some((role) => role.id === everyone.id)) resolved = [...resolved, everyone];
+    return ownTimeout.value && user.id === currentUser.value?.id ? limitRolesToTimeout(resolved) : resolved;
   };
 
   const getPrimaryServerRole = (user: User | null | undefined) => {
@@ -199,6 +203,9 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
   };
 
   const handlers: MessageHandlers = {
+    moderation_state: (payload: any) => {
+      ownTimeout.value = payload.own_timeout ?? null;
+    },
     server_roles_list: (payload: any) => {
       applyServerRoles(payload.roles);
     },
@@ -225,11 +232,13 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
   const resetRoles = () => {
     serverRoles.value = [];
     channelPermissions.value = null;
+    ownTimeout.value = null;
     membersHaveDefaults = true;
   };
 
   return {
     serverRoles,
+    ownTimeout,
     getPrimaryServerRole,
     resolveUserServerRoles,
     getUserRoleKeys,

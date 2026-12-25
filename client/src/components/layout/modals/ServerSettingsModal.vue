@@ -32,7 +32,7 @@ watch([section, () => chatStore.server?.id], ([current, serverId]) => { if (!cur
       <div class="contents phone:flex phone:shrink-0 phone:items-center phone:gap-1 phone:border-b phone:border-white/5 phone:bg-zinc-900 phone:pr-2">
         <aside class="w-full md:w-72 md:min-w-72 phone:w-auto phone:min-w-0 phone:flex-1 bg-zinc-900 border-b md:border-b-0 md:border-r phone:border-0 border-white/5 p-4 phone:p-2 overflow-y-auto phone:overflow-x-auto phone:[scrollbar-width:none] custom-scrollbar flex flex-col gap-1">
           <nav class="space-y-3 phone:flex phone:gap-1 phone:space-y-0">
-            <div v-for="group in groups" :key="group.id" class="space-y-1">
+            <div v-for="group in groups" :key="group.id" class="space-y-1 phone:shrink-0">
               <button
                 type="button"
                 class="phone:hidden w-full flex items-center justify-between px-2 py-1.5 rounded-lg text-xs font-bold text-zinc-400 uppercase tracking-wider hover:text-zinc-200 transition-colors"

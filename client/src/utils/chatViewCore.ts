@@ -67,7 +67,7 @@ export const formatFileSize = (sizeBytes: number): string => {
   return `${gb.toFixed(1)} GB`
 }
 
-const normalizeDisplayDate = (dateString: string): Date => {
+export const normalizeDisplayDate = (dateString: string): Date => {
   const normalizedDateString = /(?:[zZ]|[+-]\d{2}:\d{2})$/.test(dateString)
     ? dateString
     : `${dateString}Z`

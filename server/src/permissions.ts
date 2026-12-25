@@ -262,7 +262,7 @@ export type ChannelPermissionInput = {
 
 /** Why a member has a permission in a channel or not: the last step that decided it. */
 export type PermissionReason =
-  | { granted: boolean; by: 'admin' | 'hidden' }
+  | { granted: boolean; by: 'admin' | 'hidden' | 'timeout' }
   | { granted: boolean; by: 'roles'; roleIds: string[] }
   | { granted: boolean; by: 'override'; target_type: OverrideTarget; subject_type: OverrideSubject; subjectIds: string[] };
 
@@ -318,6 +318,13 @@ export const resolveChannelPermissions = (input: ChannelPermissionInput): Set<Se
   for (const [key, reason] of explainChannelPermissions(input)) if (reason.granted) granted.add(key);
   return granted;
 };
+
+/** All that members in timeout can still do. Admins are never in timeout. */
+export const TIMEOUT_PERMISSIONS: ServerPermission[] = ['view_channel', 'read_message_history'];
+
+/** The roles of a member in timeout: they keep their rank, but not their rights. */
+export const limitRolesToTimeout = <T extends PermissionRoleLike>(roles: readonly T[]): T[] =>
+  roles.map((role) => ({ ...role, permissions: [...TIMEOUT_PERMISSIONS] }));
 
 export const getRolePosition = (role: PermissionRoleLike): number => {
   if (isAdminRoleKey(role.key)) {

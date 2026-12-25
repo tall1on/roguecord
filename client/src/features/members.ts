@@ -1,10 +1,6 @@
-import { Ban, UserX } from 'lucide-vue-next'
-import { defineAsyncComponent, ref } from 'vue'
+import { ref } from 'vue'
 import { useChatStore, type User } from '../stores/chat'
-import { openDialog } from '../ui/dialogs'
 import { addMenuSection } from '../ui/menus'
-
-const RemoveMemberDialog = defineAsyncComponent(() => import('../components/dialogs/RemoveMemberDialog.vue'))
 
 export const startMembers = () => {
   const chat = useChatStore()
@@ -44,22 +40,6 @@ export const startMembers = () => {
         keepOpen: true,
         run: () => toggleRole(member, role.id)
       }))
-    }
-  })
-
-  addMenuSection('member', {
-    id: 'moderation',
-    order: 900,
-    items: ({ user }) => {
-      const member = latest(user)
-      return [
-        ...(chat.canManageTargetUser(member, 'kick_members')
-          ? [{ id: 'kick', label: 'Kick', icon: UserX, run: () => openDialog(RemoveMemberDialog, { user: member, action: 'kick' }) }]
-          : []),
-        ...(chat.canManageTargetUser(member, 'ban_members')
-          ? [{ id: 'ban', label: 'Ban', icon: Ban, danger: true, run: () => openDialog(RemoveMemberDialog, { user: member, action: 'ban' }) }]
-          : [])
-      ]
     }
   })
 }

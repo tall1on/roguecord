@@ -3,6 +3,7 @@ import { invalidateAccess } from '../access';
 import { db, prisma } from '../db';
 import { deleteMessagesWhere } from './messages';
 import { dbAll, dbGet, dbRun } from './store';
+import { shownName } from './users';
 
 // --- Categories ---
 export interface Category {
@@ -185,7 +186,7 @@ export const getFolderChannelFiles = async (channelId: string): Promise<FolderCh
     `
       SELECT
         f.*,
-        u.username AS uploader_username
+        ${shownName('u')} AS uploader_username
       FROM folder_channel_files f
       INNER JOIN users u ON u.id = f.uploader_user_id
       WHERE f.channel_id = ?

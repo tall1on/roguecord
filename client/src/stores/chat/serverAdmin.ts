@@ -3,14 +3,12 @@ import { normalizeServerPermissions, type ServerPermission } from '../../utils/s
 import type { SocketWait } from './socketWait';
 import type {
   Category, Channel, MessageHandlers, ModerationDeleteMode, Server, ServerRole, ServerRoleFormInput,
-  ServerStorageSettings, ServerStorageTestResult, User
+  ServerStorageSettings, ServerStorageTestResult
 } from './types';
 
 type ServerAdminContext = Pick<SocketWait, 'request'> & {
   server: Ref<Server | null>;
   serverRoles: Ref<ServerRole[]>;
-  users: Ref<User[]>;
-  onlineUserIds: Ref<Set<string>>;
   lastError: Ref<string | null>;
   send: (type: string, payload?: any) => boolean;
   applyServerState: (server: Server) => void;
@@ -41,7 +39,7 @@ const defaultStorageSettings = (): ServerStorageSettings => ({
 });
 
 /** Changing the server itself: channels, roles, settings and members. */
-export const useServerAdmin = ({ server, serverRoles, users, onlineUserIds, lastError, send, applyServerState, request }: ServerAdminContext) => {
+export const useServerAdmin = ({ server, serverRoles, lastError, send, applyServerState, request }: ServerAdminContext) => {
   const serverStorageSettings = ref<ServerStorageSettings>(defaultStorageSettings());
 
   const normalizeServerStorageSettings = (payload: any): ServerStorageSettings => ({
@@ -349,72 +347,19 @@ export const useServerAdmin = ({ server, serverRoles, users, onlineUserIds, last
     send('submit_admin_key', { key });
   };
 
-  const kickMember = (targetUserId: string, options: { reason?: string; deleteMode?: ModerationDeleteMode; deleteHours?: number }) => {
-    const reason = (options.reason || '').trim();
-    const deleteMode = options.deleteMode || 'none';
-    const payload: {
-      targetUserId: string;
-      reason?: string;
-      deleteMode?: ModerationDeleteMode;
-      deleteHours?: number;
-    } = {
-      targetUserId,
-      deleteMode
-    };
+  type RemovalOptions = { reason?: string; deleteMode?: ModerationDeleteMode; deleteHours?: number };
 
-    if (reason) {
-      payload.reason = reason;
-    }
-    if (deleteMode === 'hours' && typeof options.deleteHours === 'number' && options.deleteHours > 0) {
-      payload.deleteHours = options.deleteHours;
-    }
-
-    users.value = users.value.filter((u) => u.id !== targetUserId);
-    onlineUserIds.value.delete(targetUserId);
-    send('kick_member', payload);
+  /** Resolves when the member is gone, and rejects with what the server says against it. */
+  const removeMember = async (type: 'kick_member' | 'ban_member', targetUserId: string, { reason, ...options }: RemovalOptions & Record<string, unknown>) => {
+    await request(type, { targetUserId, ...options, reason: reason?.trim() || undefined }, (message) =>
+      message?.type === 'moderation_action_applied' && message.payload?.targetUserId === targetUserId ? true : null);
   };
 
-  const banMember = (
-    targetUserId: string,
-    options: {
-      reason?: string;
-      deleteMode?: ModerationDeleteMode;
-      deleteHours?: number;
-      blacklistIdentity?: boolean;
-      blacklistIp?: boolean;
-    }
-  ) => {
-    const reason = (options.reason || '').trim();
-    const deleteMode = options.deleteMode || 'none';
-    const payload: {
-      targetUserId: string;
-      reason?: string;
-      deleteMode?: ModerationDeleteMode;
-      deleteHours?: number;
-      blacklistIdentity?: boolean;
-      blacklistIp?: boolean;
-    } = {
-      targetUserId,
-      deleteMode
-    };
+  const kickMember = (targetUserId: string, options: RemovalOptions) => removeMember('kick_member', targetUserId, options);
 
-    if (reason) {
-      payload.reason = reason;
-    }
-    if (deleteMode === 'hours' && typeof options.deleteHours === 'number' && options.deleteHours > 0) {
-      payload.deleteHours = options.deleteHours;
-    }
-    if (options.blacklistIdentity) {
-      payload.blacklistIdentity = true;
-    }
-    if (options.blacklistIp) {
-      payload.blacklistIp = true;
-    }
-
-    users.value = users.value.filter((u) => u.id !== targetUserId);
-    onlineUserIds.value.delete(targetUserId);
-    send('ban_member', payload);
-  };
+  /** Without `duration_seconds` a ban stays until somebody lifts it. */
+  const banMember = (targetUserId: string, options: RemovalOptions & { blacklistIdentity: boolean; blacklistIp: boolean; duration_seconds?: number }) =>
+    removeMember('ban_member', targetUserId, options);
 
   const handlers: MessageHandlers = {
     server_storage_settings: (payload: any) => {

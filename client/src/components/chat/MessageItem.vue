@@ -21,6 +21,7 @@ const openMessageMenu = (event: MouseEvent) => {
 
 <template>
   <div
+    :data-message-id="entry.messageId"
     class="flex items-start gap-3 hover:bg-zinc-900/40 py-1 px-2 -mx-2 rounded-lg transition-colors duration-100 group long-press-menu"
     @contextmenu="openMessageMenu"
   >

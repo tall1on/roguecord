@@ -9,7 +9,11 @@ import { dbAll, dbGet, dbRun } from './store';
 // --- Users ---
 export interface User {
   id: string;
+  /** The nickname if there is one. */
   username: string;
+  /** The name that belongs to the account and is the same on every server. */
+  account_name?: string;
+  nickname?: string | null;
   public_key: string;
   avatar_url: string | null;
   avatar_mime_type: string | null;
@@ -29,9 +33,17 @@ export interface User {
 }
 
 // Without last_ip: user rows are sent to every member, addresses are for moderators only.
-export const userColumns = `id, username, public_key, public_key_id, avatar_url, avatar_mime_type, avatar_storage_provider,
+export const userColumns = `id, COALESCE(nickname, username) AS username, username AS account_name, nickname, public_key, public_key_id, avatar_url, avatar_mime_type, avatar_storage_provider,
   avatar_storage_key, avatar_storage_name, driver_avatar_url, driver_avatar_mime_type, driver_avatar_storage_provider,
   driver_avatar_storage_key, driver_avatar_storage_name, status_emoji, status_text, presence_status, role, created_at`;
+
+/** What others see for a joined `users` table with this alias. */
+export const shownName = (table: string) => `COALESCE(${table}.nickname, ${table}.username)`;
+
+/** A condition for bans that count now. Timed ones end by themselves. */
+export const activeBan = "active = 1 AND (expires_at IS NULL OR expires_at > unixepoch('subsec') * 1000)";
+
+export const setUserNickname = (id: string, nickname: string | null) => dbRun('UPDATE users SET nickname = ? WHERE id = ?', [nickname, id]);
 
 export const getLastIps = async (userId?: string): Promise<Map<string, string>> => {
   const rows = await dbAll<{ id: string; last_ip: string }>(
@@ -169,7 +181,7 @@ export async function findPreviousIdentity(ids: string[]) {
 export function rotateUserKey(id: string, oldKey: string, newKey: string, ip: string | null) {
   return dbGet<User>(`UPDATE OR IGNORE users SET public_key = ?, public_key_id = ?
     WHERE id = ? AND public_key = ? AND public_key_id = ?
-      AND NOT EXISTS (SELECT 1 FROM ban_rules WHERE active = 1 AND (
+      AND NOT EXISTS (SELECT 1 FROM ban_rules WHERE ${activeBan} AND (
         (blacklist_identity = 1 AND (target_user_id = ? OR target_public_key IN (?, ?)))
         OR (blacklist_ip = 1 AND target_ip = ?)))
     RETURNING ${userColumns}`, [newKey, keyId(newKey), id, oldKey, keyId(oldKey), id, oldKey, newKey, ip]);

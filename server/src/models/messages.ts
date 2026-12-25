@@ -6,7 +6,7 @@ import { sqlStore } from '../sql';
 import { hydrateUsersWithServerRoles } from './roles';
 import { getServer } from './server';
 import { dbAll, dbGet, dbRun, getPersistedS3ConfigForMessageSerialization } from './store';
-import { resolveUserAvatarForClientWithCache, type User, type UserAvatarClientUrlCache, userColumns } from './users';
+import { resolveUserAvatarForClientWithCache, shownName, type User, type UserAvatarClientUrlCache, userColumns } from './users';
 
 // --- Messages ---
 export interface Message {
@@ -181,7 +181,7 @@ export const getMessageReplyReferences = async (
         r.content AS reply_content,
         r.created_at AS reply_created_at,
         u.id AS reply_user_join_id,
-        u.username AS reply_username,
+        ${shownName('u')} AS reply_username,
         u.avatar_url AS reply_avatar_url,
         u.avatar_mime_type AS reply_avatar_mime_type,
         u.avatar_storage_provider AS reply_avatar_storage_provider,

@@ -1,4 +1,6 @@
+export * from './auditLog';
 export * from './channels';
+export * from './complaints';
 export * from './messages';
 export * from './moderation';
 export * from './overrides';

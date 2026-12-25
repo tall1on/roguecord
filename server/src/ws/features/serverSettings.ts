@@ -13,6 +13,7 @@ import { isStorageMoving, StorageBusyError, withStorageMove } from '../../storag
 import { runStorageMigration } from '../../storage/storageMigration';
 import { ClientConnection, connectionManager } from '../connectionManager';
 import { getPermissionContext, requireServerPermission } from '../shared/permissionContext';
+import { auditServerSettings } from '../shared/settingsAudit';
 import {
   cleanupServerIconReference,
   cleanupStaleS3ServerIcons,
@@ -115,6 +116,7 @@ const handleUpdateServerSettings = async (client: ClientConnection, payload: { s
 
   try {
     const currentServer = await getServer();
+    const previousStorage = typedPayload.storage ? await getServerStorageSettings() : undefined;
     const previousIconPath = currentServer?.id === serverId ? currentServer.iconPath || null : null;
     let currentStorageType: 'data_dir' | 's3' | null = null;
     let normalizedCurrentS3Config: S3StorageConfig | null = null;
@@ -360,6 +362,8 @@ const handleUpdateServerSettings = async (client: ClientConnection, payload: { s
 
     const updatedServer = await getServer();
     const updatedStorageSettings = await getServerStorageSettings();
+    await auditServerSettings(settingsPermissionContext.user.id, { before: currentServer, after: updatedServer },
+      typedPayload.storage ? { before: previousStorage, after: updatedStorageSettings } : null);
     
     connectionManager.broadcastToAuthenticated({
       type: 'server_settings_updated',

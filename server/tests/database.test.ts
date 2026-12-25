@@ -115,3 +115,22 @@ test('permissions keep what everybody could do, and later changes survive a rest
   await start();
   assert.equal((await everyone()).permissions, '["view_channel"]');
 });
+
+test('moderation keeps bans of an existing server for good, and names as they are', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  await client.$executeRaw`INSERT INTO users (id, username, public_key) VALUES ('u', 'Old Name', 'k')`;
+  await client.$executeRaw`INSERT INTO ban_rules (id, target_user_id, blacklist_identity, blacklist_ip, moderator_user_id, active) VALUES ('b', 'u', 1, 0, 'm', 1)`;
+  // As it was before the migration.
+  for (const table of ['member_timeouts', 'audit_log', 'complaints']) await client.$executeRawUnsafe(`DROP TABLE ${table}`);
+  await client.$executeRaw`ALTER TABLE users DROP COLUMN nickname`;
+  await client.$executeRaw`ALTER TABLE ban_rules DROP COLUMN expires_at`;
+  await client.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name='0006_moderation'`;
+  await client.$disconnect();
+  await start();
+  const user = await client.users.findUniqueOrThrow({ where: { id: 'u' } });
+  assert.deepEqual([user.username, user.nickname], ['Old Name', null]);
+  const ban = await client.ban_rules.findUniqueOrThrow({ where: { id: 'b' } });
+  assert.deepEqual([ban.active, ban.expires_at], [1, null]);
+  assert.deepEqual([await client.member_timeouts.count(), await client.audit_log.count(), await client.complaints.count()], [0, 0, 0]);
+});

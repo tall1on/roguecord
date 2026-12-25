@@ -1,5 +1,6 @@
+import { getAccess } from '../../access';
 import { getServer, getUserById, getUserServerRoles } from '../../models';
-import { type ServerPermission, userHasPermission } from '../../permissions';
+import { limitRolesToTimeout, type ServerPermission, userHasPermission } from '../../permissions';
 import { ClientConnection } from '../connectionManager';
 
 export const getActiveServerId = async () => {
@@ -24,7 +25,7 @@ export const getPermissionContext = async (userId: string, requestedServerId?: s
   if (!user) return null;
 
   const roles = await getUserServerRoles(serverId, user.id, user.role);
-  return { serverId, user, roles };
+  return { serverId, user, roles: (await getAccess()).timeoutOf(userId) ? limitRolesToTimeout(roles) : roles };
 };
 
 export const hasResolvedPermission = async (userId: string, permission: ServerPermission, serverId?: string | null) => {

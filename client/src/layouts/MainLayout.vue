@@ -12,6 +12,7 @@ import InviteModal from '../components/layout/modals/InviteModal.vue'
 import ServerListSidebar from '../components/layout/ServerListSidebar.vue'
 import ChannelListSidebar from '../components/layout/ChannelListSidebar.vue'
 import MemberListSidebar from '../components/layout/MemberListSidebar.vue'
+import ModerationBar from '../components/moderation/ModerationBar.vue'
 import { canOpenServerSettings as mayOpenServerSettings } from '../components/settings/serverSections'
 import AppContextMenu from '../components/ui/AppContextMenu.vue'
 import AppDialogs from '../components/ui/AppDialogs.vue'
@@ -312,7 +313,8 @@ onUnmounted(() => {
 
       <main v-if="!inMessages && !phoneDriveChannel" v-show="contentOpen" class="content-pane flex min-w-0 flex-1 bg-zinc-900 border-l border-white/5 phone:border-l-0">
         <div class="flex flex-1 flex-col min-w-0">
-          <RouterView @open-members="showMembers = true" />
+          <ModerationBar />
+          <RouterView class="min-h-0" @open-members="showMembers = true" />
         </div>
 
         <template v-if="shouldShowMemberList">
