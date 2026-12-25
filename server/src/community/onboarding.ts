@@ -28,7 +28,7 @@ export function choosableProblem(role: AccessRole, access: AccessSnapshot): stri
   if (risky) return `Members cannot choose the role ${role.name} themselves, because it comes with the permission “${labelOf(risky)}”`;
   const lower = access.roles.find((other) => !isAdminRoleKey(other.key) && !isAllUsersRoleKey(other.key) && other.id !== role.id
     && getRolePosition(other) <= getRolePosition(role) && resolveRolePermissions(other).some((permission) => RANKED.includes(permission)));
-  return lower ? `The role ${role.name} has to be below ${lower.name}, or members who choose it are out of reach for ${lower.name}` : null;
+  return lower ? `Move the role ${role.name} below ${lower.name} first, or ${lower.name} cannot act on members who choose it` : null;
 }
 
 export const choicesOf = (questions: readonly Question[]): Choice[] => questions.flatMap(({ choices }) => choices);

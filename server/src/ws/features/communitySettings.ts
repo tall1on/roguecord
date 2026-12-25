@@ -81,8 +81,9 @@ const sendQuestions = async (client: ClientConnection, context: Context, payload
 function roleProblem(context: Context, access: AccessSnapshot, roleId: string): string | null {
   const role = access.roles.find(({ id }) => id === roleId);
   if (!role) return 'One of these roles does not exist any more';
-  if (!userHasPermission(context.roles, 'manage_roles') || !canGrantRole(context.roles, role)) return `You cannot give the role ${role.name} to members yourself`;
-  return choosableProblem(role, access);
+  const problem = choosableProblem(role, access);
+  if (problem) return problem;
+  return userHasPermission(context.roles, 'manage_roles') && canGrantRole(context.roles, role) ? null : `You cannot give the role ${role.name} to members yourself`;
 }
 
 /** The questions somebody sent, or what is wrong with them. Only ids that existed before are kept. */

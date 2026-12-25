@@ -14,7 +14,7 @@ import { automodChanged, getAutomod } from '../shared/automod';
 import { mergeChannelIds } from '../shared/chosenChannels';
 import { requestIdOf, sendError, sendTo } from '../shared/moderation';
 import { requireServerPermission } from '../shared/permissionContext';
-import { isPaused, setPause } from '../shared/raids';
+import { isPaused, restartCounting, setPause } from '../shared/raids';
 import { changes } from '../shared/settingsAudit';
 
 type Context = NonNullable<Awaited<ReturnType<typeof requireServerPermission>>>;
@@ -182,6 +182,7 @@ const handleSaveRaid = async (client: ClientConnection, payload: any) => {
   const after: RaidSettings = { enabled, members, seconds, reaction: raid.reaction, pause_minutes, alert_channel_id, paused_until: raidSettings.current.paused_until };
   const details = changes(before, after);
   await raidSettings.save(after);
+  if (Object.keys(details).length) restartCounting();
   if (Object.keys(details).length) await recordAudit({ actorId: context.user.id, action: 'raid.update', targetType: 'server', targetId: context.serverId, details });
   await sendSettings(client, context, payload);
 };

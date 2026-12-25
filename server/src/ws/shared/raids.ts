@@ -14,6 +14,9 @@ let joins: number[] = [];
 /** So that there is one alert per wave. */
 let alertedAt = 0;
 
+/** After other settings, everything starts from zero. */
+export const restartCounting = (): void => { joins = []; alertedAt = 0; };
+
 export const isPaused = ({ paused_until }: RaidSettings, now = Date.now()): boolean => paused_until !== null && paused_until > now;
 
 /** Admins who were removed can always come back. */
@@ -27,7 +30,7 @@ export async function pauseProblem(userId?: string): Promise<string | null> {
 /** Call it after the settings were loaded. It counts at once. */
 export async function setPause(until: number | null): Promise<void> {
   const saved = raidSettings.save({ ...raidSettings.current, paused_until: until });
-  joins = [];
+  restartCounting();
   await saved;
   joiningPauseChanged.emit();
 }
