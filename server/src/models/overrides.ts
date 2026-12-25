@@ -22,3 +22,9 @@ export const setPermissionOverride = async (override: PermissionOverride): Promi
   }
   invalidateAccess();
 };
+
+/** Removes everything a category or channel changes, for all roles and members. */
+export const clearPermissionOverrides = async (targetType: OverrideTarget, targetId: string): Promise<void> => {
+  await dbRun('DELETE FROM channel_permission_overrides WHERE target_type = ? AND target_id = ?', [targetType, targetId]);
+  invalidateAccess();
+};

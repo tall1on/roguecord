@@ -3,6 +3,7 @@ import { currentAccess, getAccess, type AccessSnapshot } from '../../access';
 import type { Channel } from '../../models';
 import type { ServerPermission } from '../../permissions';
 import { connectionManager, type ClientConnection } from '../connectionManager';
+import { slowmodeProblem, slowmodeRemaining } from './slowmode';
 
 function deliver(access: AccessSnapshot, channelId: string, data: string) {
   for (const client of connectionManager.getClients()) {
@@ -28,7 +29,7 @@ export function broadcastToChannel(channelId: string, message: object): Promise<
   return turn;
 }
 
-const sendError = (client: ClientConnection, message: string) => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
+export const sendError = (client: ClientConnection, message: string) => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
 
 export const canInChannel = async (userId: string | undefined, channelId: string, permission: ServerPermission): Promise<boolean> =>
   (await getAccess()).can(userId, channelId, permission);
@@ -51,7 +52,10 @@ export async function requireChannelPermission(
   return false;
 }
 
-/** Why a member cannot post in a channel, or null if they can. Every way to post has to ask. */
+/**
+ * Why a member cannot post in a channel, or null if they can. Every way to post has to ask, and then call
+ * `claimSlowmode` right before the message is created.
+ */
 export async function postingProblem(userId: string, channel: Pick<Channel, 'id' | 'type'>, withFiles: boolean): Promise<string | null> {
   const access = await getAccess();
   if (!access.can(userId, channel.id, 'view_channel')) return 'Channel not found';
@@ -59,5 +63,6 @@ export async function postingProblem(userId: string, channel: Pick<Channel, 'id'
     if (!access.can(userId, channel.id, 'send_rss_messages')) return 'RSS channels are read-only for your role';
   } else if (!access.can(userId, channel.id, 'send_messages')) return 'You cannot write in this channel';
   if (withFiles && !access.can(userId, channel.id, 'attach_files')) return 'You cannot attach files in this channel';
-  return null;
+  const wait = await slowmodeRemaining(userId, channel.id);
+  return wait ? slowmodeProblem(wait) : null;
 }

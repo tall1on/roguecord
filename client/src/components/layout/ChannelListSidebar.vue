@@ -507,10 +507,17 @@ onUnmounted(() => {
             @drop.stop.prevent="handleCategoryHeaderDrop($event, category.id)"
             @dragend="handleDragEnd"
             @contextmenu="openMenu($event, 'category', { categoryId: category.id })">
-            <div class="flex items-center text-xs font-bold text-zinc-500 group-hover:text-zinc-300 uppercase tracking-widest transition-colors">
-              <ChevronDown v-if="!category.isCollapsed" class="w-3 h-3 mr-1" />
-              <ChevronRight v-else class="w-3 h-3 mr-1" />
-              {{ category.name }}
+            <div
+              tabindex="0"
+              role="button"
+              :aria-expanded="!category.isCollapsed"
+              class="flex min-w-0 flex-1 items-center rounded-sm text-xs font-bold text-zinc-500 group-hover:text-zinc-300 uppercase tracking-widest transition-colors focus-visible:outline-2 focus-visible:outline-indigo-400"
+              @keydown.enter="toggleCategoryCollapsed(category.id)"
+              @keydown.space.prevent="toggleCategoryCollapsed(category.id)"
+            >
+              <ChevronDown v-if="!category.isCollapsed" class="w-3 h-3 mr-1 shrink-0" />
+              <ChevronRight v-else class="w-3 h-3 mr-1 shrink-0" />
+              <span class="truncate">{{ category.name }}</span>
             </div>
             <button v-if="canCreateIn(category.id)" type="button" class="text-zinc-500 hover:text-zinc-300 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-all font-bold touch:opacity-100" title="Create channel" aria-label="Create channel" @click.stop="openCreateChannel({ categoryId: category.id })">
               <Plus class="w-3.5 h-3.5" />

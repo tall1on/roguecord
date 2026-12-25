@@ -1,8 +1,7 @@
 import { computed, inject, onMounted, onUnmounted, provide, ref, watch, type InjectionKey } from 'vue'
 import { useChatStore, type ServerPermission } from '../../../stores/chat'
 import { imageBlobToDataUrl } from '../../../utils/imageWorkerClient'
-
-export const DEFAULT_ROLE_COLOR = '#9ca3af'
+import { DEFAULT_ROLE_COLOR, hasRoleChanges, mergeRoles, toRoleForms, type RoleForm } from '../../../utils/roleForm'
 
 /** The sections that share one Save button: overview, roles and storage. */
 const createServerSettingsForm = () => {
@@ -24,16 +23,7 @@ const createServerSettingsForm = () => {
     title: '',
     rulesChannelId: '',
     welcomeChannelId: '',
-    roles: [] as Array<{
-      id: string
-      key: string
-      name: string
-      color: string
-      permissions: ServerPermission[]
-      isDefault: boolean
-      isDeletable: boolean
-      position: number
-    }>,
+    roles: [] as RoleForm[],
     storage: {
       storageType: 'data_dir' as 'data_dir' | 's3',
       provider: 'generic_s3' as 'generic_s3' | 'cloudflare_r2',
@@ -70,19 +60,6 @@ const createServerSettingsForm = () => {
     serverSettingsForm.value.storage.secretKey = ''
     serverSettingsForm.value.storage.status = storageSettings.storageType
     serverSettingsForm.value.storage.lastError = storageSettings.storageLastError
-  }
-
-  const populateServerRoleSettingsForm = () => {
-    serverSettingsForm.value.roles = chatStore.serverRoles.map((role) => ({
-      id: role.id,
-      key: role.key,
-      name: role.name,
-      color: role.color || DEFAULT_ROLE_COLOR,
-      permissions: [...role.permissions],
-      isDefault: role.isDefault,
-      isDeletable: role.isDeletable,
-      position: role.position
-    }))
   }
 
   const getCurrentStorageFingerprint = () => {
@@ -151,29 +128,7 @@ const createServerSettingsForm = () => {
     )
   })
 
-  const hasRoleSettingsChanges = computed(() => {
-    const currentRoles = chatStore.serverRoles
-    const nextRoles = serverSettingsForm.value.roles
-
-    if (currentRoles.length !== nextRoles.length) {
-      return true
-    }
-
-    return currentRoles.some((role, index) => {
-      const nextRole = nextRoles[index]
-      if (!nextRole || nextRole.id !== role.id) {
-        return true
-      }
-
-      const nextName = nextRole.name.trim()
-      const nextColor = (nextRole.color || '').trim().toLowerCase()
-      const currentColor = (role.color || DEFAULT_ROLE_COLOR).trim().toLowerCase()
-      const currentPermissions = role.permissions.join('\u0000')
-      const nextPermissions = nextRole.permissions.join('\u0000')
-
-      return nextName !== role.name || nextColor !== currentColor || nextPermissions !== currentPermissions || nextRole.position !== role.position
-    })
-  })
+  const hasRoleSettingsChanges = computed(() => hasRoleChanges(serverSettingsForm.value.roles, chatStore.serverRoles))
 
   const hasServerSettingsChanges = computed(() =>
     hasGeneralSettingsChanges.value ||
@@ -487,38 +442,13 @@ const createServerSettingsForm = () => {
     removeServerIcon.value = true
   }
 
-  watch(
-    () => chatStore.serverRoles,
-    (nextRoles, previousRoles) => {
-      const previousSignature = JSON.stringify(
-        (previousRoles || []).map((role) => ({
-          id: role.id,
-          name: role.name,
-          color: role.color,
-          permissions: role.permissions,
-          position: role.position,
-          updatedAt: role.updatedAt
-        }))
-      )
-      const nextSignature = JSON.stringify(
-        (nextRoles || []).map((role) => ({
-          id: role.id,
-          name: role.name,
-          color: role.color,
-          permissions: role.permissions,
-          position: role.position,
-          updatedAt: role.updatedAt
-        }))
-      )
+  // "Saved" is about what came before the new changes.
+  watch(hasServerSettingsChanges, (changed) => { if (changed) serverSettingsSaveMessage.value = null })
 
-      if (previousSignature === nextSignature) {
-        return
-      }
-
-      populateServerRoleSettingsForm()
-    },
-    { deep: false }
-  )
+  // What was edited here stays, also when another role was saved, or somebody else changed something.
+  watch(() => chatStore.serverRoles, (next, previous) => {
+    serverSettingsForm.value.roles = mergeRoles(serverSettingsForm.value.roles, previous, next)
+  })
 
   watch(
     () => chatStore.serverStorageSettings,
@@ -565,7 +495,7 @@ const createServerSettingsForm = () => {
   const handleServerMessage = (message: any) => {
     if (message.type === 'server_role_created' || message.type === 'server_role_updated' || message.type === 'server_role_deleted' || message.type === 'server_roles_reordered') {
       serverSettingsSaveError.value = null
-      if (!serverSettingsSaveMessage.value || serverSettingsSaveMessage.value === 'Creating role...' || serverSettingsSaveMessage.value === 'Deleting role...') {
+      if (!serverSettingsSaveMessage.value || ['Creating role...', 'Deleting role...', 'Saving roles...'].includes(serverSettingsSaveMessage.value)) {
         serverSettingsSaveMessage.value = 'Roles saved.'
       }
       return
@@ -595,7 +525,7 @@ const createServerSettingsForm = () => {
   serverSettingsForm.value.title = chatStore.server?.title || chatStore.server?.name || ''
   serverSettingsForm.value.rulesChannelId = chatStore.server?.rulesChannelId || ''
   serverSettingsForm.value.welcomeChannelId = chatStore.server?.welcomeChannelId || ''
-  populateServerRoleSettingsForm()
+  serverSettingsForm.value.roles = toRoleForms(chatStore.serverRoles)
   populateServerSettingsStorageForm()
   serverIconPreviewUrl.value = chatStore.resolveServerIconUrl(chatStore.server?.iconPath || null)
 

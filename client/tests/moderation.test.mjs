@@ -22,7 +22,7 @@ test('audit entries read as sentences, also unknown ones', () => {
   assert.equal(say(entry('member.ban')), 'banned a former member')
   assert.equal(say(entry('member.kick', { target_name: '$& {target}' })), 'kicked $& {target}')
   assert.equal(say(entry('channel.create', { target_type: 'channel', target_name: 'news' })), 'created the channel #news')
-  assert.equal(say(entry('override.update', { target_type: 'channel', target_id: 'c1' }), lookup), 'changed the permissions of #general')
+  assert.equal(say(entry('channel.permissions', { target_type: 'channel', target_id: 'c1' }), lookup), 'changed the permissions of #general')
   assert.equal(say(entry('message.delete')), 'deleted a message of a member')
   assert.equal(say(entry('soundboard.playLoud', { target_name: 'horn' })), 'did “soundboard play loud” on horn')
   for (const odd of ['', '.', 'constructor.toString', '__proto__', 'channel.', 'channel.constructor']) assert.equal(typeof say(entry(odd)), 'string')

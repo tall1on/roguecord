@@ -28,6 +28,7 @@ import { usePhonePane } from '../composables/usePhonePane'
 const ServerSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/ServerSettingsModal.vue'))
 const UserSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/UserSettingsModal.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
+const RolePreviewBanner = defineAsyncComponent(() => import('../components/layout/RolePreviewBanner.vue'))
 const CameraOrientationDialog = defineAsyncComponent(() => import('../components/voice/CameraOrientationDialog.vue'))
 
 startFeatures()
@@ -267,6 +268,7 @@ onUnmounted(() => {
       <button class="mt-2 w-full rounded py-2 text-sm text-zinc-300 hover:bg-zinc-800" autofocus @click="webrtcStore.chooseCamera(null)">Cancel</button>
     </dialog>
 
+    <RolePreviewBanner v-if="chatStore.rolePreview" />
     <div class="flex min-h-0 min-w-0 flex-1 overflow-hidden relative">
       <ServerListSidebar v-show="!isPhone || !contentOpen" :phone-layout="isPhone" @open-create-server="showCreateServerModal = true" />
 

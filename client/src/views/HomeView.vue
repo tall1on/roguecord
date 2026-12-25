@@ -3,6 +3,7 @@ import { computed, defineAsyncComponent } from 'vue'
 import { Users } from 'lucide-vue-next'
 import { useChatStore } from '../stores/chat'
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
+import ChannelTopic from '../components/chat/ChannelTopic.vue'
 import MessageComposer from '../components/chat/MessageComposer.vue'
 import MessageList from '../components/chat/MessageList.vue'
 import PhoneBackButton from '../components/layout/PhoneBackButton.vue'
@@ -41,10 +42,13 @@ const activeFolderChannel = computed(() => {
       <!-- Chat Header -->
       <header class="h-12 phone:h-14 border-b border-white/5 flex items-center px-4 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
         <PhoneBackButton />
-        <h2 class="font-bold text-white flex items-center text-[15px] min-w-0">
-          <span class="text-zinc-500 text-lg mr-1.5 font-medium">#</span>
-          <span class="truncate">{{ activeTextChannel.name }}</span>
-        </h2>
+        <div class="flex min-w-0 flex-1 items-center gap-3 phone:flex-col phone:items-start phone:gap-0">
+          <h2 class="font-bold text-white flex items-center text-[15px] min-w-0 max-w-full">
+            <span class="text-zinc-500 text-lg mr-1.5 font-medium">#</span>
+            <span class="truncate">{{ activeTextChannel.name }}</span>
+          </h2>
+          <ChannelTopic :channel="activeTextChannel" />
+        </div>
         <button type="button" class="-mr-2 ml-auto grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-400 hover:text-white lg:hidden" title="Members" aria-label="Show members" @click="$emit('open-members')"><Users class="w-5 h-5" /></button>
       </header>
 

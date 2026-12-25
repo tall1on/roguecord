@@ -1,6 +1,6 @@
-import { Plus, Trash2 } from 'lucide-vue-next'
+import { Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { useChatStore } from '../stores/chat'
-import { openCreateCategory, openCreateChannel } from '../ui/channelDialogs'
+import { openChannelSettings, openCreateCategory, openCreateChannel } from '../ui/channelDialogs'
 import { addMenuSection, type MenuItem } from '../ui/menus'
 import { channelTypes } from '../utils/channelTypes'
 
@@ -14,6 +14,22 @@ export const startChannels = () => {
     if (chat.currentUserHasPermission('manage_channels')) items.push({ id: 'create-category', label: 'Create category', icon: Plus, run: openCreateCategory })
     return items
   }
+
+  // Servers without permissions per channel cannot edit channels either.
+  addMenuSection('channel', {
+    id: 'edit',
+    order: 450,
+    items: ({ channel }) => chat.hasChannelPermissions && chat.canInChannel(channel.id, 'manage_channels')
+      ? [{ id: 'edit', label: 'Edit channel', icon: Pencil, run: () => openChannelSettings({ type: 'channel', id: channel.id }) }]
+      : []
+  })
+  addMenuSection('category', {
+    id: 'edit',
+    order: 450,
+    items: ({ categoryId }) => categoryId && chat.hasChannelPermissions && chat.canInCategory(categoryId, 'manage_channels')
+      ? [{ id: 'edit', label: 'Edit category', icon: Pencil, run: () => openChannelSettings({ type: 'category', id: categoryId }) }]
+      : []
+  })
 
   addMenuSection('channel', {
     id: 'delete',

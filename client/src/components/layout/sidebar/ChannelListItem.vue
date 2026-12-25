@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from 'vue'
-import { Camera, Car, Folder, Hash, Headphones, MicOff, MonitorUp, Rss, Volume2 } from 'lucide-vue-next'
+import { Camera, Car, Folder, Hash, Headphones, MicOff, MonitorUp, Rss, Settings, Volume2 } from 'lucide-vue-next'
 import AppAvatar from '../../common/AppAvatar.vue'
 import { useChatStore, type User } from '../../../stores/chat'
 import { useDriveStore } from '../../../stores/drive'
 import { useWebRtcStore } from '../../../stores/webrtc'
+import { openChannelSettings } from '../../../ui/channelDialogs'
 import { openMenu } from '../../../ui/menus'
 import type { ChannelListViewChannel } from '../../../utils/channelListCore'
 import { getPresenceStatusColorClass } from '../../../utils/presence'
@@ -19,6 +20,8 @@ const webrtcStore = useWebRtcStore()
 const driveStore = useDriveStore()
 
 const icon = computed(() => ({ text: Hash, rss: Rss, folder: Folder, drive: Car, voice: Volume2 })[props.channel.type])
+const canEdit = computed(() => chatStore.hasChannelPermissions && chatStore.canInChannel(props.channel.id, 'manage_channels'))
+const pressRow = (event: KeyboardEvent) => (event.currentTarget as HTMLElement).click()
 const isCall = computed(() => props.channel.type === 'voice' || props.channel.type === 'drive')
 const getVoiceParticipantUser = (participant: User) => {
   return chatStore.users.find((user) => user.id === participant.id) || participant
@@ -32,11 +35,14 @@ const isVoiceUserSpeaking = (userId: string) => webrtcStore.isUserSpeaking(userI
 
 <template>
   <div>
-    <div v-if="channel.isRendered" v-bind="$attrs" class="relative flex items-center px-2 py-1.5 rounded-lg cursor-pointer group mb-[2px] transition-colors">
+    <div v-if="channel.isRendered" v-bind="$attrs" tabindex="0" role="link" :aria-current="channel.isActive ? 'page' : undefined" @keydown.enter.self="pressRow" class="focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-indigo-400 relative flex items-center px-2 py-1.5 rounded-lg cursor-pointer group mb-[2px] transition-colors">
       <div v-if="channel.showUnreadIndicator" class="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-white"></div>
       <component :is="icon" class="w-5 h-5 mr-1.5 shrink-0" :class="channel.iconClass" :title="channel.type === 'drive' ? 'Drive Together' : undefined" />
       <span class="truncate font-medium">{{ channel.name }}</span>
       <CallDurationLabel v-if="isCall && webrtcStore.getCallStartedAt(channel.id)" :channel-id="channel.id" class="ml-auto pl-2 shrink-0 text-[11px]" />
+      <button v-if="canEdit" type="button" class="ml-auto hidden shrink-0 rounded-sm pl-2 text-zinc-500 hover:text-zinc-200 group-hover:block group-focus-within:block touch:hidden! phone:hidden!" title="Edit channel" :aria-label="`Edit channel ${channel.name}`" @click.stop="openChannelSettings({ type: 'channel', id: channel.id })">
+        <Settings class="h-3.5 w-3.5" />
+      </button>
     </div>
 
     <div v-if="channel.showVoiceParticipants" class="pl-8 pr-2 pb-2 pt-1 space-y-1">

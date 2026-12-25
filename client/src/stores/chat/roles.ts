@@ -24,12 +24,29 @@ type RolesContext = {
   currentUser: Ref<User | null>;
 };
 
-/** What the server says the signed-in member may do in each channel and category they can see. */
-type OwnChannelPermissions = {
+/** What somebody may do in each channel and category they can see, as the server says. */
+type ChannelGrants = {
   sets: Set<string>[];
   channels: Map<string, number>;
   categories: Map<string, number>;
   uncategorized: number;
+};
+
+const readGrants = (payload: any): ChannelGrants | null => Array.isArray(payload?.sets) ? {
+  sets: payload.sets.map((set: unknown) => new Set(Array.isArray(set) ? set as string[] : [])),
+  channels: new Map(Object.entries(payload.channels ?? {}) as [string, number][]),
+  categories: new Map(Object.entries(payload.categories ?? {}) as [string, number][]),
+  uncategorized: Number(payload.uncategorized)
+} : null;
+
+const grantsChannel = (grants: ChannelGrants, channelId: string, permission: ServerPermission) => {
+  const index = grants.channels.get(channelId);
+  return index !== undefined && grants.sets[index]?.has(permission) === true;
+};
+
+const grantsCategory = (grants: ChannelGrants, categoryId: string | null, permission: ServerPermission) => {
+  const index = categoryId ? grants.categories.get(categoryId) : grants.uncategorized;
+  return index !== undefined && grants.sets[index]?.has(permission) === true;
 };
 
 /** Roles, and what they allow on the server and in single channels. */
@@ -81,6 +98,26 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     return ownTimeout.value && user.id === currentUser.value?.id ? limitRolesToTimeout(resolved) : resolved;
   };
 
+  /** The roles the signed-in member looks at the server with, instead of their own. */
+  const rolePreview = shallowRef<{ roleIds: string[]; grants: ChannelGrants } | null>(null);
+
+  /**
+   * The roles that decide what the app offers. While viewing as other roles it is what those allow, but never more than
+   * the own ones do. The server always checks the real roles.
+   */
+  const getActingRoles = (user: User | null | undefined): ServerRole[] => {
+    const own = resolveUserServerRoles(user);
+    const preview = rolePreview.value;
+    if (!preview || !user || user.id !== currentUser.value?.id) return own;
+    const granted = new Set(resolveUserPermissions(own));
+    return serverRoles.value
+      .filter((role) => isAllUsersRoleKey(role.key) || preview.roleIds.includes(role.id))
+      // Some keys stand for permissions of their own.
+      .map((role) => ({
+        ...role, key: isAllUsersRoleKey(role.key) ? role.key : role.id, permissions: role.permissions.filter((permission) => granted.has(permission))
+      }));
+  };
+
   const getPrimaryServerRole = (user: User | null | undefined) => {
     const resolvedRoles = resolveUserServerRoles(user);
     return [...resolvedRoles]
@@ -101,14 +138,14 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     return roleKeys.some((roleKey) => keys.has(roleKey));
   };
 
-  const userIsAdmin = (user: User | null | undefined) => rolesIncludeAdmin(resolveUserServerRoles(user));
+  const userIsAdmin = (user: User | null | undefined) => rolesIncludeAdmin(getActingRoles(user));
 
   const getUserServerPermissions = (user: User | null | undefined): ServerPermission[] => {
-    return resolveUserPermissions(resolveUserServerRoles(user));
+    return resolveUserPermissions(getActingRoles(user));
   };
 
   const userHasPermission = (user: User | null | undefined, permission: ServerPermission) => {
-    return userHasServerPermission(resolveUserServerRoles(user), permission);
+    return userHasServerPermission(getActingRoles(user), permission);
   };
 
   const currentUserHasPermission = (permission: ServerPermission) => userHasPermission(currentUser.value, permission);
@@ -116,7 +153,7 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
   const currentUserPermissions = computed(() => getUserServerPermissions(currentUser.value));
 
   const getUserHighestRolePosition = (user: User | null | undefined) => {
-    return getHighestPermissionRolePosition(resolveUserServerRoles(user));
+    return getHighestPermissionRolePosition(getActingRoles(user));
   };
 
   const canManageServerRole = (role: ServerRole | null | undefined, actor: User | null | undefined = currentUser.value) => {
@@ -124,7 +161,7 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
       return false;
     }
 
-    const actorRoles = resolveUserServerRoles(actor);
+    const actorRoles = getActingRoles(actor);
     return userHasServerPermission(actorRoles, 'manage_roles') && isRoleLowerThanHighest(actorRoles, role);
   };
 
@@ -137,7 +174,7 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
       return false;
     }
 
-    const actorRoles = resolveUserServerRoles(actor);
+    const actorRoles = getActingRoles(actor);
     if (!userHasServerPermission(actorRoles, permission)) {
       return false;
     }
@@ -146,7 +183,7 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
   };
 
   const getAssignableRoles = (actor: User | null | undefined = currentUser.value) => {
-    const actorRoles = resolveUserServerRoles(actor);
+    const actorRoles = getActingRoles(actor);
     return serverRoles.value.filter((role) => !isAllUsersRoleKey(role.key) && canGrantRole(actorRoles, role));
   };
 
@@ -154,7 +191,7 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     permissions: readonly string[] | string | null | undefined,
     actor: User | null | undefined = currentUser.value
   ) => {
-    return canGrantServerPermissions(resolveUserServerRoles(actor), permissions);
+    return canGrantServerPermissions(getActingRoles(actor), permissions);
   };
 
   const getServerRoleByKey = (roleKey: string | null | undefined) => {
@@ -170,32 +207,43 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     return getServerRoleByKey(roleKey)?.color || null;
   };
 
-  const channelPermissions = shallowRef<OwnChannelPermissions | null>(null);
+  const channelPermissions = shallowRef<ChannelGrants | null>(null);
+  /** Whether the server knows permissions per channel, and so everything that came with them. */
+  const hasChannelPermissions = computed(() => channelPermissions.value !== null);
 
   const applyChannelPermissions = (payload: any) => {
-    channelPermissions.value = Array.isArray(payload?.sets) ? {
-      sets: payload.sets.map((set: unknown) => new Set(Array.isArray(set) ? set as string[] : [])),
-      channels: new Map(Object.entries(payload.channels ?? {}) as [string, number][]),
-      categories: new Map(Object.entries(payload.categories ?? {}) as [string, number][]),
-      uncategorized: Number(payload.uncategorized)
-    } : null;
+    channelPermissions.value = readGrants(payload);
   };
 
   /** Servers without channel permissions only know what the roles allow. */
   const canInChannel = (channelId: string | null | undefined, permission: ServerPermission) => {
     const own = channelPermissions.value;
     if (!own) return currentUserHasPermission(permission);
-    const index = own.channels.get(channelId ?? '');
-    return index !== undefined && own.sets[index]?.has(permission) === true;
+    const preview = rolePreview.value;
+    return grantsChannel(own, channelId ?? '', permission) && (!preview || grantsChannel(preview.grants, channelId ?? '', permission));
   };
 
   /** For what is created in a category, or outside of all categories. */
   const canInCategory = (categoryId: string | null, permission: ServerPermission) => {
     const own = channelPermissions.value;
     if (!own) return currentUserHasPermission(permission);
-    const index = categoryId ? own.categories.get(categoryId) : own.uncategorized;
-    return index !== undefined && own.sets[index]?.has(permission) === true;
+    const preview = rolePreview.value;
+    return grantsCategory(own, categoryId, permission) && (!preview || grantsCategory(preview.grants, categoryId, permission));
   };
+
+  const applyRolePreview = (payload: any) => {
+    const roleIds = Array.isArray(payload?.role_ids) ? payload.role_ids as string[] : [];
+    const grants = readGrants(payload?.permissions);
+    rolePreview.value = roleIds.length && grants ? { roleIds, grants } : null;
+  };
+
+  /** Whether the lists show it. Only viewing as other roles hides something the server sent. */
+  const isChannelShown = (channelId: string) => !rolePreview.value || rolePreview.value.grants.channels.has(channelId);
+  const isCategoryShown = (categoryId: string) => !rolePreview.value || rolePreview.value.grants.categories.has(categoryId);
+
+  /** What the chosen roles may do in a channel, also where the member may not do it. */
+  const canPreviewInChannel = (channelId: string, permission: ServerPermission) =>
+    !!rolePreview.value && grantsChannel(rolePreview.value.grants, channelId, permission);
 
   /** The list is requested right after this, so nothing has to be corrected here. */
   const setPermissionsVersion = (version: unknown) => {
@@ -233,6 +281,7 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     serverRoles.value = [];
     channelPermissions.value = null;
     ownTimeout.value = null;
+    rolePreview.value = null;
     membersHaveDefaults = true;
   };
 
@@ -258,6 +307,12 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     getServerRoleColor,
     canInChannel,
     canInCategory,
+    hasChannelPermissions,
+    rolePreview,
+    applyRolePreview,
+    isChannelShown,
+    isCategoryShown,
+    canPreviewInChannel,
     applyChannelPermissions,
     setPermissionsVersion,
     resetRoles,

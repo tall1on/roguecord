@@ -1,31 +1,12 @@
 import { WebSocket } from 'ws';
 import { getAccess, onAccessChanged, type AccessSnapshot } from '../../access';
 import { getUserById } from '../../models';
-import { CHANNEL_PERMISSION_KEYS, PERMISSIONS_VERSION } from '../../permissions';
 import { rooms } from '../../mediasoup';
 import { connectionManager, type ClientConnection } from '../connectionManager';
 import { getResolvedUser } from '../shared/members';
 import { syncAllModeration } from './moderationSync';
+import { describePermissions, sendRolePreview } from '../shared/permissionView';
 import { enforceVoiceAccess } from './voice';
-
-/** What one client may do per channel and category. Most of them are the same, so each distinct list is sent once. */
-export function describePermissions(access: AccessSnapshot, userId: string) {
-  const sets: string[][] = [];
-  const known = new Map<string, number>();
-  const add = (granted: ReadonlySet<string>) => {
-    const list = CHANNEL_PERMISSION_KEYS.filter((key) => granted.has(key));
-    const key = list.join();
-    let index = known.get(key);
-    if (index === undefined) {
-      known.set(key, index = sets.length);
-      sets.push(list);
-    }
-    return index;
-  };
-  const channels = Object.fromEntries(access.visibleChannels(userId).map(({ id }) => [id, add(access.channelPermissions(userId, id))]));
-  const categories = Object.fromEntries(access.visibleCategories(userId).map(({ id }) => [id, add(access.categoryPermissions(userId, id))]));
-  return { version: PERMISSIONS_VERSION, sets, channels, categories, uncategorized: add(access.categoryPermissions(userId, null)) };
-}
 
 /** Remembers what the client was told, so that later changes can be sent as differences. */
 export function rememberView(client: ClientConnection, access: AccessSnapshot, userId: string) {
@@ -80,6 +61,7 @@ async function syncClients() {
     const edited = channels.some(({ id }) => view.channels.has(id) && view.channels.get(id) !== client.view!.channels.get(id));
     if (edited) send('channels_reordered', { channels });
     if (added.some(({ type }) => type === 'voice' || type === 'drive')) missingCalls.push(client);
+    sendRolePreview(client, access);
   }
   await enforceVoiceAccess(access);
   for (const client of missingCalls) await sendVoiceParticipants(client);

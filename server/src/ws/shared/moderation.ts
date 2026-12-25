@@ -3,12 +3,13 @@ import type { AccessSnapshot } from '../../access';
 import { getUserById, getUserServerRoles, type User } from '../../models';
 import { getHighestRolePosition, type ServerPermission } from '../../permissions';
 import { connectionManager, type ClientConnection } from '../connectionManager';
+import { sendError } from './channelAccess';
 import type { getPermissionContext } from './permissionContext';
 
 type Context = NonNullable<Awaited<ReturnType<typeof getPermissionContext>>>;
 
 export const sendTo = (client: ClientConnection, type: string, payload: object) => client.ws.send(JSON.stringify({ type, payload }));
-export const sendError = (client: ClientConnection, message: string) => sendTo(client, 'error', { message });
+export { sendError };
 
 /** The text a moderator gave as reason, or null. */
 export const readReason = (value: unknown): string | null => {

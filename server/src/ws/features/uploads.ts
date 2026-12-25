@@ -23,6 +23,7 @@ import {
 } from '../../uploads';
 import type { ClientConnection } from '../connectionManager';
 import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermission } from '../shared/channelAccess';
+import { claimSlowmode } from '../shared/slowmode';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
   createMessageAttachmentRecord,
@@ -278,6 +279,9 @@ const handleCompleteFileUpload = async (
         throw new Error('Reply target not found');
       }
     }
+
+    const tooSoon = await claimSlowmode(client.userId, channelId);
+    if (tooSoon) throw new Error(tooSoon);
 
     const message = await createMessage(channelId, client.userId, content || '', replyToMessageId);
     recorded = true;

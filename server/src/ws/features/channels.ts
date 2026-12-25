@@ -1,5 +1,6 @@
 import type { HandlerMap } from '../registry';
 import { getAccess } from '../../access';
+import { recordAudit } from '../../audit';
 import { rooms } from '../../mediasoup';
 import {
   categoryHasChannels,
@@ -16,7 +17,8 @@ import {
   markChannelReadUpToMessage,
   reorderCategories,
   reorderChannels,
-  updateServerSettings
+  updateServerSettings,
+  type Channel
 } from '../../models';
 import { logVoiceCallEnded } from '../../voice/callTimer';
 import { clearVoiceChannelStats } from '../../voiceAnalytics';
@@ -29,6 +31,7 @@ import { deleteStoredFiles } from '../shared/files';
 import { requireServerPermission } from '../shared/permissionContext';
 import { closeRouterSafely } from '../shared/voiceRooms';
 import { rememberView, sendVoiceParticipants, syncAccess } from './accessSync';
+import { InputError, readFeedUrl, readName, withInputErrors } from './channelDetails';
 
 const handleGetChannels = async (client: ClientConnection) => {
   if (!client.userId) return;
@@ -93,87 +96,37 @@ const handleMarkChannelRead = async (
   });
 };
 
-const handleCreateChannel = async (
+const CHANNEL_TYPES: Channel['type'][] = ['text', 'voice', 'rss', 'folder', 'drive'];
+
+const addChannel = async (
   client: ClientConnection,
-  payload: { category_id: string | null, name: string, type: 'text' | 'voice' | 'rss' | 'folder' | 'drive', feed_url?: string }
+  payload: { category_id?: string | null, name?: string, type?: Channel['type'], feed_url?: string }
 ) => {
-  if (!client.userId) return;
-  const { category_id, name, type } = payload;
-
-  const normalizedName = (name || '').trim();
-  if (!normalizedName) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Channel name is required' } }));
-    return;
-  }
-
-  if (type !== 'text' && type !== 'voice' && type !== 'rss' && type !== 'folder' && type !== 'drive') {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Invalid channel type' } }));
-    return;
-  }
-
-  const normalizedFeedUrl = typeof payload.feed_url === 'string' ? payload.feed_url.trim() : '';
-  if (type === 'rss') {
-    if (!normalizedFeedUrl) {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'RSS feed URL is required' } }));
-      return;
-    }
-
-    try {
-      const feedUrl = new URL(normalizedFeedUrl);
-      if (feedUrl.protocol !== 'http:' && feedUrl.protocol !== 'https:') {
-        client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'RSS feed URL must use http or https' } }));
-        return;
-      }
-    } catch {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Invalid RSS feed URL' } }));
-      return;
-    }
-  }
+  const { userId } = client;
+  if (!userId) return;
+  const name = readName(payload?.name, 'Channel');
+  const type = payload.type!;
+  if (!CHANNEL_TYPES.includes(type)) throw new InputError('Invalid channel type');
+  const feedUrl = type === 'rss' ? readFeedUrl(payload.feed_url) : null;
+  const categoryId = payload.category_id ?? null;
 
   const access = await getAccess();
-  if (!access.categoryPermissions(client.userId, category_id ?? null).has('manage_channels')) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Insufficient permissions to create channels' } }));
-    return;
-  }
-  if (category_id != null && !access.categories.some(({ id }) => id === category_id)) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Category not found' } }));
-    return;
-  }
+  if (!access.categoryPermissions(userId, categoryId).has('manage_channels')) throw new InputError('Insufficient permissions to create channels');
+  if (categoryId !== null && !access.categories.some(({ id }) => id === categoryId)) throw new InputError('Category not found');
 
-  try {
-    const nextPosition = await getNextChannelPosition(category_id);
-    await createChannel(category_id, normalizedName, type, nextPosition, type === 'rss' ? normalizedFeedUrl : null);
-    await syncAccess();
-  } catch (error) {
-    console.error('Failed to create channel:', error);
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to create channel' } }));
-  }
+  const { id } = await createChannel(categoryId, name, type, await getNextChannelPosition(categoryId), feedUrl);
+  await syncAccess();
+  await recordAudit({ actorId: userId, action: 'channel.create', targetType: 'channel', targetId: id, targetName: name, details: { type } });
 };
 
-const handleCreateCategory = async (
-  client: ClientConnection,
-  payload: { name?: string }
-) => {
-  if (!client.userId) return;
-
-  const normalizedName = typeof payload?.name === 'string' ? payload.name.trim() : '';
-  if (!normalizedName) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Category name is required' } }));
-    return;
-  }
-
-  if (!(await requireServerPermission(client, 'manage_channels', 'Insufficient permissions to create categories'))) {
-    return;
-  }
-
-  try {
-    const categories = await getCategories();
-    await createCategory(normalizedName, categories.length);
-    await syncAccess();
-  } catch (error) {
-    console.error('Failed to create category:', error);
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to create category' } }));
-  }
+const addCategory = async (client: ClientConnection, payload: { name?: string }) => {
+  const { userId } = client;
+  if (!userId) return;
+  const name = readName(payload?.name, 'Category');
+  if (!(await requireServerPermission(client, 'manage_channels', 'Insufficient permissions to create categories'))) return;
+  const { id } = await createCategory(name, (await getCategories()).length);
+  await syncAccess();
+  await recordAudit({ actorId: userId, action: 'category.create', targetType: 'category', targetId: id, targetName: name });
 };
 
 const handleReorderChannels = async (
@@ -237,6 +190,18 @@ const handleReorderChannels = async (
   try {
     await reorderChannels(normalizedUpdates);
     await syncAccess();
+    const categoryName = (categoryId: string | null) => access.categories.find((category) => category.id === categoryId)?.name ?? null;
+    const moved = normalizedUpdates.filter(({ id, category_id }) => existingById.get(id)!.category_id !== category_id);
+    for (const { id, category_id } of moved) {
+      const channel = existingById.get(id)!;
+      await recordAudit({
+        actorId: userId, action: 'channel.update', targetType: 'channel', targetId: id, targetName: channel.name,
+        details: { category: { from: categoryName(channel.category_id), to: categoryName(category_id) } }
+      });
+    }
+    if (normalizedUpdates.length && !moved.length) {
+      await recordAudit({ actorId: userId, action: 'channel.reorder', details: { channels: normalizedUpdates.map(({ id }) => existingById.get(id)!.name) } });
+    }
   } catch (error) {
     console.error('Failed to reorder channels:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to reorder channels' } }));
@@ -284,6 +249,7 @@ const handleReorderCategories = async (
   try {
     await reorderCategories(normalizedUpdates);
     await syncAccess();
+    await recordAudit({ actorId: client.userId, action: 'category.reorder', details: { categories: normalizedUpdates.map(({ id }) => existingById.get(id)!.name) } });
   } catch (error) {
     console.error('Failed to reorder categories:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to reorder categories' } }));
@@ -305,7 +271,8 @@ const handleDeleteCategory = async (client: ClientConnection, payload: { categor
     return;
   }
 
-  if (!access.categories.some((category) => category.id === categoryId)) {
+  const category = access.categories.find((entry) => entry.id === categoryId);
+  if (!category) {
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Category not found' } }));
     return;
   }
@@ -318,6 +285,7 @@ const handleDeleteCategory = async (client: ClientConnection, payload: { categor
   try {
     await deleteCategory(categoryId);
     await syncAccess();
+    await recordAudit({ actorId: client.userId, action: 'category.delete', targetType: 'category', targetId: categoryId, targetName: category.name });
   } catch (error) {
     console.error('Failed to delete category:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete category' } }));
@@ -390,6 +358,9 @@ const handleDeleteChannel = async (client: ClientConnection, payload: { channel_
     }
 
     await syncAccess();
+    await recordAudit({
+      actorId: client.userId, action: 'channel.delete', targetType: 'channel', targetId: channel_id, targetName: channel.name, details: { type: channel.type }
+    });
   } catch (error) {
     console.error('Failed to delete channel:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete channel' } }));
@@ -400,8 +371,8 @@ const handleDeleteChannel = async (client: ClientConnection, payload: { channel_
 export const channelHandlers: HandlerMap = {
   get_channels: handleGetChannels,
   mark_channel_read: handleMarkChannelRead,
-  create_channel: handleCreateChannel,
-  create_category: handleCreateCategory,
+  create_channel: (client, payload) => withInputErrors(client, 'Failed to create channel', () => addChannel(client, payload)),
+  create_category: (client, payload) => withInputErrors(client, 'Failed to create category', () => addCategory(client, payload)),
   reorder_channels: handleReorderChannels,
   reorder_categories: handleReorderCategories,
   delete_category: handleDeleteCategory,

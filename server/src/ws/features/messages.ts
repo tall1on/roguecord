@@ -23,6 +23,7 @@ import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../../storage/
 import { buildS3StorageKey, uploadFileToS3 } from '../../storage/s3Storage';
 import type { ClientConnection } from '../connectionManager';
 import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermission } from '../shared/channelAccess';
+import { claimSlowmode } from '../shared/slowmode';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
   buildAttachmentReadUrl,
@@ -110,6 +111,12 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Reply target not found' } }));
       return;
     }
+  }
+
+  const tooSoon = await claimSlowmode(client.userId, channel_id);
+  if (tooSoon) {
+    client.ws.send(JSON.stringify({ type: 'error', payload: { message: tooSoon } }));
+    return;
   }
 
   const message = await createMessage(channel_id, client.userId, content || '', replyToMessageId);

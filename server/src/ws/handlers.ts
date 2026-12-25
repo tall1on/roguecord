@@ -5,6 +5,7 @@ import { auditLogHandlers } from './features/auditLog';
 import { authHandlers } from './features/auth';
 import { channelHandlers } from './features/channels';
 import { complaintHandlers } from './features/complaints';
+import { channelDetailHandlers } from './features/channelDetails';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
@@ -13,6 +14,7 @@ import { moderationHandlers } from './features/moderation';
 import { moderationSyncHandlers } from './features/moderationSync';
 import { nicknameHandlers } from './features/nicknames';
 import { overrideHandlers } from './features/overrides';
+import { permissionInsightHandlers } from './features/permissionInsight';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
@@ -33,6 +35,7 @@ const registry = createRegistry(
   authHandlers,
   channelHandlers,
   complaintHandlers,
+  channelDetailHandlers,
   driveHandlers,
   driveRecordingHandlers,
   folderHandlers,
@@ -41,6 +44,7 @@ const registry = createRegistry(
   moderationSyncHandlers,
   nicknameHandlers,
   overrideHandlers,
+  permissionInsightHandlers,
   profileHandlers,
   roleHandlers,
   serverSettingsHandlers,
