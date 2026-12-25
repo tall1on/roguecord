@@ -1,0 +1,13 @@
+/** Lets parts of the server react to a change without the part that makes it knowing about them. */
+export function signal<T>() {
+  const listeners = new Set<(value: T) => void>();
+  return {
+    on(listener: (value: T) => void) { listeners.add(listener); },
+    emit(value: T) { for (const listener of listeners) listener(value); }
+  };
+}
+
+/** The read channels, notification settings or presence of a member, by id. */
+export const memberStateChanged = signal<string>();
+/** The name or icon of the server. */
+export const serverLookChanged = signal<void>();

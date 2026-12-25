@@ -401,6 +401,9 @@ function connect(url: string) {
       if (type === 'dm:directory') send(route, 'leave');
       return;
     }
+    // What happens on this server while another one is open. Older servers do not answer.
+    if (type === 'dm:directory') send(route, 'watch');
+    if (type === 'dm:watch_state' || type === 'dm:watch_message') post('watch', { url, type: type.slice('dm:watch_'.length), payload: p });
     if (type === 'dm:refill') enqueue(async () => {
       send(route, 'publish', await mailbox.publish(ratchet.device, await ratchet.prekeys()));
     });

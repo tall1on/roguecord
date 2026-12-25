@@ -204,64 +204,61 @@ export const useSavedConnections = ({ server, lastError, connect, disconnect, us
     }
   };
 
-  const applyServerState = (nextServer: Server) => {
-    server.value = nextServer;
+  /** Takes over the name and icon of a server in the list, which does not have to be the open one. */
+  const applyServerLook = (connectionId: string, nextServer: Pick<Server, 'title' | 'iconPath' | 'updatedAt'>) => {
+    const currentConnection = savedConnections.value.find((c) => c.id === connectionId);
+    if (!currentConnection) return;
+    const nextTitle = (nextServer.title || '').trim();
+    const resolvedIconUrl = resolveServerIconUrl(nextServer.iconPath || null, currentConnection.address, nextServer.updatedAt || null);
+    const cachedEntry = getCachedServerIcon(currentConnection.id);
+    let hasChanges = false;
 
-    if (activeConnectionId.value) {
-      const currentConnection = savedConnections.value.find((c) => c.id === activeConnectionId.value);
-      if (currentConnection) {
-        const nextTitle = (nextServer.title || '').trim();
-        const resolvedIconUrl = resolveServerIconUrl(nextServer.iconPath || null, currentConnection.address, nextServer.updatedAt || null);
-        const cachedEntry = getCachedServerIcon(currentConnection.id);
-        let hasChanges = false;
+    if (nextTitle && currentConnection.name !== nextTitle) {
+      currentConnection.name = nextTitle;
+      hasChanges = true;
+    }
 
-        if (nextTitle && currentConnection.name !== nextTitle) {
-          currentConnection.name = nextTitle;
-          hasChanges = true;
+    if ((currentConnection.iconUrl || null) !== resolvedIconUrl) {
+      currentConnection.iconUrl = resolvedIconUrl;
+      hasChanges = true;
+    }
+
+    const nextCachedIconUrl = cachedEntry?.dataUrl || currentConnection.cachedIconUrl || null;
+    if ((currentConnection.cachedIconUrl || null) !== nextCachedIconUrl) {
+      currentConnection.cachedIconUrl = nextCachedIconUrl;
+      hasChanges = true;
+    }
+
+    if (resolvedIconUrl) {
+      void cacheServerIcon(currentConnection.id, resolvedIconUrl).then((entry) => {
+        if (!entry) {
+          return;
         }
 
-        if ((currentConnection.iconUrl || null) !== resolvedIconUrl) {
-          currentConnection.iconUrl = resolvedIconUrl;
-          hasChanges = true;
+        const refreshedConnection = savedConnections.value.find((c) => c.id === currentConnection.id);
+        if (!refreshedConnection) {
+          return;
         }
 
-        const nextCachedIconUrl = cachedEntry?.dataUrl || currentConnection.cachedIconUrl || null;
-        if ((currentConnection.cachedIconUrl || null) !== nextCachedIconUrl) {
-          currentConnection.cachedIconUrl = nextCachedIconUrl;
-          hasChanges = true;
-        }
-
-        if (resolvedIconUrl) {
-          void cacheServerIcon(currentConnection.id, resolvedIconUrl).then((entry) => {
-            if (!entry) {
-              return;
-            }
-
-            const refreshedConnection = savedConnections.value.find((c) => c.id === currentConnection.id);
-            if (!refreshedConnection) {
-              return;
-            }
-
-            if (refreshedConnection.cachedIconUrl !== entry.dataUrl) {
-              refreshedConnection.cachedIconUrl = entry.dataUrl;
-              localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
-            }
-          });
-        } else if (currentConnection.cachedIconUrl || cachedEntry) {
-          currentConnection.cachedIconUrl = null;
-          removeCachedServerIcon(currentConnection.id);
-          hasChanges = true;
-        }
-
-        if (hasChanges) {
+        if (refreshedConnection.cachedIconUrl !== entry.dataUrl) {
+          refreshedConnection.cachedIconUrl = entry.dataUrl;
           localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
         }
-      }
-
-      if (!currentConnection && nextServer.title) {
-        localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
-      }
+      });
+    } else if (currentConnection.cachedIconUrl || cachedEntry) {
+      currentConnection.cachedIconUrl = null;
+      removeCachedServerIcon(currentConnection.id);
+      hasChanges = true;
     }
+
+    if (hasChanges) {
+      localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
+    }
+  };
+
+  const applyServerState = (nextServer: Server) => {
+    server.value = nextServer;
+    if (activeConnectionId.value) applyServerLook(activeConnectionId.value, nextServer);
   };
 
   const removeCurrentServerAndFallback = () => {
@@ -306,6 +303,7 @@ export const useSavedConnections = ({ server, lastError, connect, disconnect, us
     addSavedConnection,
     addServerConnection,
     removeSavedConnection,
+    applyServerLook,
     applyServerState,
     removeCurrentServerAndFallback
   };

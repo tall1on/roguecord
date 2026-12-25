@@ -2,9 +2,10 @@ import { reactive, watch, type Ref } from 'vue';
 import type { Key } from '../utils/identityVault';
 import { rememberServer, unexpectedAddress } from '../utils/knownServers';
 import type { Contact, Letter } from '../workers/inboxWorker';
+import type { WatchEvent } from './otherServers';
 
 export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKeys: () => { current: Key; previous: Key[] } | undefined,
-  socket: Ref<WebSocket | null>, notify: () => void) {
+  socket: Ref<WebSocket | null>, notify: () => void, onWatch: (event: WatchEvent) => void) {
   let worker: Worker | undefined;
   let registering: WebSocket | null = null;
   let subscriptions = new Map<string, 'joined' | 'leaving'>();
@@ -56,7 +57,11 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKeys:
             current.postMessage({ type: 'login', url, serverId, trusted });
             break;
           }
-          case 'revoked': remember(value); break;
+          case 'revoked':
+            remember(value);
+            onWatch({ url: value, type: 'gone', payload: null });
+            break;
+          case 'watch': onWatch(value); break;
           case 'contacts': state.contacts = value; break;
           case 'error': state.error = value; break;
           case 'threadDeleted': {
@@ -125,6 +130,7 @@ export function useInbox(identity: Ref<{ fingerprint: string } | null>, getKeys:
       }
       // Only this device leaves. Messages for the user's other devices stay on the server.
       remember(url, 'leaving');
+      onWatch({ url, type: 'gone', payload: null });
       worker?.postMessage({ type: 'leave', url });
     }
   };

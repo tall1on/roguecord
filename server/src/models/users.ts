@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import { invalidateAccess } from '../access';
 import { keyId } from '../authKeys';
 import { buildDriverAvatarClientUrl } from '../storage/driverAvatarStorage';
+import { memberStateChanged } from '../signals';
 import type { S3StorageConfig } from '../storage/s3Storage';
 import { buildUserAvatarClientUrl } from '../storage/userAvatarStorage';
 import { dbAll, dbGet, dbRun } from './store';
@@ -253,6 +254,7 @@ export const updateUserPresenceStatus = async (
   presenceStatus: 'online' | 'idle' | 'dnd' | 'invisible'
 ): Promise<void> => {
   await dbRun('UPDATE users SET presence_status = ? WHERE id = ?', [presenceStatus, id]);
+  memberStateChanged.emit(id);
 };
 
 export const updateUserProfile = async (input: {

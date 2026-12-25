@@ -107,6 +107,7 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 | Admin bootstrap | A single-use admin key is printed on first start (only when no admin exists) to claim the first admin account. |
 | Invites, join modes &amp; privilege keys | A server is open to everyone with the address, asks new members for a password, or needs an invite link (with expiry, number of uses and roles). Privilege keys give a role to an existing member. |
 | Notifications, keybinds &amp; appearance | Notification level and mute per server and channel (synced), desktop notifications, configurable keys (also outside the window in the desktop app during a call), a quick switcher (Ctrl+K), light/dark theme, accent colour, compact view and text size. |
+| Several servers at once | Unread messages, mentions and notifications of all saved servers, and calls that go on while another server is open. |
 | Connection keep-alive | WebSocket ping/pong heartbeat that terminates stale connections. |
 
 ### 🚧 Partial / In-progress

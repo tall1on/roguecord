@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { db } from '../db';
 import { keyId, refuseHost, verifyAuthSignature } from '../authKeys';
 import type { ClientConnection } from './connectionManager';
+import { startWatching, stopWatching } from './watch';
 
 const guild = new Map<ClientConnection, { uid: string; key: string }>();
 const sessions = new Map<ClientConnection, string>();
@@ -58,6 +59,7 @@ export async function revokeInbox(uid: string) {
   const id = old.fingerprint;
   for (const [client, owner] of sessions) if (owner === id) {
     sessions.delete(client);
+    stopWatching(client);
     client.ws.close(4003, 'Membership ended');
   }
   await run('DELETE FROM dm_queue WHERE sender=? OR recipient=?', id, id);
@@ -73,11 +75,12 @@ export async function enableInbox(client: ClientConnection, uid: string, key: st
 export function disconnectInbox(client: ClientConnection) {
   guild.delete(client);
   sessions.delete(client);
+  stopWatching(client);
   devices.delete(client);
   challenges.delete(client);
 }
 
-// Dedicated inbox sockets never acquire a guild userId or change voice/presence.
+// Dedicated inbox sockets never acquire a guild userId or touch voice. One that watches the server makes its owner online.
 export async function handleInbox(client: ClientConnection, type: string, p: any) {
   const auth = guild.get(client);
   if (type === 'dm:register' && auth && client.userId === auth.uid) {
@@ -138,6 +141,11 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
   const sender = sessions.get(client);
   if (!sender) return;
   const device = devices.get(client);
+  if (type === 'dm:watch') {
+    const [member] = await rows<{uid: string}>(`SELECT uid FROM ${members} WHERE fingerprint=?`, sender);
+    if (member && sessions.get(client) === sender && client.ws.readyState === 1) await startWatching(client, member.uid);
+    return;
+  }
   if (type === 'dm:publish' && device) {
     if (!Array.isArray(p?.keys) || p.keys.length !== 16 || !p.keys.every(curveKey) || new Set(p.keys).size !== 16) return;
     const batch = JSON.stringify(p.keys);
@@ -162,6 +170,7 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
         // The user's other devices stay, with the messages that wait for them.
         for (const [target, owner] of sessions) if (owner === sender && devices.get(target) === device) {
           sessions.delete(target);
+          stopWatching(target);
           target.ws.close(4003, 'Membership ended');
         }
         broadcast('removed', { id: sender });

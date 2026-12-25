@@ -1,6 +1,8 @@
 import { PHONE_LAYOUT_QUERY } from '../composables/usePhoneLayout'
 import router from '../router'
 import { useChatStore } from '../stores/chat'
+import { useCallHostStore } from '../stores/callHost'
+import { onServerEvent } from '../stores/serverEvents'
 import { useVoiceControlStore } from '../stores/voiceControl'
 import { useWebRtcStore } from '../stores/webrtc'
 
@@ -24,6 +26,24 @@ export const goToServer = (address: string) => {
   void router.push({ name: 'home' })
   const active = chat.savedConnections.find(({ id }) => id === chat.activeConnectionId)
   if (active?.address !== address || !chat.isConnected) chat.connect(address)
+}
+
+/** Opens a channel that can be on another server. */
+export const goToChannelOn = (address: string | null | undefined, channelId: string) => {
+  const chat = useChatStore()
+  if (chat.channels.some(({ id }) => id === channelId)) return goToChannel(channelId)
+  if (!address || !chat.savedConnections.some((connection) => connection.address === address)) return
+  goToServer(address)
+  const stop = onServerEvent('channels_list', () => {
+    stop()
+    if (chat.savedConnections.find(({ id }) => id === chat.activeConnectionId)?.address === address) goToChannel(channelId)
+  })
+}
+
+/** Back to the channel of the current call. */
+export const goToCall = () => {
+  const channelId = useWebRtcStore().activeVoiceChannelId
+  if (channelId) goToChannelOn(useCallHostStore().address, channelId)
 }
 
 export const goToPrivateMessages = (fingerprint?: string) => {

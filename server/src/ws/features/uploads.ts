@@ -1,11 +1,10 @@
 import type { HandlerMap } from '../registry';
-import { getAccess } from '../../access';
-import { withMessageEmbeds } from '../../messages/embeds';
+import { filterMessage } from '../../messages/filters';
 import {
   createFolderChannelFile,
   createMessage,
+  createMessageAttachment,
   getChannelById,
-  getMessageAttachments,
   getMessageById,
   getUserById,
   markChannelReadUpToMessage
@@ -26,13 +25,12 @@ import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermiss
 import { claimSlowmode } from '../shared/slowmode';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
-  createMessageAttachmentRecord,
   deleteStoredFiles,
   getNormalizedFileExtension,
   storeFile
 } from '../shared/files';
-import { getResolvedUser } from '../shared/members';
 import { messageTextProblem } from '../shared/messageTargets';
+import { publishMessage } from '../shared/publish';
 import { getStorageRuntimeConfig } from '../shared/storageConfig';
 
 const handleBeginFileUpload = async (
@@ -265,17 +263,16 @@ const handleCompleteFileUpload = async (
       throw new Error('Channel not found');
     }
 
-    const user = await getResolvedUser(client.userId);
-    if (!user) {
-      throw new Error('User not found');
-    }
-
     const problem = await postingProblem(client.userId, channel, true) ?? messageTextProblem(content, true);
     if (problem) throw new Error(problem);
 
-    let replyToMessage = null;
+    const refusal = await filterMessage({
+      userId: client.userId, channelId, content, fileNames: uploads.map(({ originalName }) => originalName), isEdit: false
+    });
+    if (refusal) throw new Error(refusal);
+
     if (replyToMessageId) {
-      replyToMessage = await getMessageById(replyToMessageId);
+      const replyToMessage = await getMessageById(replyToMessageId);
       if (!replyToMessage || replyToMessage.channel_id !== channelId || !(await canInChannel(client.userId, channelId, 'read_message_history'))) {
         throw new Error('Reply target not found');
       }
@@ -286,10 +283,8 @@ const handleCompleteFileUpload = async (
 
     const message = await createMessage(channelId, client.userId, content || '', replyToMessageId);
     recorded = true;
-    const createdAttachments = [];
     for (const upload of stored) {
-      createdAttachments.push(await createMessageAttachmentRecord({
-        channelId,
+      await createMessageAttachment({
         messageId: message.id,
         originalName: upload.originalName,
         storageName: upload.storageName,
@@ -297,7 +292,7 @@ const handleCompleteFileUpload = async (
         storageKey: upload.storageKey,
         mimeType: upload.mimeType,
         sizeBytes: upload.expectedSize
-      }));
+      });
     }
 
     await markChannelReadUpToMessage({
@@ -307,27 +302,7 @@ const handleCompleteFileUpload = async (
       messageCreatedAt: message.created_at
     });
 
-    const replyAttachmentMap = replyToMessage ? await getMessageAttachments([replyToMessage.id]) : {};
-    const replyUser = replyToMessage ? await getResolvedUser(replyToMessage.user_id) : null;
-
-    const messageWithUser = await withMessageEmbeds({
-      ...message,
-      user,
-      attachments: createdAttachments,
-      reactions: message.reactions || [],
-      reply_to_message: replyToMessage && replyUser
-        ? {
-            ...replyToMessage,
-            user: replyUser,
-            attachments: replyAttachmentMap[replyToMessage.id] || []
-          }
-        : null
-    }, (await getAccess()).embedsLinksOf(user, channelId));
-
-    await broadcastToChannel(channelId, {
-      type: 'new_message',
-      payload: { message: messageWithUser }
-    });
+    await publishMessage(message);
     client.ws.send(JSON.stringify({ type: 'file_upload_completed', payload: { upload_id: uploadId } }));
   } catch (error) {
     // Nothing refers to these files yet, so nobody could ever see or delete them.

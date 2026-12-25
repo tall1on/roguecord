@@ -6,8 +6,8 @@ import { applyElementVolume } from '../utils/audioVolume'
 import { microphoneProducerOptions } from '../utils/microphoneBitrate'
 import { storedRef } from '../utils/preferences'
 import { voiceGate } from '../utils/voiceGate'
-import { useChatStore } from './chat'
-import { onServerEvent, onServerReset } from './serverEvents'
+import { useCallHostStore } from './callHost'
+import { onCallEvent } from './serverEvents'
 import { useVoiceControlStore } from './voiceControl'
 import { useWebRtcStore } from './webrtc'
 
@@ -20,7 +20,7 @@ const KEPT_MS = 6000
 
 /** Talking to chosen people or channels only. The server decides who gets the sound; nobody else is told. */
 export const useWhisperStore = defineStore('whisper', () => {
-  const chat = useChatStore()
+  const host = useCallHostStore()
   const rtc = useWebRtcStore()
   const control = useVoiceControlStore()
 
@@ -28,10 +28,10 @@ export const useWhisperStore = defineStore('whisper', () => {
 
   /** Chosen people and channels, by server. */
   const allTargets = storedRef<Record<string, Targets>>('voice:whisper:v1', {})
-  const serverKey = computed(() => chat.activeConnectionId ?? '')
+  const serverKey = computed(() => host.connectionId ?? '')
   const targets = computed<Targets>(() => allTargets.value[serverKey.value] ?? { userIds: [], channelIds: [] })
-  const users = computed(() => chat.users.filter(({ id }) => targets.value.userIds.includes(id)))
-  const channels = computed(() => chat.channels.filter(({ id }) => targets.value.channelIds.includes(id)))
+  const users = computed(() => host.users.filter(({ id }) => targets.value.userIds.includes(id)))
+  const channels = computed(() => host.channels.filter(({ id }) => targets.value.channelIds.includes(id)))
   const hasTargets = computed(() => users.value.length + channels.value.length > 0)
   const targetLabel = computed(() => [...users.value.map(({ username }) => username), ...channels.value.map(({ name }) => name)].join(', '))
 
@@ -44,7 +44,7 @@ export const useWhisperStore = defineStore('whisper', () => {
   }
 
   const isSupported = computed(() => control.serverVersion >= 2)
-  const canWhisper = computed(() => isSupported.value && !control.speakProblem && chat.canInChannel(rtc.activeVoiceChannelId, 'whisper'))
+  const canWhisper = computed(() => isSupported.value && !control.speakProblem && host.canInChannel(rtc.activeVoiceChannelId, 'whisper'))
   const isWhispering = computed(() => voiceGate.whispering)
   /** How many people hear the current whisper. Null until the server has answered. */
   const reached = ref<number | null>(null)
@@ -93,7 +93,7 @@ export const useWhisperStore = defineStore('whisper', () => {
     reached.value = null
     // From here on the call hears nothing, before anything goes to the others.
     voiceGate.whispering = true
-    chat.send('voice_whisper_start', {
+    host.send('voice_whisper_start', {
       channel_id: rtc.activeVoiceChannelId,
       user_ids: users.value.map(({ id }) => id),
       channel_ids: channels.value.map(({ id }) => id)
@@ -107,7 +107,7 @@ export const useWhisperStore = defineStore('whisper', () => {
     producer?.pause()
     voiceGate.whispering = false
     reached.value = null
-    if (rtc.activeVoiceChannelId) chat.send('voice_whisper_stop', { channel_id: rtc.activeVoiceChannelId })
+    if (rtc.activeVoiceChannelId) host.send('voice_whisper_stop', { channel_id: rtc.activeVoiceChannelId })
   }
 
   /** For a key or button. Returns whether it means something right now. */
@@ -134,10 +134,10 @@ export const useWhisperStore = defineStore('whisper', () => {
   })
   watch(() => rtc.micBitrate, (maxBitrate) => { producer?.setRtpEncodingParameters({ maxBitrate }).catch(() => {}) })
 
-  onServerEvent('voice_whisper_reached', ({ channel_id, count }) => {
+  onCallEvent('voice_whisper_reached', ({ channel_id, count }) => {
     if (channel_id === rtc.activeVoiceChannelId && voiceGate.whispering) reached.value = Number(count) || 0
   })
-  onServerEvent('voice_whisper_refused', ({ channel_id, message }) => {
+  onCallEvent('voice_whisper_refused', ({ channel_id, message }) => {
     if (channel_id !== rtc.activeVoiceChannelId || !voiceGate.whispering) return
     notify(message)
     stop()
@@ -169,7 +169,7 @@ export const useWhisperStore = defineStore('whisper', () => {
     entry.audio.srcObject = null
   }
 
-  onServerEvent('voice_whisper_consumer', async ({ channel_id, transport_id, consumer_id, producer_id, user_id, rtpParameters }) => {
+  onCallEvent('voice_whisper_consumer', async ({ channel_id, transport_id, consumer_id, producer_id, user_id, rtpParameters }) => {
     const transport = rtc.recvTransport
     if (channel_id !== rtc.activeVoiceChannelId || transport?.id !== transport_id) return
     try {
@@ -183,7 +183,7 @@ export const useWhisperStore = defineStore('whisper', () => {
       applyVolume(entry)
       await rtc.applyOutputSettingsToAudioElement(audio)
       audio.play().catch((error) => console.warn('Could not play a whisper:', error))
-      chat.send('voice_whisper_ready', { channel_id, consumer_id })
+      host.send('voice_whisper_ready', { channel_id, consumer_id })
     } catch (error) {
       console.error('Could not receive a whisper:', error)
     }
@@ -201,18 +201,18 @@ export const useWhisperStore = defineStore('whisper', () => {
     if (!isShown) openDialog(IncomingWhispers)
     isShown = true
   }
-  onServerEvent('voice_whisper_state', ({ channel_id, user_id, active, user }) => {
+  onCallEvent('voice_whisper_state', ({ channel_id, user_id, active, user }) => {
     if (channel_id === rtc.activeVoiceChannelId) setIncoming(user_id, active === true, user)
   })
-  onServerEvent('voice_whisper_ended', ({ user_id, consumer_id }) => {
+  onCallEvent('voice_whisper_ended', ({ user_id, consumer_id }) => {
     stopPlaying(consumer_id)
     setIncoming(user_id, false)
   })
 
-  onServerEvent('voice_whisper_blocks', ({ user_ids }) => { blockedIds.value = Array.isArray(user_ids) ? user_ids : [] })
-  onServerEvent('voice_channel_joined', ({ voice_version }) => { if (Number(voice_version) >= 2) chat.send('get_voice_whisper_blocks', {}) })
+  onCallEvent('voice_whisper_blocks', ({ user_ids }) => { blockedIds.value = Array.isArray(user_ids) ? user_ids : [] })
+  onCallEvent('voice_channel_joined', ({ voice_version }) => { if (Number(voice_version) >= 2) host.send('get_voice_whisper_blocks', {}) })
   const setBlocked = (userId: string, blocked: boolean) => {
-    chat.send('voice_whisper_block', { user_id: userId, blocked })
+    host.send('voice_whisper_block', { user_id: userId, blocked })
     if (blocked) incoming.delete(userId)
   }
 
@@ -224,7 +224,7 @@ export const useWhisperStore = defineStore('whisper', () => {
     for (const id of [...playing.keys()]) stopPlaying(id)
     incoming.clear()
   }, { flush: 'sync' })
-  onServerReset(() => { blockedIds.value = [] })
+  watch(() => host.connectionId, () => { blockedIds.value = [] })
 
   return {
     targets, users, channels, hasTargets, targetLabel, toggleTarget,

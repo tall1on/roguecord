@@ -3,7 +3,6 @@ import crypto from 'node:crypto';
 import { getAccess } from '../../access';
 import { consumeAdminKey, setAdminKeyEnabled } from '../../admin';
 import { isMlDsaKey, refuseHost, validHistory, validPublicKey, verifyAuthSignature } from '../../authKeys';
-import { withMessageEmbeds } from '../../messages/embeds';
 import {
   createMessage,
   createUser,
@@ -37,7 +36,6 @@ import {
 } from '../../storage/driverAvatarStorage';
 import { buildUserAvatarClientUrl, type ParsedUserAvatarDataUrl, parseUserAvatarDataUrl } from '../../storage/userAvatarStorage';
 import { ClientConnection, connectionManager } from '../connectionManager';
-import { broadcastToChannel } from '../shared/channelAccess';
 import { applyInvite, checkJoin, claimJoin, isRefusal, releaseJoin, sendJoinRefusal, type JoinProof, type JoinRequest } from '../shared/joining';
 import { rememberView } from './accessSync';
 import { enableInbox } from '../inbox';
@@ -55,6 +53,7 @@ import {
   serializeMemberForViewer
 } from '../shared/members';
 import { getActiveServerId, getPermissionContext } from '../shared/permissionContext';
+import { publishMessage } from '../shared/publish';
 import { getPersistedS3Config } from '../shared/storageConfig';
 import { normalizeIp } from './moderation';
 import { isPrivilegeKey, usePrivilegeKey } from './privilegeKeys';
@@ -407,12 +406,7 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
             const systemUser = await getOrCreateSystemUser();
             const welcomeContent = `Welcome ${user.username} to the server!`;
             const message = await createMessage(server.welcomeChannelId, systemUser.id, welcomeContent);
-            const messageWithUser = await withMessageEmbeds({ ...message, user: systemUser });
-            
-            await broadcastToChannel(server.welcomeChannelId, {
-              type: 'new_message',
-              payload: { message: messageWithUser }
-            });
+            await publishMessage(message);
           }
         }
 }

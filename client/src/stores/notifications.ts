@@ -91,17 +91,20 @@ export const useNotificationsStore = defineStore('notifications', () => {
     })
   }
 
-  /** The member can be on another server by the time they click. */
-  const openChannel = async (channelId: string, address: string | undefined) => {
-    const { goToChannel, goToServer } = await loadNavigation()
-    if (chat.channels.some(({ id }) => id === channelId)) return goToChannel(channelId)
-    if (!address || !chat.savedConnections.some((connection) => connection.address === address)) return
-    const stop = onServerEvent('channels_list', () => {
-      stop()
-      goToChannel(channelId)
+  /** For messages on a server that is not open. That server already checked what the member wants to hear about. */
+  const notifyElsewhere = (address: string, serverName: string, message: { channel_id: string; channel: string; author: string; text: string }) => {
+    if (!webrtc.isDeafened) playSound('message')
+    const title = `${message.author} in #${message.channel}`
+    showDesktopNotification({
+      ...(notificationPrivacy.value === 'nothing' ? { title: 'New message', body: serverName }
+        : { title, body: notificationPrivacy.value === 'sender' ? serverName : `${message.text || 'Sent an attachment'}\n${serverName}` }),
+      tag: `channel:${message.channel_id}`,
+      onOpen: () => openChannel(message.channel_id, address)
     })
-    goToServer(address)
   }
+
+  /** The member can be on another server by the time they click. */
+  const openChannel = async (channelId: string, address: string | undefined) => (await loadNavigation()).goToChannelOn(address, channelId)
 
   const notifyPrivateMessage = () => {
     if (doNotDisturb()) return
@@ -111,6 +114,6 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   return {
     settings, available, isServerMuted, mutedChannelIds, unreadChannelIds,
-    get, isChannelMuted, change, markRead, notifyMessage, notifyPrivateMessage
+    get, isChannelMuted, change, markRead, notifyMessage, notifyElsewhere, notifyPrivateMessage
   }
 })

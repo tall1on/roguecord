@@ -8,6 +8,7 @@ import { useComposerStore } from '../../stores/composer'
 import { useSlowmodeStore } from '../../stores/slowmode'
 import { useMessageTextStore } from '../../stores/messageText'
 import { formatFileSize, getFolderFileIconClass, getReplyAuthorName, getReplyPreviewText } from '../../utils/chatViewCore'
+import { getMenuSections, openMenu } from '../../ui/menus'
 import { getFileIcon } from '../../utils/fileIcons'
 import { canAttachFiles, getPostingProblem } from '../../utils/messageRights'
 import { MAX_MESSAGE_LENGTH } from '../../utils/messageText'
@@ -54,6 +55,23 @@ const onOpenMessageAttachmentPicker = () => {
   if (!mayAttach.value || composer.isSending) return
   messageAttachmentInput.value?.click()
 }
+
+/** With more than files to add, the + opens a menu. */
+const addMenuButton = ref<HTMLButtonElement | null>(null)
+const addSections = computed(() => getMenuSections('composer', { channel: props.channel }).filter(({ id }) => id !== 'files'))
+const onAdd = (event: MouseEvent) => {
+  if (!addSections.value.length) return onOpenMessageAttachmentPicker()
+  const { left, top } = addMenuButton.value!.getBoundingClientRect()
+  // Without a pointer, the focus goes along.
+  const byKeyboard = event.detail === 0
+  openMenu(new MouseEvent('contextmenu', { clientX: left, clientY: top }), 'composer', { channel: props.channel })
+  if (byKeyboard) void nextTick(() => document.querySelector<HTMLElement>('[role="menu"] button')?.focus())
+}
+watch(() => composer.fileRequest, (channelId) => {
+  if (channelId !== props.channel.id) return
+  composer.fileRequest = null
+  onOpenMessageAttachmentPicker()
+}, { flush: 'sync' })
 
 const closeMessageEmojiPicker = () => {
   messageEmojiPickerOpen.value = false
@@ -237,7 +255,7 @@ const sendMessage = async () => {
       </p>
     </div>
     <div class="phone:relative bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 phone:p-1.5 flex items-end gap-2.5 phone:gap-1.5 shadow-xs focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="postingProblem ? 'opacity-80' : ''">
-      <button type="button" aria-label="Attach files" class="w-8 h-8 phone:w-9 phone:h-9 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="!mayAttach || composer.isSending" :title="mayAttach || postingProblem ? undefined : 'You cannot attach files in this channel'" @click="onOpenMessageAttachmentPicker">
+      <button ref="addMenuButton" type="button" :aria-label="addSections.length ? 'Add to the message' : 'Attach files'" :aria-haspopup="addSections.length ? 'menu' : undefined" class="w-8 h-8 phone:w-9 phone:h-9 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="(!mayAttach && !addSections.length) || composer.isSending" :title="mayAttach || postingProblem || addSections.length ? undefined : 'You cannot attach files in this channel'" @click="onAdd">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
       </button>
       <MessageTextField

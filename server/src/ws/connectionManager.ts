@@ -4,6 +4,8 @@ export interface ClientConnection {
   ws: WebSocket;
   userId?: string;
   ipAddress?: string;
+  /** Whose app this is, if it only watches the server in the background. Such a client has no `userId`. */
+  watcherId?: string;
   authBusy?: boolean;
   isAlive: boolean;
   missedPongs?: number;
@@ -40,22 +42,28 @@ class ConnectionManager {
     client.userId = userId;
   }
 
+  /** Everybody whose app runs, whether they have this server open or another one. */
   getOnlineUserIds(): string[] {
     const ids = new Set<string>();
     for (const client of this.clients) {
-      if (client.userId) {
-        ids.add(client.userId);
-      }
+      const id = client.userId ?? client.watcherId;
+      if (id) ids.add(id);
     }
     return Array.from(ids);
   }
 
   isUserOnline(userId: string, excludeClient?: ClientConnection): boolean {
     for (const client of this.clients) {
-      if (client !== excludeClient && client.userId === userId) {
+      if (client !== excludeClient && (client.userId === userId || client.watcherId === userId)) {
         return true;
       }
     }
+    return false;
+  }
+
+  /** Whether they have this server open. */
+  isUserConnected(userId: string): boolean {
+    for (const client of this.clients) if (client.userId === userId) return true;
     return false;
   }
 

@@ -11,6 +11,8 @@ export type MenuTargets = {
   /** The empty space of the channel list. */
   channelList: Record<string, never>
   message: { message: Message }
+  /** The + next to the message field. */
+  composer: { channel: Channel }
 }
 export type MenuKind = keyof MenuTargets
 

@@ -49,6 +49,14 @@ const grantsCategory = (grants: ChannelGrants, categoryId: string | null, permis
   return index !== undefined && grants.sets[index]?.has(permission) === true;
 };
 
+/** What somebody may do, to continue with it elsewhere. */
+export type RolesState = {
+  serverRoles: ServerRole[];
+  channelPermissions: ChannelGrants | null;
+  ownTimeout: { until: number; reason: string | null } | null;
+  membersHaveDefaults: boolean;
+};
+
 /** Roles, and what they allow on the server and in single channels. */
 export const useRoles = ({ server, currentUser }: RolesContext) => {
   const serverRoles = ref<ServerRole[]>([]);
@@ -285,7 +293,19 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     membersHaveDefaults = true;
   };
 
+  const exportState = (): RolesState => ({
+    serverRoles: serverRoles.value, channelPermissions: channelPermissions.value, ownTimeout: ownTimeout.value, membersHaveDefaults
+  });
+  const importState = (state: RolesState) => {
+    membersHaveDefaults = state.membersHaveDefaults;
+    serverRoles.value = state.serverRoles;
+    channelPermissions.value = state.channelPermissions;
+    ownTimeout.value = state.ownTimeout;
+  };
+
   return {
+    exportState,
+    importState,
     serverRoles,
     ownTimeout,
     getPrimaryServerRole,

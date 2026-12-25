@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getAccess } from '../../access';
 import { recordAudit } from '../../audit';
-import { withMessageEmbeds } from '../../messages/embeds';
+import { filterMessage } from '../../messages/filters';
 import {
   createMessage,
   createMessageAttachment,
@@ -29,7 +29,6 @@ import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermiss
 import { claimSlowmode } from '../shared/slowmode';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
-  buildAttachmentReadUrl,
   deleteStoredMessageAttachment,
   enrichMessageAttachmentsForClient,
   getNormalizedFileExtension,
@@ -37,8 +36,8 @@ import {
   sanitizeFileName,
   storeFile
 } from '../shared/files';
-import { getResolvedUser } from '../shared/members';
 import { isId, messageTextProblem, moderatableAuthors, requireMessage } from '../shared/messageTargets';
+import { publishMessage } from '../shared/publish';
 import { getStorageRuntimeConfig } from '../shared/storageConfig';
 
 const MESSAGE_PAGE_SIZE = 25;
@@ -119,20 +118,17 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     return;
   }
 
-  const user = await getResolvedUser(client.userId);
-  if (!user) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'User not found' } }));
-    return;
-  }
-
-  let replyToMessage = null;
   if (replyToMessageId) {
-    replyToMessage = await getMessageById(replyToMessageId);
+    const replyToMessage = await getMessageById(replyToMessageId);
     if (!replyToMessage || replyToMessage.channel_id !== channel_id || !(await canInChannel(client.userId, channel_id, 'read_message_history'))) {
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Reply target not found' } }));
       return;
     }
   }
+
+  const fileNames = attachments.map((attachment) => sanitizeFileName(typeof attachment?.file_name === 'string' ? attachment.file_name : 'attachment'));
+  const refusal = await filterMessage({ userId: client.userId, channelId: channel_id, content, fileNames, isEdit: false });
+  if (refusal) return sendError(client, refusal);
 
   const tooSoon = await claimSlowmode(client.userId, channel_id);
   if (tooSoon) {
@@ -141,8 +137,6 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
   }
 
   const message = await createMessage(channel_id, client.userId, content, replyToMessageId);
-
-  const createdAttachments: Array<Record<string, unknown>> = [];
 
   for (const attachment of attachments) {
     const originalName = sanitizeFileName(typeof attachment?.file_name === 'string' ? attachment.file_name : 'attachment');
@@ -192,7 +186,7 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
       fs.writeFileSync(filePath, fileBuffer);
     }
 
-    const createdAttachment = await createMessageAttachment({
+    await createMessageAttachment({
       messageId: message.id,
       originalName,
       storageName,
@@ -202,18 +196,6 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
       sizeBytes: fileBuffer.length
     });
 
-    createdAttachments.push({
-      ...createdAttachment,
-      url: await buildAttachmentReadUrl({
-        storageProvider,
-        channelId: channel_id,
-        storageName,
-        storageKey,
-        originalName,
-        mimeType,
-        persistedS3Config: storageRuntime.storageType === 's3' ? storageRuntime.s3Config : null
-      })
-    });
   }
 
   await markChannelReadUpToMessage({
@@ -222,28 +204,7 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     messageId: message.id,
     messageCreatedAt: message.created_at
   });
-  
-  const replyAttachmentMap = replyToMessage ? await getMessageAttachments([replyToMessage.id]) : {};
-  const replyUser = replyToMessage ? await getResolvedUser(replyToMessage.user_id) : null;
-
-  const messageWithUser = await withMessageEmbeds({
-    ...message,
-    user,
-    attachments: createdAttachments,
-    reactions: message.reactions || [],
-    reply_to_message: replyToMessage && replyUser
-      ? {
-          ...replyToMessage,
-          user: replyUser,
-          attachments: replyAttachmentMap[replyToMessage.id] || []
-        }
-      : null
-  }, (await getAccess()).embedsLinksOf(user, channel_id));
-
-  await broadcastToChannel(channel_id, {
-    type: 'new_message',
-    payload: { message: messageWithUser }
-  });
+  await publishMessage(message);
 };
 
 // Emoji only: other clients render this text.

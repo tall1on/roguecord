@@ -1,21 +1,7 @@
-import type { Message, User } from '../stores/chat'
 import { findMentions, parseMessageText } from '../../../server/src/messageText'
 
-/** Whether a message is meant for this member: by name, through one of their roles, or for everyone. */
-export const mentionsUser = (message: Pick<Message, 'mentions'>, user: Pick<User, 'id' | 'role_ids'> | null | undefined): boolean => {
-  const { mentions } = message
-  if (!mentions || !user) return false
-  return mentions.everyone || mentions.users.includes(user.id) || mentions.roles.some((id) => user.role_ids?.includes(id))
-}
-
-export type NamedMention = { name: string; color: string | null }
-
-/** The current names of what texts mention. Whatever is missing is gone, or not for this member to know. */
-export type MentionNames = {
-  users: Map<string, NamedMention>
-  roles: Map<string, NamedMention>
-  channels: Map<string, string>
-}
+export { mentionsUser } from '../../../server/src/notificationRules'
+export type { MentionNames, NamedMention } from '../../../server/src/plainText'
 
 type Mentionable = { id: string; name: string }
 export type MentionKind = 'user' | 'role' | 'channel'

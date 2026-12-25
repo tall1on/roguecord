@@ -1,4 +1,4 @@
-import { Copy, Eraser, ListChecks, Pencil, Pin, PinOff, Reply, Trash2 } from 'lucide-vue-next'
+import { Copy, Eraser, ListChecks, Paperclip, Pencil, Pin, PinOff, Reply, Trash2 } from 'lucide-vue-next'
 import { defineAsyncComponent, watch } from 'vue'
 import { PHONE_LAYOUT_QUERY } from '../composables/usePhoneLayout'
 import { useChatStore, type Message } from '../stores/chat'
@@ -10,7 +10,7 @@ import { useMessageTextStore } from '../stores/messageText'
 import { addMenuSection, type MenuItem } from '../ui/menus'
 import { keepReadingPosition, resetMessageNavigation, returnToNewest, showNavigationNotice } from '../ui/messageNavigation'
 import { editedMessageId, messagePanel, resetMessageTools, startMessageSelection, stopMessageSelection } from '../ui/messageTools'
-import { canDeleteMessage, canEditMessage, canManageMessages, canReactInChannel, getPostingProblem } from '../utils/messageRights'
+import { canAttachFiles, canDeleteMessage, canEditMessage, canManageMessages, canReactInChannel, getPostingProblem } from '../utils/messageRights'
 
 const QuickReactions = defineAsyncComponent(() => import('../components/chat/QuickReactions.vue'))
 const CleanupMessagesDialog = defineAsyncComponent(() => import('../components/dialogs/CleanupMessagesDialog.vue'))
@@ -101,6 +101,14 @@ export const startMessages = () => {
         ? [{ id: 'delete', label: 'Delete message', icon: Trash2, danger: true, run: () => chat.deleteMessage(message.channel_id, message.id) }]
         : [])
     ]
+  })
+
+  addMenuSection('composer', {
+    id: 'files',
+    order: 100,
+    items: ({ channel }) => [{
+      id: 'files', label: 'Attach files', icon: Paperclip, disabled: !canAttachFiles(channel), run: () => { composer.fileRequest = channel.id }
+    }]
   })
 
   addMenuSection('channel', {

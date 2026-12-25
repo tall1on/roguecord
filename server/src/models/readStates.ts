@@ -1,5 +1,6 @@
 import { forgetReadMentions, getUnreadMentions } from './mentions';
 import { latestMessage } from './messages';
+import { memberStateChanged } from '../signals';
 import { dbAll, dbRun } from './store';
 
 export interface ChannelReadState {
@@ -98,6 +99,7 @@ export const markChannelReadUpToMessage = async (input: {
     ]
   );
   await forgetReadMentions(input);
+  memberStateChanged.emit(input.userId);
 };
 
 export const getChannelUnreadStatesForUser = async (userId: string): Promise<ChannelUnreadState[]> => {

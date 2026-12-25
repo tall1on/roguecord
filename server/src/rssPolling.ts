@@ -8,9 +8,8 @@ import {
   reserveRssItem,
   type Channel
 } from './models';
-import { withMessageEmbeds } from './messages/embeds';
 import { buildRssContentFingerprint, normalizeRssItemUrl } from './rssDedup';
-import { broadcastToChannel } from './ws/shared/channelAccess';
+import { publishMessage } from './ws/shared/publish';
 
 type ParsedFeedItem = {
   key: string;
@@ -192,16 +191,7 @@ const pollChannelFeed = async (channel: Channel) => {
       const message = await createMessage(channel.id, rssBotUser.id, formatMessageContent(item));
       await completeRssItem(channel.id, item.key, message.id);
 
-      await broadcastToChannel(channel.id, {
-        type: 'new_message',
-        payload: {
-          message: await withMessageEmbeds({
-            ...message,
-            reactions: message.reactions || [],
-            user: rssBotUser
-          })
-        }
-      });
+      await publishMessage(message);
     } catch (error) {
       console.error(
         `[RSS DEBUG] Insert failed, releasing reservation channel=${channel.id} key=${item.key} fingerprint=${contentFingerprint}`,

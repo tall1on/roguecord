@@ -19,10 +19,10 @@ import {
   normalizeServerAddress,
   normalizeUser as normalizeUserCore,
   resolveConnectedServerBaseUrl as resolveConnectedServerBaseUrlCore,
-  WS_MESSAGE_WORKER_THRESHOLD,
   type WsMessageNormalizationContext
 } from '../utils/wsMessageCore';
-import { parseWsMessageInWorker } from '../utils/wsMessageWorkerClient';
+import { callPark } from './chat/callPark';
+import { channelsAfter, sortChannels } from './chat/channelList';
 import { useSavedConnections } from './chat/connections';
 import { useFolders } from './chat/folders';
 import { useJoining } from './chat/joining';
@@ -31,38 +31,25 @@ import { useMessages } from './chat/messages';
 import { useLocalProfile } from './chat/profile';
 import { useRoles } from './chat/roles';
 import { useServerAdmin } from './chat/serverAdmin';
+import { createHeartbeat, createIncoming, reconnectDelay } from './chat/socket';
 import { createSocketWait } from './chat/socketWait';
 import type {
   ActiveMainPanel, Category, Channel, ChannelUnreadState, Message, MessageHandlers, MessageReaction, ModerationNotice, Server, User
 } from './chat/types';
 import { useUploads } from './chat/uploads';
 import { useInbox } from './inbox';
-import { emitServerEvent, emitServerReset } from './serverEvents';
+import { emitCallEvent, emitServerEvent, emitServerReset } from './serverEvents';
 import { useNotificationsStore } from './notifications';
+import { useOtherServersStore } from './otherServers';
 
 export type { ServerPermission } from '../utils/serverPermissions';
 export type * from './chat/types';
-
-const PING_INTERVAL_MS = 25000;
-const PONG_TIMEOUT_MS = 20000;
 
 /** The end and the reason of a kick or ban, as sentences. */
 const describeRemoval = (payload: any) => [
   typeof payload?.expiresAt === 'number' ? ` It ends ${formatMoment(payload.expiresAt)}.` : '',
   payload?.reason ? ` Reason: ${payload.reason}` : ''
 ].join('');
-
-const compareChannels = (a: Channel, b: Channel) => {
-  const aCategory = a.category_id || '';
-  const bCategory = b.category_id || '';
-  if (aCategory !== bCategory) {
-    return aCategory.localeCompare(bCategory);
-  }
-  if (a.position !== b.position) {
-    return a.position - b.position;
-  }
-  return a.name.localeCompare(b.name);
-};
 
 export const useChatStore = defineStore('chat', () => {
   const ws = ref<WebSocket | null>(null);
@@ -155,7 +142,7 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const { prepareAuthentication, inboxKeys, ...identity } = useIdentityVault();
-  const inbox = useInbox(identity.identityInfo, inboxKeys, ws, () => useNotificationsStore().notifyPrivateMessage());
+  const inbox = useInbox(identity.identityInfo, inboxKeys, ws, () => useNotificationsStore().notifyPrivateMessage(), (event) => useOtherServersStore().receive(event));
   const pendingAuth = new WeakMap<WebSocket, Awaited<ReturnType<typeof prepareAuthentication>>>();
 
   const {
@@ -181,7 +168,7 @@ export const useChatStore = defineStore('chat', () => {
   const {
     localAvatar, localDriverAvatar, initializeStoredAvatar, initializeStoredDriverAvatar, getAuthAvatarDataUrl, getAuthDriverAvatarDataUrl, ...profile
   } = useLocalProfile({ ws, isConnected, currentUser, send });
-  const { handlers: roleHandlers, applyChannelPermissions, setPermissionsVersion, resetRoles, ...roles } = useRoles({ server, currentUser });
+  const { handlers: roleHandlers, applyChannelPermissions, setPermissionsVersion, resetRoles, exportState: exportRoles, importState: _importRoles, ...roles } = useRoles({ server, currentUser });
   const { handlers: memberHandlers, ...members } = useMembers({
     currentUser,
     currentUserRole,
@@ -287,19 +274,8 @@ export const useChatStore = defineStore('chat', () => {
     persistActiveChannelId(null);
   };
 
-  let pingInterval: number | null = null;
-  let pongTimeout: number | null = null;
-
-  const clearHeartbeat = () => {
-    if (pingInterval !== null) {
-      window.clearInterval(pingInterval);
-      pingInterval = null;
-    }
-    if (pongTimeout !== null) {
-      window.clearTimeout(pongTimeout);
-      pongTimeout = null;
-    }
-  };
+  const heartbeat = createHeartbeat();
+  let incoming: ReturnType<typeof createIncoming> | null = null;
 
   let reconnectTimer: number | null = null;
   let reconnectAttempts = 0;
@@ -312,18 +288,13 @@ export const useChatStore = defineStore('chat', () => {
   const scheduleReconnect = (url: string) => {
     if (reconnectTimer) return;
     
-    // Fast initial reconnect (500ms), exponential backoff with jitter, max 5000ms
-    const baseDelay = Math.min(500 * Math.pow(1.5, reconnectAttempts), 5000);
-    const jitter = Math.random() * 200; // Add up to 200ms of jitter
-    const delay = Math.floor(baseDelay + jitter);
-    
     isConnecting.value = true;
     
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null;
       reconnectAttempts++;
       connect(url, false); 
-    }, delay);
+    }, reconnectDelay(reconnectAttempts));
   };
 
   let connectedUrl: string | null = null;
@@ -354,7 +325,7 @@ export const useChatStore = defineStore('chat', () => {
     // Browsers add a slash to ws.url, so compare what we asked for.
     if (ws.value && connectedUrl === wsUrl && (currentUser.value || isConnecting.value || isAuthPending.value)) return;
     // While reconnecting there is no socket, but the state still belongs to the previous server.
-    if (ws.value || (connectedUrl && connectedUrl !== wsUrl)) disconnect();
+    if (ws.value || (connectedUrl && connectedUrl !== wsUrl)) disconnect({ keepCall: connectedUrl !== wsUrl });
     connectedUrl = wsUrl;
     
     isIntentionalDisconnect = false;
@@ -370,80 +341,21 @@ export const useChatStore = defineStore('chat', () => {
     isInitialSyncPending.value = false;
     hasReceivedInitialChannels.value = false;
     hasReceivedInitialMemberList.value = false;
-    clearHeartbeat();
+    heartbeat.stop();
     const socket = new WebSocket(wsUrl);
     ws.value = socket;
     
     let hasConnectedOnce = false;
-    const incomingQueue: string[] = [];
-    let isProcessingIncoming = false;
-
-    const deliverParsedMessage = (data: any, normalized: boolean) => {
-      if (ws.value !== socket || data.type === 'pong') {
-        return;
+    const messages = createIncoming({
+      getContext: createWsMessageNormalizationContext,
+      deliver: (data, normalized) => {
+        if (ws.value !== socket || data.type === 'pong') return;
+        handleMessage(data, normalized).catch((error) => console.error('Could not handle a server message:', error));
+        emitServerEvent(data);
+        if (!callPark.isParked()) emitCallEvent(data);
       }
-      handleMessage(data, normalized).catch((error) => console.error('Could not handle a server message:', error));
-      emitServerEvent(data);
-    };
-
-    const processRawMessageSync = (raw: string) => {
-      try {
-        const data = JSON.parse(raw);
-        deliverParsedMessage(data, false);
-      } catch (err) {
-        console.error('Failed to parse WebSocket message:', err);
-      }
-    };
-
-    const drainIncomingQueue = async () => {
-      try {
-        while (incomingQueue.length > 0) {
-          if (ws.value !== socket) {
-            incomingQueue.length = 0;
-            return;
-          }
-          const raw = incomingQueue.shift()!;
-          if (raw.length < WS_MESSAGE_WORKER_THRESHOLD) {
-            processRawMessageSync(raw);
-            continue;
-          }
-          let result: { message: any; normalized: boolean };
-          try {
-            result = await parseWsMessageInWorker(raw, createWsMessageNormalizationContext());
-          } catch {
-            if (ws.value !== socket) {
-              incomingQueue.length = 0;
-              return;
-            }
-            processRawMessageSync(raw);
-            continue;
-          }
-          if (ws.value !== socket) {
-            incomingQueue.length = 0;
-            return;
-          }
-          try {
-            deliverParsedMessage(result.message, result.normalized);
-          } catch (err) {
-            console.error('Failed to parse WebSocket message:', err);
-          }
-        }
-      } finally {
-        isProcessingIncoming = false;
-      }
-    };
-
-    const enqueueIncomingRaw = (raw: string) => {
-      if (raw.length < WS_MESSAGE_WORKER_THRESHOLD && incomingQueue.length === 0 && !isProcessingIncoming) {
-        processRawMessageSync(raw);
-        return;
-      }
-      incomingQueue.push(raw);
-      if (!isProcessingIncoming) {
-        isProcessingIncoming = true;
-        void drainIncomingQueue();
-      }
-    };
+    });
+    incoming = messages;
 
     socket.onopen = () => {
       if (ws.value !== socket) return;
@@ -457,30 +369,7 @@ export const useChatStore = defineStore('chat', () => {
         authenticate(profile.localUsername.value);
       }
 
-      clearHeartbeat();
-      pingInterval = window.setInterval(() => {
-        if (ws.value !== socket) return;
-        if (socket.readyState !== WebSocket.OPEN) return;
-        if (pongTimeout !== null) return;
-
-        if (!send('ping', {})) return;
-
-        let unsent = socket.bufferedAmount;
-        const onTimeout = () => {
-          pongTimeout = null;
-          if (ws.value !== socket || socket.readyState !== WebSocket.OPEN) return;
-          if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-          // The ping waits behind an upload. As long as that moves, the connection works.
-          if (socket.bufferedAmount > 0 && socket.bufferedAmount < unsent) {
-            unsent = socket.bufferedAmount;
-            pongTimeout = window.setTimeout(onTimeout, PONG_TIMEOUT_MS);
-            return;
-          }
-          console.warn('WebSocket pong timeout, reconnecting...');
-          socket.close();
-        };
-        pongTimeout = window.setTimeout(onTimeout, PONG_TIMEOUT_MS);
-      }, PING_INTERVAL_MS);
+      heartbeat.start(socket);
     };
     
     socket.onclose = () => {
@@ -493,9 +382,9 @@ export const useChatStore = defineStore('chat', () => {
       hasReceivedInitialChannels.value = false;
       hasReceivedInitialMemberList.value = false;
       ws.value = null;
-      incomingQueue.length = 0;
+      messages.close();
       
-      clearHeartbeat();
+      heartbeat.stop();
       
       if (!isIntentionalDisconnect) {
         connectionError.value = 'Connection lost. Reconnecting...';
@@ -523,16 +412,38 @@ export const useChatStore = defineStore('chat', () => {
     
     socket.onmessage = (event) => {
       if (ws.value !== socket) return;
-      if (pongTimeout !== null) {
-        window.clearTimeout(pongTimeout);
-        pongTimeout = null;
-      }
+      heartbeat.answered();
       const raw = typeof event.data === 'string' ? event.data : String(event.data);
-      enqueueIncomingRaw(raw);
+      messages.push(raw);
     };
   };
 
-  const disconnect = () => {
+  /** Offers this connection to the call, if one goes on here. */
+  const parkCall = (): boolean => {
+    const connection = savedConnections.value.find(({ id }) => id === activeConnectionId.value);
+    if (!connection || !currentUser.value || !callPark.wants()) return false;
+    const isSignedIn = isSocketOpen() && !isAuthPending.value;
+    const waiting = incoming?.close() ?? [];
+    callPark.keep({
+      connection: { id: connection.id, address: connection.address, name: connection.name },
+      socket: isSignedIn ? ws.value : null,
+      waiting,
+      currentUser: currentUser.value,
+      server: server.value,
+      users: members.users.value,
+      channels: channels.value,
+      roles: exportRoles(),
+      isKnownServer: (serverId, url) => !unexpectedAddress(serverId, url),
+      signIn: async () => {
+        const { auth, payload } = await createAuthRequest(profile.localUsername.value ?? '');
+        return { request: payload, respond: auth.respond };
+      }
+    });
+    return isSignedIn;
+  };
+
+  const disconnect = ({ keepCall = false } = {}) => {
+    const isSocketKept = keepCall && parkCall();
     connectedUrl = null;
     isIntentionalDisconnect = true;
     lastDisconnectWasIntentional.value = true;
@@ -544,11 +455,15 @@ export const useChatStore = defineStore('chat', () => {
       window.clearTimeout(reconnectTimer);
       reconnectTimer = null;
     }
-    clearHeartbeat();
+    heartbeat.stop();
 
+    incoming?.close();
+    incoming = null;
     if (ws.value) {
-      ws.value.onclose = null;
-      ws.value.close();
+      if (!isSocketKept) {
+        ws.value.onclose = null;
+        ws.value.close();
+      }
       ws.value = null;
     }
     isConnected.value = false;
@@ -684,7 +599,7 @@ export const useChatStore = defineStore('chat', () => {
         
       case 'channels_list':
         categories.value = payload.categories;
-        channels.value = Array.isArray(payload.channels) ? [...payload.channels].sort(compareChannels) : [];
+        channels.value = sortChannels(payload.channels);
         uncategorizedCategoryDeleted.value = payload.uncategorized_category_deleted === true;
         applyChannelPermissions(payload.permissions);
         applyUnreadStatesFromServer(payload.unreadStates as ChannelUnreadState[] | undefined);
@@ -712,7 +627,7 @@ export const useChatStore = defineStore('chat', () => {
         break;
         
       case 'channel_created':
-        channels.value = [...channels.value.filter((c) => c.id !== payload.channel.id), payload.channel].sort(compareChannels);
+        channels.value = channelsAfter(channels.value, type, payload)!;
         if (payload.channel?.category_id == null) {
           uncategorizedCategoryDeleted.value = false;
         }
@@ -724,7 +639,7 @@ export const useChatStore = defineStore('chat', () => {
         break;
 
       case 'channels_reordered':
-        channels.value = Array.isArray(payload.channels) ? [...payload.channels].sort(compareChannels) : [];
+        channels.value = sortChannels(payload.channels);
         pruneUnreadChannels(channels.value);
         break;
 
@@ -756,7 +671,7 @@ export const useChatStore = defineStore('chat', () => {
         if (!deletedChannelId) break;
 
         const deletedChannel = channels.value.find((c: Channel) => c.id === deletedChannelId);
-        channels.value = channels.value.filter((c: Channel) => c.id !== deletedChannelId);
+        channels.value = channelsAfter(channels.value, type, payload)!;
         forgetChannelMessages(deletedChannelId);
         delete folders.folderFiles.value[deletedChannelId];
 
@@ -785,6 +700,24 @@ export const useChatStore = defineStore('chat', () => {
     }
   };
 
+  const createAuthRequest = async (username: string) => {
+    const auth = await prepareAuthentication();
+    if (localAvatar.value === null) await initializeStoredAvatar();
+    if (localDriverAvatar.value === null) await initializeStoredDriverAvatar();
+    return {
+      auth,
+      payload: {
+        username,
+        publicKey: auth.publicKey,
+        previousKeyIds: auth.previousKeyIds,
+        avatarUrl: getAuthAvatarDataUrl(),
+        driverAvatarUrl: getAuthDriverAvatarDataUrl(),
+        statusEmoji: profile.localStatusEmoji.value,
+        statusText: profile.localStatusText.value
+      }
+    };
+  };
+
   const authenticate = async (username: string) => {
     isAuthPending.value = true;
     isInitialSyncPending.value = false;
@@ -794,28 +727,11 @@ export const useChatStore = defineStore('chat', () => {
     try {
       const socket = ws.value;
       if (!socket) throw new Error('Not connected');
-      const auth = await prepareAuthentication();
-      if (localAvatar.value === null) {
-        await initializeStoredAvatar();
-      }
-      if (localDriverAvatar.value === null) {
-        await initializeStoredDriverAvatar();
-      }
-      const authAvatarUrl = getAuthAvatarDataUrl();
-      const authDriverAvatarUrl = getAuthDriverAvatarDataUrl();
+      const { auth, payload } = await createAuthRequest(username);
       if (socket !== ws.value) return;
       pendingAuth.set(socket, auth);
-      send('auth:request', {
-        username,
-        publicKey: auth.publicKey,
-        previousKeyIds: auth.previousKeyIds,
-        avatarUrl: authAvatarUrl,
-        driverAvatarUrl: authDriverAvatarUrl,
-        statusEmoji: profile.localStatusEmoji.value,
-        statusText: profile.localStatusText.value,
-        // Always there: it tells the server that this app can ask for an invite or a password.
-        join: getJoinCredentials()
-      });
+      // Always with `join`: it tells the server that this app can ask for an invite or a password.
+      send('auth:request', { ...payload, join: getJoinCredentials() });
       if (!ws.value || ws.value.readyState !== WebSocket.OPEN || !isConnected.value) {
         throw new Error('WebSocket is not connected during authentication request');
       }
@@ -916,7 +832,7 @@ export const useChatStore = defineStore('chat', () => {
     activeServerChannels,
     activeServerCategories,
     connect,
-    disconnect,
+    disconnect: () => disconnect(),
     authenticate,
     serverPermissionKeys: SERVER_PERMISSION_KEYS,
     allServerPermissions: ALL_SERVER_PERMISSIONS,

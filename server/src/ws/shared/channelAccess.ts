@@ -2,14 +2,21 @@ import { WebSocket } from 'ws';
 import { currentAccess, getAccess, type AccessSnapshot } from '../../access';
 import type { Channel } from '../../models';
 import type { ServerPermission } from '../../permissions';
+import { signal } from '../../signals';
 import { connectionManager, type ClientConnection } from '../connectionManager';
 import { replyError as sendError } from './reply';
 import { slowmodeProblem, slowmodeRemaining } from './slowmode';
 
-function deliver(access: AccessSnapshot, channelId: string, data: string) {
+type ChannelMessage = { type: string; payload: any };
+
+/** Everything that is sent to the people in a channel. */
+export const channelEvents = signal<{ access: AccessSnapshot; channelId: string; message: ChannelMessage }>();
+
+function deliver(access: AccessSnapshot, channelId: string, message: ChannelMessage, data: string) {
   for (const client of connectionManager.getClients()) {
     if (client.ws.readyState === WebSocket.OPEN && access.can(client.userId, channelId, 'view_channel')) client.ws.send(data);
   }
+  channelEvents.emit({ access, channelId, message });
 }
 
 let queue: Promise<void> | null = null;
@@ -18,12 +25,12 @@ let queue: Promise<void> | null = null;
  * Sends a message to everybody who can see the channel. Usually that happens right away. After a permission change
  * the new rules are loaded first; await the result to send something after it.
  */
-export function broadcastToChannel(channelId: string, message: object): Promise<void> | void {
+export function broadcastToChannel(channelId: string, message: ChannelMessage): Promise<void> | void {
   const data = JSON.stringify(message);
   const access = currentAccess();
-  if (access && !queue) return deliver(access, channelId, data);
+  if (access && !queue) return deliver(access, channelId, message, data);
   const turn = (queue ?? Promise.resolve())
-    .then(async () => deliver(await getAccess(), channelId, data))
+    .then(async () => deliver(await getAccess(), channelId, message, data))
     .catch((error) => console.error('Could not deliver a channel message:', error))
     .finally(() => { if (queue === turn) queue = null; });
   queue = turn;

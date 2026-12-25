@@ -5,6 +5,7 @@ import { useChatStore, type Message } from '../../stores/chat'
 import { openedMenu, openMenu } from '../../ui/menus'
 import { jumpToMessage } from '../../ui/messageNavigation'
 import { editedMessageId, messageSelection, toggleMessageSelection } from '../../ui/messageTools'
+import { getMessageBlocks } from '../../ui/messageBlocks'
 import { formatDateDivider, formatTime, getMessageDayKey, type ChatViewMessageEntry } from '../../utils/chatViewCore'
 import { canDeleteMessage } from '../../utils/messageRights'
 import { getHour12 } from '../../utils/timeFormat'
@@ -31,6 +32,7 @@ const editedLabel = computed(() => {
   const sameDay = getMessageDayKey(message.edited_at) === getMessageDayKey(message.created_at)
   return `(edited ${sameDay ? '' : `${formatDateDivider(message.edited_at)}, `}${formatTime(message.edited_at, getHour12())})`
 })
+const blocks = computed(() => props.message ? getMessageBlocks(props.message) : [])
 const originalId = computed(() => props.message?.reply_to_message?.id ?? null)
 
 const selection = computed(() => props.message && messageSelection.value?.channelId === props.message.channel_id ? messageSelection.value.ids : null)
@@ -118,6 +120,7 @@ watch(openedMenu, (menu) => {
       <MessageText v-else-if="entry.contentHtml !== null" class="message-text" :html="entry.contentHtml" />
       <MessageAttachments v-if="entry.attachments.length" :attachments="entry.attachments" />
       <MessageEmbeds v-if="entry.embeds.length" :embeds="entry.embeds" />
+      <component :is="block.component" v-for="block in blocks" :key="block.id" :message="message!" />
       <div v-if="entry.reactions.length > 0" class="mt-2 flex flex-wrap gap-2">
         <MessageReactionChip
           v-for="reaction in entry.reactions"

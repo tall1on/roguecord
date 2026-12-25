@@ -6,6 +6,7 @@ import { connectionManager, type ClientConnection } from '../connectionManager';
 import { getResolvedUser } from '../shared/members';
 import { describePermissions, sendRolePreview } from '../shared/permissionView';
 import { voiceState } from '../shared/voiceState';
+import { refreshWatchers } from '../watch';
 import { syncAllModeration } from './moderationSync';
 import { enforceVoiceAccess } from './voice';
 
@@ -64,6 +65,7 @@ async function syncClients() {
     if (added.some(({ type }) => type === 'voice' || type === 'drive')) missingCalls.push(client);
     sendRolePreview(client, access);
   }
+  refreshWatchers();
   await enforceVoiceAccess(access);
   for (const client of missingCalls) await sendVoiceParticipants(client);
 }

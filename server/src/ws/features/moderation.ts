@@ -90,7 +90,7 @@ async function removeMember(client: ClientConnection, target: User, targetIp: st
   }
 
   await setMustRejoin(target.id, true);
-  const isOnlineNow = connectionManager.isUserOnline(target.id);
+  const isOnlineNow = connectionManager.isUserConnected(target.id);
   await createModerationAction({
     targetUserId: target.id,
     moderatorUserId: client.userId!,

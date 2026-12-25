@@ -91,6 +91,23 @@ export interface MessageWithUserAndAttachmentData extends MessageWithUserAndEmbe
   reply_to_message?: MessageReplyReference | null;
 }
 
+type MessageExtra = (messages: readonly MessageRow[]) => Promise<ReadonlyMap<string, unknown>>;
+const messageExtras = new Map<string, MessageExtra>();
+
+/**
+ * Adds something of another feature to all messages clients get, such as their poll. `load` returns it by message id;
+ * messages without it do not get the field. Everybody in the channel gets the same.
+ */
+export const addMessageExtra = (field: string, load: MessageExtra): void => { messageExtras.set(field, load); };
+
+const loadMessageExtras = async (rows: readonly MessageRow[]): Promise<Map<string, Record<string, unknown>>> => {
+  const extras = new Map<string, Record<string, unknown>>();
+  for (const [field, load] of messageExtras) {
+    for (const [id, value] of await load(rows)) extras.set(id, { ...extras.get(id), [field]: value });
+  }
+  return extras;
+};
+
 const enrichMessagesWithReactions = async <T extends { id: string }>(messages: T[]): Promise<Array<T & { reactions: MessageReaction[] }>> => {
   const ids = messages.map((message) => message.id);
   const [reactionMap, mentions] = [await getMessageReactions(ids), await getMessageMentions(ids)];
@@ -395,6 +412,7 @@ export const hydrateMessages = async (rows: MessageRow[], { embeds = true } = {}
   const avatarUrlCache: UserAvatarClientUrlCache = new Map();
   const replyMap = await getMessageReplyReferences(rows.map((message) => message.id), avatarUrlCache);
   const messagesWithReactions = await enrichMessagesWithReactions(rows);
+  const extras = await loadMessageExtras(rows);
   const persistedS3Config = await getPersistedS3ConfigForMessageSerialization();
 
   const authorIds = [...new Set(messagesWithReactions.map(message => message.user_id))];
@@ -407,7 +425,7 @@ export const hydrateMessages = async (rows: MessageRow[], { embeds = true } = {}
   const access = await getAccess();
   return Promise.all(messagesWithReactions
     .filter(message => users.has(message.user_id))
-    .map(message => withMessageEmbeds({ ...message, user: users.get(message.user_id)!, reply_to_message: replyMap[message.id] || null },
+    .map(message => withMessageEmbeds({ ...message, user: users.get(message.user_id)!, reply_to_message: replyMap[message.id] || null, ...extras.get(message.id) },
       embeds && access.embedsLinksOf(users.get(message.user_id)!, message.channel_id))));
 };
 

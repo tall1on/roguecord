@@ -1,3 +1,4 @@
+import { filterMessage } from '../../messages/filters';
 import { updateMentions } from '../../messages/mentions';
 import { getMessageAttachments, getMessageById, updateMessageContent } from '../../models';
 import type { ClientConnection } from '../connectionManager';
@@ -12,11 +13,13 @@ const handleEditMessage = async (client: ClientConnection, payload: { channel_id
   const { channel, message } = target;
   if (message.user_id !== client.userId) return sendError(client, 'You can only edit your own messages');
 
-  const hasFiles = Boolean((await getMessageAttachments([message.id]))[message.id]?.length);
-  const problem = await writingProblem(client.userId, channel, false) ?? messageTextProblem(payload.content, hasFiles);
+  const files = (await getMessageAttachments([message.id]))[message.id] ?? [];
+  const problem = await writingProblem(client.userId, channel, false) ?? messageTextProblem(payload.content, files.length > 0);
   if (problem) return sendError(client, problem);
 
   const content = (payload.content as string).trim();
+  const refusal = await filterMessage({ userId: client.userId, channelId: channel.id, content, fileNames: files.map((file) => file.original_name), isEdit: true });
+  if (refusal) return sendError(client, refusal);
   if (await updateMessageContent(message.id, content)) {
     const row = await getMessageById(message.id);
     if (row) await updateMentions(row);

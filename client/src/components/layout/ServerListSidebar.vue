@@ -4,6 +4,7 @@ import { computed, reactive } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { toggleQuickSwitcher } from '../../features/keybinds'
 import { useChatStore } from '../../stores/chat'
+import { useOtherServersStore } from '../../stores/otherServers'
 import { useUnreadMentionsStore } from '../../stores/unreadMentions'
 import RougeCordMark from '../branding/RougeCordMark.vue'
 import MentionBadge from '../common/MentionBadge.vue'
@@ -18,6 +19,13 @@ const emit = defineEmits<{
 
 const chatStore = useChatStore()
 const unreadMentions = useUnreadMentionsStore()
+const others = useOtherServersStore()
+const mentionsOn = (id: string) => chatStore.activeConnectionId === id ? unreadMentions.total : others.get(id)?.mentions ?? 0
+const isUnread = (id: string) => chatStore.activeConnectionId !== id && !!others.get(id)?.unread
+const describe = (id: string, name: string) => {
+  const mentions = mentionsOn(id)
+  return mentions ? `${name}, ${mentions} ${mentions === 1 ? 'mention' : 'mentions'}` : isUnread(id) ? `${name}, unread messages` : name
+}
 const route = useRoute()
 const router = useRouter()
 const inMessages = computed(() => route.name === 'messages')
@@ -88,14 +96,14 @@ const handleServerListOpened = () => {
     <button
       v-for="connection in chatStore.savedConnections"
       :key="connection.id"
-      :aria-label="connection.name"
+      :aria-label="describe(connection.id, connection.name)"
       :title="connection.name"
       class="relative flex items-center justify-center w-full shrink-0 group cursor-pointer py-1"
       @click="openServer(connection.id, connection.address)"
     >
       <div
         class="absolute left-0 w-1 bg-white rounded-r-full transition-all duration-300 ease-out"
-        :class="chatStore.activeConnectionId === connection.id ? (inMessages ? 'h-3 opacity-100' : 'h-10 opacity-100') : 'h-3 opacity-0 group-hover:opacity-100 group-hover:h-6'"
+        :class="chatStore.activeConnectionId === connection.id ? (inMessages ? 'h-3 opacity-100' : 'h-10 opacity-100') : isUnread(connection.id) ? 'h-2 opacity-100 group-hover:h-6' : 'h-3 opacity-0 group-hover:opacity-100 group-hover:h-6'"
       ></div>
 
       <div
@@ -112,7 +120,7 @@ const handleServerListOpened = () => {
         />
         <span v-else>{{ connection.name.charAt(0).toUpperCase() }}</span>
       </div>
-      <MentionBadge v-if="chatStore.activeConnectionId === connection.id" :count="unreadMentions.total" class="absolute bottom-0 right-1.5 ring-4 ring-zinc-950" />
+      <MentionBadge :count="mentionsOn(connection.id)" class="absolute bottom-0 right-1.5 ring-4 ring-zinc-950" />
     </button>
 
     <div
