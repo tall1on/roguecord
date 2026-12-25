@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { reactive, ref } from 'vue'
+import { reactive, ref, shallowRef } from 'vue'
 import type { Message } from './chat'
 
 export type MessageDraft = {
@@ -24,5 +24,8 @@ export const useComposerStore = defineStore('composer', () => {
   }
   const clearDraft = (channelId: string) => { Object.assign(getDraft(channelId), emptyDraft()) }
 
-  return { isSending, getDraft, clearDraft }
+  /** Writes at the cursor of the field that is shown. Set by that field. */
+  const writeAtCursor = shallowRef<((channelId: string, text: string) => void) | null>(null)
+
+  return { isSending, getDraft, clearDraft, writeAtCursor }
 })

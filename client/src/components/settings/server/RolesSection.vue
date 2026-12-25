@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 import { useChatStore, type ServerPermission } from '../../../stores/chat'
+import RoleMentionToggle from './RoleMentionToggle.vue'
 import { DEFAULT_ROLE_COLOR, useServerSettingsForm } from './serverSettingsForm'
 
 const chatStore = useChatStore()
@@ -170,6 +171,8 @@ const moveRole = (roleId: string, direction: 'up' | 'down') => {
             </div>
           </div>
         </div>
+
+        <RoleMentionToggle v-if="!isAllUsersRole(role)" :role-id="role.id" />
 
         <div class="space-y-4">
           <div class="flex items-center justify-between gap-3">

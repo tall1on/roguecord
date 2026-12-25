@@ -3,7 +3,9 @@ import { Mail, Plus } from 'lucide-vue-next'
 import { computed, reactive } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import { useChatStore } from '../../stores/chat'
+import { useUnreadMentionsStore } from '../../stores/unreadMentions'
 import RougeCordMark from '../branding/RougeCordMark.vue'
+import MentionBadge from '../common/MentionBadge.vue'
 
 const SERVER_REFRESH_DEBOUNCE_MS = 5000
 
@@ -14,6 +16,7 @@ const emit = defineEmits<{
 }>()
 
 const chatStore = useChatStore()
+const unreadMentions = useUnreadMentionsStore()
 const route = useRoute()
 const router = useRouter()
 const inMessages = computed(() => route.name === 'messages')
@@ -105,6 +108,7 @@ const handleServerListOpened = () => {
         />
         <span v-else>{{ connection.name.charAt(0).toUpperCase() }}</span>
       </div>
+      <MentionBadge v-if="chatStore.activeConnectionId === connection.id" :count="unreadMentions.total" class="absolute bottom-0 right-1.5 ring-4 ring-zinc-950" />
     </button>
 
     <div

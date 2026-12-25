@@ -1,5 +1,6 @@
 import { startChannels } from './channels'
 import { startMembers } from './members'
+import { startMentions } from './mentions'
 import { startMessages } from './messages'
 import { startVoice } from './voice'
 
@@ -16,4 +17,5 @@ export const startFeatures = () => {
   startVoice()
   startChannels()
   startMessages()
+  startMentions()
 }

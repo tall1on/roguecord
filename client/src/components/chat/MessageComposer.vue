@@ -1,26 +1,31 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { Send, X } from 'lucide-vue-next'
+import { Send, Upload, X } from 'lucide-vue-next'
+import { useFileDrop } from '../../composables/useFileDrop'
 import { usePhonePane } from '../../composables/usePhonePane'
 import { useChatStore, type Channel } from '../../stores/chat'
 import { useComposerStore } from '../../stores/composer'
+import { useMessageTextStore } from '../../stores/messageText'
 import { formatFileSize, getFolderFileIconClass, getReplyAuthorName, getReplyPreviewText } from '../../utils/chatViewCore'
 import { getFileIcon } from '../../utils/fileIcons'
 import { canAttachFiles, getPostingProblem } from '../../utils/messageRights'
+import { MAX_MESSAGE_LENGTH } from '../../utils/messageText'
 import EmojiPickerPanel, { preloadEmojiPicker } from '../common/EmojiPickerPanel.vue'
+import MessageTextField from './MessageTextField.vue'
 
 const props = defineProps<{ channel: Channel }>()
 
 const { isPhone } = usePhonePane()
 const chatStore = useChatStore()
 const composer = useComposerStore()
+const messageText = useMessageTextStore()
 /** Every channel keeps its own. */
 const draft = computed(() => composer.getDraft(props.channel.id))
 const postingProblem = computed(() => getPostingProblem(props.channel))
 const mayAttach = computed(() => canAttachFiles(props.channel))
 const messagePlaceholder = computed(() => postingProblem.value ?? `Message #${props.channel.name}`)
 const messageAttachmentInput = ref<HTMLInputElement | null>(null)
-const messageInputElement = ref<HTMLInputElement | null>(null)
+const textField = ref<InstanceType<typeof MessageTextField> | null>(null)
 const messageEmojiPickerOpen = ref(false)
 const messageEmojiPickerRef = ref<HTMLElement | null>(null)
 
@@ -59,25 +64,10 @@ const toggleMessageEmojiPicker = () => {
   messageEmojiPickerOpen.value = !messageEmojiPickerOpen.value
 }
 
-const insertEmojiIntoMessageDraft = async (emoji: string) => {
-  const input = messageInputElement.value
-  const currentValue = draft.value.text
-
-  if (!input) {
-    draft.value.text = `${currentValue}${emoji}`
-    return
-  }
-
-  const selectionStart = input.selectionStart ?? currentValue.length
-  const selectionEnd = input.selectionEnd ?? currentValue.length
-  draft.value.text = `${currentValue.slice(0, selectionStart)}${emoji}${currentValue.slice(selectionEnd)}`
-
-  await nextTick()
-
-  const caretPosition = selectionStart + emoji.length
-  input.focus()
-  input.setSelectionRange(caretPosition, caretPosition)
-}
+/** What the server gets: mentions are longer there than what is typed. */
+const storedText = computed(() => messageText.toStored(draft.value.text.trim()))
+const charactersLeft = computed(() => MAX_MESSAGE_LENGTH - storedText.value.length)
+const COUNT_FROM = 200
 
 const handleMessageEmojiSelection = (selection: { i?: string }) => {
   const emoji = selection.i
@@ -85,7 +75,7 @@ const handleMessageEmojiSelection = (selection: { i?: string }) => {
     return
   }
 
-  void insertEmojiIntoMessageDraft(emoji)
+  textField.value?.insert(emoji)
   closeMessageEmojiPicker()
 }
 
@@ -133,9 +123,24 @@ const handleDocumentPointerDown = (event: PointerEvent) => {
   closeMessageEmojiPicker()
 }
 
+const isDraggingFiles = useFileDrop({
+  isAllowed: () => mayAttach.value && !composer.isSending,
+  onFiles: (files) => {
+    appendPendingMessageAttachments(files)
+    textField.value?.focus()
+  },
+  onFolders: () => { draft.value.error = 'Folders cannot be sent, only files.' }
+})
+
+const writeAtCursor = (channelId: string, text: string) => {
+  if (channelId === props.channel.id && !postingProblem.value && !composer.isSending) textField.value?.insert(text, true)
+}
+watch(postingProblem, (problem) => { composer.writeAtCursor = problem ? null : writeAtCursor }, { immediate: true })
+onBeforeUnmount(() => { if (composer.writeAtCursor === writeAtCursor) composer.writeAtCursor = null })
+
 watch([() => props.channel.id, () => composer.isSending, postingProblem], closeMessageEmojiPicker)
 // Choosing "Reply" in the menu of a message continues in the input.
-watch(() => draft.value.replyTo, (message) => { if (message) void nextTick(() => messageInputElement.value?.focus()) })
+watch(() => draft.value.replyTo, (message) => { if (message) void nextTick(() => textField.value?.focus()) })
 
 onMounted(() => document.addEventListener('pointerdown', handleDocumentPointerDown))
 onBeforeUnmount(() => document.removeEventListener('pointerdown', handleDocumentPointerDown))
@@ -143,8 +148,8 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', handleDocument
 const sendMessage = async () => {
   const { id: channelId } = props.channel
   const current = draft.value
-  const text = current.text.trim()
-  if (postingProblem.value || composer.isSending || (!text && !current.files.length)) return
+  const text = storedText.value
+  if (postingProblem.value || composer.isSending || (!text && !current.files.length) || charactersLeft.value < 0) return
 
   composer.isSending = true
   current.error = ''
@@ -167,6 +172,12 @@ const sendMessage = async () => {
 
 <template>
   <div class="p-4 pt-1 phone:p-3 phone:pt-1 shrink-0 bg-zinc-950 relative z-10">
+    <div v-if="isDraggingFiles" class="pointer-events-none fixed inset-0 z-50 grid place-items-center bg-zinc-950/80 p-6">
+      <div class="flex max-w-full flex-col items-center gap-3 rounded-2xl border-2 border-dashed border-indigo-400 bg-zinc-900 px-10 py-8 text-center">
+        <Upload class="h-8 w-8 text-indigo-300" />
+        <p class="max-w-full truncate font-semibold text-white">Drop files to add them to #{{ channel.name }}</p>
+      </div>
+    </div>
     <input
       ref="messageAttachmentInput"
       type="file"
@@ -177,7 +188,7 @@ const sendMessage = async () => {
     <div v-if="draft.replyTo" class="mb-2 flex items-start justify-between gap-3 rounded-lg border border-indigo-500/20 bg-indigo-500/5 p-2.5">
       <div class="min-w-0">
         <p class="text-xs font-semibold text-indigo-300">Replying to {{ getReplyAuthorName(draft.replyTo) }}</p>
-        <p class="text-xs text-zinc-400 truncate">{{ getReplyPreviewText(draft.replyTo) }}</p>
+        <p class="text-xs text-zinc-400 truncate">{{ getReplyPreviewText(draft.replyTo, messageText.namesIn([draft.replyTo.content ?? ''])) }}</p>
       </div>
       <button
         type="button"
@@ -222,23 +233,21 @@ const sendMessage = async () => {
         {{ formatFileSize(pendingAttachmentUploadSummary.loadedBytes) }} / {{ formatFileSize(pendingAttachmentUploadSummary.totalBytes) }}
       </p>
     </div>
-    <div class="phone:relative bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 phone:p-1.5 flex items-center gap-2.5 phone:gap-1.5 shadow-xs focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="postingProblem ? 'opacity-80' : ''">
-      <button type="button" aria-label="Attach files" class="w-6 h-6 phone:w-9 phone:h-9 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="!mayAttach || composer.isSending" :title="mayAttach || postingProblem ? undefined : 'You cannot attach files in this channel'" @click="onOpenMessageAttachmentPicker">
+    <div class="phone:relative bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 phone:p-1.5 flex items-end gap-2.5 phone:gap-1.5 shadow-xs focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="postingProblem ? 'opacity-80' : ''">
+      <button type="button" aria-label="Attach files" class="w-8 h-8 phone:w-9 phone:h-9 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="!mayAttach || composer.isSending" :title="mayAttach || postingProblem ? undefined : 'You cannot attach files in this channel'" @click="onOpenMessageAttachmentPicker">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
       </button>
-      <div class="message-input-shell">
-        <input 
-          ref="messageInputElement"
-          v-model="draft.text"
-          @paste="onMessageInputPaste"
-          @keyup.enter="sendMessage"
-          type="text"
-          enterkeyhint="send"
-          :placeholder="messagePlaceholder"
-          :disabled="!!postingProblem || composer.isSending"
-          class="message-input-native bg-transparent border-none outline-hidden flex-1 text-[14px]"
-        />
-      </div>
+      <MessageTextField
+        ref="textField"
+        v-model="draft.text"
+        class="my-1.5 phone:my-2"
+        :channel-id="channel.id"
+        :label="`Message #${channel.name}`"
+        :placeholder="messagePlaceholder"
+        :disabled="!!postingProblem || composer.isSending"
+        @paste="onMessageInputPaste"
+        @submit="sendMessage"
+      />
       <div ref="messageEmojiPickerRef" class="relative phone:static shrink-0">
         <button
           type="button"
@@ -267,13 +276,16 @@ const sendMessage = async () => {
         type="button"
         class="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-indigo-600 text-white hover:bg-indigo-500 disabled:bg-transparent disabled:text-zinc-500"
         aria-label="Send message"
-        :disabled="!!postingProblem || composer.isSending || (!draft.text.trim() && !draft.files.length)"
+        :disabled="!!postingProblem || composer.isSending || (!draft.text.trim() && !draft.files.length) || charactersLeft < 0"
         @pointerdown.prevent
         @click="sendMessage"
       >
         <Send class="w-4 h-4" />
       </button>
     </div>
+    <p v-if="charactersLeft <= COUNT_FROM" class="mt-1.5 text-right text-xs tabular-nums" :class="charactersLeft < 0 ? 'text-red-400' : 'text-zinc-500'">
+      {{ charactersLeft < 0 ? `${-charactersLeft} too many. Messages can have at most ${MAX_MESSAGE_LENGTH} characters.` : `${charactersLeft} characters left` }}
+    </p>
     <p v-if="draft.error" class="mt-2 text-xs text-red-400" role="alert">{{ draft.error }}</p>
   </div>
 </template>

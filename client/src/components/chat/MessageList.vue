@@ -8,12 +8,14 @@ import {
   type ChatViewEntry,
   type ChatViewMessagesInput
 } from '../../utils/chatViewCore'
+import { useMessageTextStore } from '../../stores/messageText'
 import { computeMessagesViewInWorker, isChatViewWorkerAvailable } from '../../utils/chatViewWorkerClient'
 import MessageItem from './MessageItem.vue'
 
 const props = defineProps<{ channel: Channel }>()
 
 const chatStore = useChatStore()
+const messageText = useMessageTextStore()
 const historyHidden = computed(() => !chatStore.canInChannel(props.channel.id, 'read_message_history'))
 const messagesContainer = ref<HTMLElement | null>(null)
 const preserveScrollOnNextRender = ref(false)
@@ -50,7 +52,9 @@ const messageViewInput = computed<ChatViewMessagesInput>(() => ({
   now: currentTimeMs.value,
   embedParentHost: typeof window !== 'undefined' ? window.location.hostname : '',
   currentUserId: chatStore.currentUser?.id || null,
-  roleContext: createChatViewRoleContext(chatStore.serverRoles)
+  currentUserRoleIds: [...chatStore.currentUser?.role_ids ?? []],
+  roleContext: createChatViewRoleContext(chatStore.serverRoles),
+  mentionNames: messageText.namesIn(chatStore.activeChannelMessages.flatMap((message) => [message.content, message.reply_to_message?.content ?? '']))
 }))
 
 const syncMessageEntries = computed<ChatViewEntry[]>(() => buildMessageViewEntries(messageViewInput.value))
@@ -203,7 +207,8 @@ watch(
       return
     }
 
-    if (oldLength === 0 || isNearBottom(container)) {
+    // Messages can be higher than the distance that counts as near.
+    if (oldLength === 0 || followsNewest || isNearBottom(container)) {
       scrollToBottom()
     }
   }

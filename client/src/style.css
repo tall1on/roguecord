@@ -34,24 +34,6 @@
   margin-right: 0;
 }
 
-.message-input-shell {
-  position: relative;
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
-.message-input-native {
-  position: relative;
-  z-index: 1;
-  width: 100%;
-  color: rgb(228 228 231);
-  caret-color: rgb(228 228 231);
-}
-
-.message-input-native::placeholder {
-  color: rgb(113 113 122);
-}
-
 html,
 body,
 #app {

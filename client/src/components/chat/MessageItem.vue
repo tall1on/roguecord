@@ -7,6 +7,7 @@ import type { ChatViewMessageEntry } from '../../utils/chatViewCore'
 import AppAvatar from '../common/AppAvatar.vue'
 import MessageAttachments from './MessageAttachments.vue'
 import MessageEmbeds from './MessageEmbeds.vue'
+import MessageText from './MessageText.vue'
 
 const props = defineProps<{ entry: ChatViewMessageEntry }>()
 
@@ -21,7 +22,8 @@ const openMessageMenu = (event: MouseEvent) => {
 
 <template>
   <div
-    class="flex items-start gap-3 hover:bg-zinc-900/40 py-1 px-2 -mx-2 rounded-lg transition-colors duration-100 group long-press-menu"
+    class="flex items-start gap-3 py-1 px-2 -mx-2 rounded-lg transition-colors duration-100 group long-press-menu"
+    :class="entry.mentionsMe ? 'bg-amber-400/10 shadow-[inset_2px_0_0_0_var(--color-amber-400)] hover:bg-amber-400/15' : 'hover:bg-zinc-900/40'"
     @contextmenu="openMessageMenu"
   >
     <AppAvatar
@@ -45,11 +47,7 @@ const openMessageMenu = (event: MouseEvent) => {
           <p class="text-[12px] text-zinc-500 truncate">{{ entry.reply.previewText }}</p>
         </div>
       </div>
-      <p
-        v-if="entry.contentHtml !== null"
-        class="text-zinc-300 whitespace-pre-wrap break-words leading-[1.35] text-[14px]"
-        v-html="entry.contentHtml"
-      ></p>
+      <MessageText v-if="entry.contentHtml !== null" :html="entry.contentHtml" />
       <MessageAttachments v-if="entry.attachments.length" :attachments="entry.attachments" />
       <MessageEmbeds v-if="entry.embeds.length" :embeds="entry.embeds" />
       <div v-if="entry.reactions.length > 0" class="mt-2 flex flex-wrap gap-2">
