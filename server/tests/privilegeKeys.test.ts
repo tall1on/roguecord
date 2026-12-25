@@ -112,6 +112,9 @@ test('guessing is limited, and the admin key still works', async () => {
   assert.match(guesser.last('error').message, /does not exist/);
   await guesser.send('submit_admin_key', { key: `RK-${key.id}-${'A'.repeat(24)}` });
   assert.match(guesser.last('error').message, /Too many/);
+  const typo = await join('typo');
+  await typo.send('submit_admin_key', { key: 'rk-oops' });
+  assert.match(typo.last('error').message, /does not exist/);
   for (const payload of [null, {}, { key: 5 }, { key: 'nonsense' }]) await guesser.send('submit_admin_key', payload);
   assert.deepEqual(await rolesOf(guesser), ['User']);
 

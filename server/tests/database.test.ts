@@ -115,3 +115,21 @@ test('permissions keep what everybody could do, and later changes survive a rest
   await start();
   assert.equal((await everyone()).permissions, '["view_channel"]');
 });
+
+test('a server from before the join settings keeps its data and stays open', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const server = await client.servers.findFirstOrThrow();
+  await client.$executeRaw`INSERT INTO users (id, username, public_key) VALUES ('old', 'old member', 'old key')`;
+  // As it was before the migration.
+  for (const sql of ['DROP TRIGGER privilege_keys_forget_role', 'DROP TRIGGER notification_settings_forget_channel', 'DROP TRIGGER notification_settings_forget_user',
+    'DROP TABLE invites', 'DROP TABLE privilege_keys', 'DROP TABLE notification_settings', 'ALTER TABLE servers DROP COLUMN join_mode', 'ALTER TABLE servers DROP COLUMN join_password',
+    "DELETE FROM _prisma_migrations WHERE migration_name='0010_access'"]) await client.$executeRawUnsafe(sql);
+  await client.$disconnect();
+  await start();
+  assert.deepEqual(await client.servers.findFirstOrThrow(), { ...server, join_mode: 'open', join_password: null });
+  assert.equal((await client.users.findUniqueOrThrow({ where: { id: 'old' } })).username, 'old member');
+  await client.$executeRaw`INSERT INTO notification_settings (user_id, muted_until) VALUES ('old', 0)`;
+  await client.$executeRaw`DELETE FROM users WHERE id='old'`;
+  assert.equal(await client.notification_settings.count(), 0);
+});

@@ -30,7 +30,8 @@ const parseKey = (value: unknown) => {
   const match = /^RK([2-9A-Z]{8})([2-9A-Z]{24})$/.exec(value.toUpperCase().replace(/[\s-]/g, ''));
   return match && { id: match[1]!, secret: match[2]! };
 };
-export const isPrivilegeKey = (value: unknown): boolean => parseKey(value) !== null;
+/** Also for one with a typing mistake, which must not end up as a wrong admin key. */
+export const isPrivilegeKey = (value: unknown): boolean => typeof value === 'string' && /^\s*RK-/i.test(value);
 
 const describeKey = async ({ hash: _, ...key }: PrivilegeKey) => ({
   ...key,
