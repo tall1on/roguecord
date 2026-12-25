@@ -239,6 +239,7 @@ const getOrCreateBuiltInUser = (publicKey: string, username: string, role: strin
 
 export const getOrCreateSystemUser = () => getOrCreateBuiltInUser('__system__', 'System', 'system');
 export const getOrCreateRssBotUser = () => getOrCreateBuiltInUser('__rss_bot__', 'RSS Bot', 'bot');
+export const getOrCreateAutomodUser = () => getOrCreateBuiltInUser('__automod__', 'AutoMod', 'bot');
 
 export const updateUserRole = async (id: string, role: string): Promise<void> => {
   await dbRun('UPDATE users SET role = ? WHERE id = ?', [role, id]);

@@ -24,6 +24,21 @@ model audit_log {
   @@index([created_at], map: "idx_audit_log_created")
 }
 
+model automod_rules {
+  id                 String  @id
+  name               String
+  kind               String
+  enabled            Int     @default(1)
+  config             String
+  exempt_role_ids    String  @default("[]")
+  exempt_channel_ids String  @default("[]")
+  block              Int     @default(1)
+  alert_channel_id   String?
+  timeout_seconds    Int?
+  message            String?
+  created_at         BigInt
+}
+
 model ban_rules {
   id                                       String    @id
   target_user_id                           String?
@@ -104,6 +119,11 @@ model channels {
 }
 
 // The index idx_complaints_open_pair, one open complaint per pair, exists only in the migration: it is partial.
+model community_settings {
+  name  String @id
+  value String
+}
+
 model complaints {
   id                  Int     @id @default(autoincrement())
   reporter_user_id    String
@@ -262,6 +282,15 @@ model invites {
   @@index([creator_id], map: "idx_invites_creator")
 }
 
+model member_steps {
+  user_id    String
+  step       String
+  created_at BigInt
+
+  @@id([user_id, step])
+  @@index([step], map: "idx_member_steps_step")
+}
+
 model member_timeouts {
   user_id           String  @id
   until             BigInt
@@ -376,6 +405,13 @@ model notification_settings {
 
   @@id([user_id, channel_id])
   @@index([channel_id], map: "idx_notification_settings_channel")
+}
+
+model onboarding_answers {
+  user_id   String
+  choice_id String
+
+  @@id([user_id, choice_id])
 }
 
 model privilege_keys {
