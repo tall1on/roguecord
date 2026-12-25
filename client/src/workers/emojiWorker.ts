@@ -1,3 +1,6 @@
+import emojiNamesUrl from '../assets/emojiNames.txt?url'
+import { findEmojis, parseEmojiNames, type EmojiName } from '../utils/emojiSearch'
+
 const EMOJI_WORKER_MANIFEST_PATH = '/svg/index.json'
 const EMOJI_WORKER_FILENAME_PATTERN = /^[0-9a-f-]+\.svg$/i
 const EMOJI_WORKER_CACHE_VERSION = 1
@@ -15,13 +18,22 @@ export type EmojiWorkerSerializeCacheRequest = {
   maxEntries: number
 }
 
+export type EmojiWorkerSearchRequest = {
+  type: 'search'
+  requestId: number
+  query: string
+  limit: number
+}
+
 export type EmojiWorkerInboundMessage =
   | EmojiWorkerPrepareUrlsRequest
   | EmojiWorkerSerializeCacheRequest
+  | EmojiWorkerSearchRequest
 
 export type EmojiWorkerResult =
   | { type: 'prepareUrls'; urls: string[] }
   | { type: 'serializeCache'; serialized: string }
+  | { type: 'search'; emojis: EmojiName[] }
 
 export type EmojiWorkerOutboundMessage =
   | { type: 'result'; requestId: number; result: EmojiWorkerResult }
@@ -90,6 +102,19 @@ const serializeCache = (urls: unknown, maxEntries: unknown): string => {
   return JSON.stringify(payload)
 }
 
+let emojiNames: Promise<EmojiName[]> | null = null
+
+const loadEmojiNames = (): Promise<EmojiName[]> => {
+  emojiNames ??= scope.fetch(emojiNamesUrl).then(async (response) => {
+    if (!response.ok) throw new Error('Could not load the names of the emojis')
+    return parseEmojiNames(await response.text())
+  }).catch((error) => {
+    emojiNames = null
+    throw error
+  })
+  return emojiNames
+}
+
 const handleMessage = async (message: EmojiWorkerInboundMessage) => {
   try {
     if (message.type === 'prepareUrls') {
@@ -108,6 +133,16 @@ const handleMessage = async (message: EmojiWorkerInboundMessage) => {
         type: 'result',
         requestId: message.requestId,
         result: { type: 'serializeCache', serialized }
+      })
+      return
+    }
+
+    if (message.type === 'search') {
+      const emojis = findEmojis(await loadEmojiNames(), message.query, message.limit)
+      scope.postMessage({
+        type: 'result',
+        requestId: message.requestId,
+        result: { type: 'search', emojis }
       })
       return
     }

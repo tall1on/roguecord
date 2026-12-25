@@ -1,39 +1,87 @@
 <script setup lang="ts">
-const props = defineProps<{
-  visible: boolean
-  serverName: string
-  serverAddress: string
-}>()
+import { computed, onMounted, ref } from 'vue'
+import { useChatStore } from '../../../stores/chat'
+import { errorText, type Invite, type JoinMode } from '../../../utils/accessTypes'
+import { createInviteLink } from '../../../utils/inviteLink'
+import InviteList from '../../access/InviteList.vue'
+import UseLimitFields from '../../access/UseLimitFields.vue'
+import CopyField from '../../common/CopyField.vue'
+import DialogFrame from '../../ui/DialogFrame.vue'
 
-const emit = defineEmits<{
-  (e: 'update:visible', value: boolean): void
-}>()
+const props = defineProps<{ serverName: string; serverAddress: string }>()
+const emit = defineEmits<{ close: [] }>()
 
-const copyInviteLink = () => {
-  navigator.clipboard.writeText(props.serverAddress)
-  emit('update:visible', false)
+const chatStore = useChatStore()
+const canCreate = computed(() => chatStore.currentUserHasPermission('create_invites'))
+const roles = computed(() => chatStore.currentUserHasPermission('manage_roles') ? chatStore.getAssignableRoles() : [])
+const expiresIn = ref<number | null>(7 * 24 * 60 * 60)
+const maxUses = ref<number | null>(null)
+const roleIds = ref<string[]>([])
+const link = ref('')
+const error = ref('')
+const creating = ref(false)
+const showOwn = ref(false)
+const ownInvites = ref<InstanceType<typeof InviteList> | null>(null)
+
+const mode = ref<JoinMode>('open')
+const addressHint = computed(() => ({
+  open: 'Everyone with this address can join.',
+  password: 'New members also need the password of the server.',
+  invite: 'Only for people who are members already. New ones need an invite.'
+})[mode.value])
+
+onMounted(async () => {
+  // Servers from before invites do not answer. They are open.
+  mode.value = await chatStore.request('get_join_settings', {}, (message) => message.type === 'join_settings' ? message.payload.mode as JoinMode : null).catch(() => 'open' as const)
+})
+
+const create = async () => {
+  if (creating.value) return
+  creating.value = true
+  error.value = ''
+  try {
+    const payload = { expires_in: expiresIn.value, max_uses: maxUses.value, role_ids: roleIds.value }
+    const invite = await chatStore.request('create_invite', payload, (message) => message.type === 'invite_created' ? message.payload.invite as Invite : null)
+    link.value = createInviteLink(props.serverAddress, invite.code!)
+    void ownInvites.value?.load()
+  } catch (reason) {
+    error.value = errorText(reason)
+  } finally {
+    creating.value = false
+  }
 }
 </script>
 
 <template>
-  <div v-if="visible" class="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-xs">
-    <div class="bg-zinc-950 border border-white/10 p-6 rounded-xl shadow-2xl w-[400px] max-w-[95vw] max-h-[95vh] overflow-y-auto">
-      <h2 class="text-xl font-bold text-white mb-2 break-words">Invite friends to {{ serverName }}</h2>
-      <p class="text-zinc-400 mb-4 text-sm">Others can join by adding this address in their app.</p>
+  <DialogFrame :title="`Invite friends to ${serverName}`" description="Send them a link. They paste it into the window that adds a server." @close="emit('close')">
+    <div class="space-y-5">
+      <template v-if="canCreate">
+        <UseLimitFields v-model:expires-in="expiresIn" v-model:max-uses="maxUses" />
+        <fieldset v-if="roles.length">
+          <legend class="mb-2 text-xs font-bold uppercase tracking-wider text-zinc-400">Roles for new members</legend>
+          <div class="custom-scrollbar flex max-h-32 flex-wrap gap-2 overflow-y-auto">
+            <label v-for="role in roles" :key="role.id" class="flex cursor-pointer items-center gap-2 rounded-lg border border-white/5 bg-zinc-900 px-2.5 py-1.5 text-sm text-zinc-200 hover:bg-zinc-800">
+              <input v-model="roleIds" type="checkbox" :value="role.id" class="size-4 accent-indigo-500" />{{ role.name }}
+            </label>
+          </div>
+        </fieldset>
+        <button type="button" class="w-full rounded-lg bg-indigo-600 px-5 py-2.5 text-sm font-medium text-white transition-colors enabled:hover:bg-indigo-500 disabled:opacity-60" :disabled="creating" @click="create">{{ link ? 'Create another link' : 'Create invite link' }}</button>
+        <p v-if="error" role="alert" class="text-sm text-red-400">{{ error }}</p>
+        <CopyField v-if="link" label="Invite link" :value="link" />
+      </template>
 
-      <div class="mb-6">
-        <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Server address</label>
-        <div class="flex bg-zinc-900 border border-white/5 rounded-lg p-1 focus-within:ring-1 focus-within:ring-indigo-500 transition-all">
-          <input type="text" readonly :value="serverAddress" class="w-full bg-transparent text-white p-2 focus:outline-hidden text-sm" />
-          <button @click="copyInviteLink" class="bg-indigo-600 hover:bg-indigo-500 text-white px-4 py-1.5 rounded-md text-sm font-medium transition-colors duration-200">
-            Copy
-          </button>
-        </div>
+      <div :class="canCreate ? 'border-t border-white/5 pt-5' : ''">
+        <CopyField label="Server address" :value="serverAddress" />
+        <p class="mt-2 text-xs text-zinc-500">{{ addressHint }}</p>
       </div>
 
-      <div class="flex justify-end pt-2 border-t border-white/5">
-        <button @click="emit('update:visible', false)" class="text-zinc-400 hover:text-white font-medium text-sm phone:-mr-2 phone:p-2 transition-colors duration-200">Close</button>
+      <div v-if="canCreate" class="border-t border-white/5 pt-4">
+        <button type="button" class="text-sm font-medium text-indigo-300 hover:text-indigo-200" :aria-expanded="showOwn" @click="showOwn = !showOwn">{{ showOwn ? 'Hide your invites' : 'Show your invites' }}</button>
+        <InviteList v-if="showOwn" ref="ownInvites" class="mt-3" only-own :address="serverAddress" />
       </div>
     </div>
-  </div>
+    <template #actions>
+      <button type="button" class="text-sm font-medium text-zinc-400 transition-colors hover:text-white phone:-mr-2 phone:p-2" @click="emit('close')">Close</button>
+    </template>
+  </DialogFrame>
 </template>

@@ -10,7 +10,7 @@ import {
 } from './models';
 import { withMessageEmbeds } from './messages/embeds';
 import { buildRssContentFingerprint, normalizeRssItemUrl } from './rssDedup';
-import { connectionManager } from './ws/connectionManager';
+import { broadcastToChannel } from './ws/shared/channelAccess';
 
 type ParsedFeedItem = {
   key: string;
@@ -192,7 +192,7 @@ const pollChannelFeed = async (channel: Channel) => {
       const message = await createMessage(channel.id, rssBotUser.id, formatMessageContent(item));
       await completeRssItem(channel.id, item.key, message.id);
 
-      connectionManager.broadcastToAuthenticated({
+      await broadcastToChannel(channel.id, {
         type: 'new_message',
         payload: {
           message: await withMessageEmbeds({

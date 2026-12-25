@@ -1,5 +1,7 @@
-import type { MessageAttachment, MessageEmbed, MessageReaction, PresenceStatus } from '../stores/chat'
-import { escapeHtml } from './escapeHtml'
+import type { MessageAttachment, MessageEmbed, MessageMentions, MessageReaction, PresenceStatus } from '../stores/chat'
+import { mentionsUser, type MentionNames } from './mentions'
+import { renderMessageHtml } from './messageHtml'
+import { toPlainText } from './messageText'
 import { isAdminRoleKey, isAllUsersRoleKey } from './serverPermissions'
 
 export type FolderFileCategory = 'image' | 'video' | 'audio' | 'archive' | 'code' | 'text' | 'pdf' | 'generic'
@@ -67,16 +69,16 @@ export const formatFileSize = (sizeBytes: number): string => {
   return `${gb.toFixed(1)} GB`
 }
 
-const normalizeDisplayDate = (dateString: string): Date => {
+export const normalizeDisplayDate = (dateString: string): Date => {
   const normalizedDateString = /(?:[zZ]|[+-]\d{2}:\d{2})$/.test(dateString)
     ? dateString
     : `${dateString}Z`
   return new Date(normalizedDateString)
 }
 
-export const formatTime = (dateString: string): string => {
+export const formatTime = (dateString: string, hour12?: boolean): string => {
   const date = normalizeDisplayDate(dateString)
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12 })
 }
 
 export const getMessageDayKey = (dateString: string): string => {
@@ -105,21 +107,6 @@ export const formatDateDivider = (dateString: string, nowMs: number = Date.now()
     year: 'numeric',
     month: 'short',
     day: 'numeric'
-  })
-}
-
-const URL_PATTERN = /(https?:\/\/[^\s<]+)/gi
-const TRAILING_URL_PUNCTUATION_PATTERN = /[),.;:!?\]]+$/
-
-export const formatMessageContentWithLinks = (content: string): string => {
-  const escaped = escapeHtml(content)
-  return escaped.replace(URL_PATTERN, (rawUrl) => {
-    const trailing = rawUrl.match(TRAILING_URL_PUNCTUATION_PATTERN)?.[0] || ''
-    const url = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl
-    if (!url) {
-      return rawUrl
-    }
-    return `<a href="${url}" target="_blank" rel="noopener noreferrer" class="text-blue-400 hover:text-blue-300 underline break-all">${url}</a>${trailing}`
   })
 }
 
@@ -337,11 +324,11 @@ export const getReplyAuthorName = (message: ChatViewReplyLike | null | undefined
   return message?.user?.username || 'Unknown User'
 }
 
-export const getReplyPreviewText = (message: ChatViewReplyLike | null | undefined): string => {
+export const getReplyPreviewText = (message: ChatViewReplyLike | null | undefined, names: MentionNames): string => {
   if (!message) {
     return ''
   }
-  const content = (typeof message.content === 'string' ? message.content : '').trim()
+  const content = typeof message.content === 'string' ? toPlainText(message.content, names, { preview: true }) : ''
   if (content) {
     return content
   }
@@ -379,6 +366,7 @@ export type ChatViewMessageSource = {
   attachments?: readonly ChatViewAttachment[] | null
   reply_to_message?: ChatViewReplyReferenceSource | null
   reactions?: readonly ChatViewReaction[] | null
+  mentions?: MessageMentions | null
 }
 
 export type ChatViewMessageInput = {
@@ -391,6 +379,7 @@ export type ChatViewMessageInput = {
   attachments: ChatViewAttachment[]
   reply_to_message: ChatViewReplyReferenceInput | null
   reactions: ChatViewReaction[]
+  mentions: MessageMentions | null
 }
 
 export const toChatViewEmbed = (embed: ChatViewEmbed): ChatViewEmbed => ({
@@ -441,7 +430,10 @@ export const toChatViewMessage = (message: ChatViewMessageSource): ChatViewMessa
         : []
     }
     : null,
-  reactions: Array.isArray(message.reactions) ? message.reactions.map(toChatViewReaction) : []
+  reactions: Array.isArray(message.reactions) ? message.reactions.map(toChatViewReaction) : [],
+  mentions: message.mentions
+    ? { users: [...message.mentions.users], roles: [...message.mentions.roles], everyone: message.mentions.everyone }
+    : null
 })
 
 export type ChatViewAttachmentInlineKind = 'image' | 'video' | 'audio' | null
@@ -753,13 +745,13 @@ export type ChatViewReplyPreview = {
   previewText: string
 }
 
-export const createReplyPreview = (reply: ChatViewReplyReferenceInput | null | undefined): ChatViewReplyPreview | null => {
+export const createReplyPreview = (reply: ChatViewReplyReferenceInput | null | undefined, names: MentionNames): ChatViewReplyPreview | null => {
   if (!reply) {
     return null
   }
   return {
     authorName: getReplyAuthorName(reply),
-    previewText: getReplyPreviewText(reply)
+    previewText: getReplyPreviewText(reply, names)
   }
 }
 
@@ -780,6 +772,7 @@ export type ChatViewMessageEntry = {
   timeLabel: string
   reply: ChatViewReplyPreview | null
   contentHtml: string | null
+  mentionsMe: boolean
   attachments: ChatViewAttachmentView[]
   embeds: ChatViewEmbedView[]
   reactions: ChatViewReaction[]
@@ -791,15 +784,19 @@ export type ChatViewMessagesInput = {
   channelId: string
   messages: ChatViewMessageInput[]
   now: number
+  /** The setting for times. Undefined is like the system. */
+  hour12?: boolean
   embedParentHost: string
   currentUserId: string | null
+  currentUserRoleIds: string[]
   roleContext: ChatViewRoleContext
+  mentionNames: MentionNames
 }
 
 const createMessageViewEntry = (message: ChatViewMessageInput, input: ChatViewMessagesInput): ChatViewMessageEntry => {
   const hiddenContent = shouldHideMessageContent(message)
   const contentHtml = message.content && !hiddenContent
-    ? formatMessageContentWithLinks(message.content)
+    ? renderMessageHtml(message.content, input.mentionNames, message.mentions)
     : null
   const user = message.user
   return {
@@ -810,9 +807,13 @@ const createMessageViewEntry = (message: ChatViewMessageInput, input: ChatViewMe
     authorUsername: user?.username || 'Unknown User',
     authorAvatarUrl: user?.avatar_url || null,
     roleColor: getMessageRoleColor(message, input.roleContext),
-    timeLabel: formatTime(message.created_at),
-    reply: createReplyPreview(message.reply_to_message),
+    timeLabel: formatTime(message.created_at, input.hour12),
+    reply: createReplyPreview(message.reply_to_message, input.mentionNames),
     contentHtml,
+    mentionsMe: mentionsUser(
+      { mentions: message.mentions ?? undefined },
+      input.currentUserId ? { id: input.currentUserId, role_ids: input.currentUserRoleIds } : null
+    ),
     attachments: message.attachments.map(createAttachmentView),
     embeds: message.embeds.map((embed) => createEmbedView(embed, input.embedParentHost)),
     reactions: sortMessageReactions(message.reactions)
@@ -933,8 +934,8 @@ export const buildMemberListView = (input: ChatViewMembersInput): ChatViewMember
     membersById[user.id] = {
       id: user.id,
       roleColor,
-      onlineColor: roleColor || '#d4d4d8',
-      offlineColor: roleColor ? `${roleColor}b3` : '#71717a',
+      onlineColor: roleColor || 'var(--color-zinc-300)',
+      offlineColor: roleColor ? `${roleColor}b3` : 'var(--color-zinc-500)',
       statusLine: getUserStatusLine(user),
       presenceStatus,
       presenceColorClass: getPresenceStatusColorClass(presenceStatus),
@@ -949,7 +950,7 @@ export const buildMemberListView = (input: ChatViewMembersInput): ChatViewMember
     return {
       roleId,
       heading: firstView?.roleHeading || (firstMember ? getRoleHeading(firstMember) : 'Members'),
-      color: firstView?.roleColor || '#71717a',
+      color: firstView?.roleColor || 'var(--color-zinc-500)',
       memberIds: sortedMembers.map((user) => user.id)
     }
   })

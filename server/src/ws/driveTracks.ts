@@ -1,4 +1,5 @@
 import { WebSocket } from 'ws';
+import { getAccess } from '../access';
 import { databaseReady, db } from '../db';
 import { getServer, getUserById, getUserServerRoles } from '../models';
 import { rolesIncludeAdmin } from '../permissions';
@@ -97,6 +98,8 @@ export const handleDriveTracks = async (client: ClientConnection, type: string, 
     admitted = true;
 
     await databaseReady();
+    // Tracks and their names are for everybody, like messages.
+    if (writeTypes.has(type) && (await getAccess()).timeoutOf(userId!)) throw new DriveTrackError('You are timed out.');
     if (!active()) return;
 
     if (type === 'drive_tracks_list') {

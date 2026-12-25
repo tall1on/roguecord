@@ -8,6 +8,7 @@ import type {
   Router,
   Transport,
   WebRtcTransport,
+  WebRtcTransportOptions,
   Producer,
   Consumer,
   RtpCapabilities,
@@ -250,6 +251,21 @@ export interface Peer {
   consumers: Map<string, Consumer>;
   isMuted?: boolean;
   isDeafened?: boolean;
+  /** Muted or deafened by somebody else. */
+  isServerMuted?: boolean;
+  isServerDeafened?: boolean;
+  /** Undefined for clients that do not know moves, whispering and the like. */
+  voiceVersion?: number;
+  /** Was moved here by somebody, and can come back after a dropped connection. */
+  wasMoved?: boolean;
+  /** Was moved here without the right to connect, and stays anyway. */
+  isGuest?: boolean;
+  /** Holds the push to talk key. Only matters without the right to use voice activity. */
+  isTalking?: boolean;
+  isPriority?: boolean;
+  isWhispering?: boolean;
+  /** Epoch ms of the last sign of life, for the AFK channel. */
+  lastActiveAt?: number;
   ownerClient?: ClientConnection;
 }
 
@@ -319,6 +335,21 @@ export async function logMediasoupNetworkConfig(): Promise<void> {
   });
 }
 
+/** Browsers never send anything to this port, so a call on it would stay silent. It is the only one like this in the range. */
+const BLOCKED_PORT = 10080;
+
+/** Creates a transport on a port that browsers can use. */
+export async function createReachableTransport(router: Pick<Router, 'createWebRtcTransport'>, options: WebRtcTransportOptions): Promise<WebRtcTransport> {
+  const transport = await router.createWebRtcTransport(options);
+  if (!transport.iceCandidates.some(({ port }) => port === BLOCKED_PORT)) return transport;
+  // It keeps the port until the other one exists, which therefore gets a different one.
+  try {
+    return await router.createWebRtcTransport(options);
+  } finally {
+    transport.close();
+  }
+}
+
 export async function createWebRtcTransport(
   router: Router,
   context: Record<string, unknown> = {}
@@ -343,7 +374,7 @@ export async function createWebRtcTransport(
     maxIncomingBitrate: TRANSPORT_MAX_INCOMING_BITRATE_BPS,
   });
 
-  const transport = await router.createWebRtcTransport({
+  const transport = await createReachableTransport(router, {
     listenInfos: [
       {
         protocol: 'udp',

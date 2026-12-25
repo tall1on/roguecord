@@ -194,8 +194,14 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
     getUserServerRoles: async (_serverId: string, userId: string) => [{ key: userId === 'viewer' ? 'admin' : 'user', position: userId === 'viewer' ? 10 : 0 }],
     createModerationAction: async () => {},
     createBanRule: async () => {},
+    setMustRejoin: async () => {},
     getLastIps: async () => new Map(),
     deleteChannel: async () => []
+  } } as NodeModule;
+  const accessPath = require.resolve('../src/access');
+  const access = { can: () => true, channel: (id: string) => ({ id, type: id === 'drive' && driveExists ? 'drive' : 'text' }), timeoutOf: () => null };
+  require.cache[accessPath] = { id: accessPath, filename: accessPath, loaded: true, exports: {
+    currentAccess: () => access, getAccess: async () => access, onAccessChanged: () => {}, invalidateAccess: () => {}
   } } as NodeModule;
   const dbPath = require.resolve('../src/db');
   const leaderboardRows = [
@@ -215,7 +221,7 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
     db: {
       all: async (sql: string, params: unknown[]) => {
         if (/^DELETE FROM dm_members WHERE uid=/.test(sql)) return [];
-        if (/FROM drive_tracks\b/.test(sql)) return [];
+        if (/FROM drive_tracks\b|FROM voice_restrictions\b/.test(sql)) return [];
         assert.match(sql, /FROM drive_track_runs/);
         if (!/ROW_NUMBER|ORDER BY duration_ms/.test(sql)) return [];
         const best: unknown[] = [];

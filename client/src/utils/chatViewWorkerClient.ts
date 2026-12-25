@@ -146,3 +146,9 @@ export const computeMembersViewInWorker = async (input: ChatViewMembersInput): P
   }
   return result.view
 }
+
+/** Code as HTML with colours, or null for a language without them. */
+export const highlightCodeInWorker = async (text: string, language: string): Promise<string | null> => {
+  const { html } = await requestWorker('highlight', (requestId) => ({ type: 'highlight', requestId, text, language }))
+  return html
+}

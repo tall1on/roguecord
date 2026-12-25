@@ -3,7 +3,9 @@ import { computed, defineAsyncComponent, nextTick, onBeforeUnmount, onMounted, r
 import { ArrowLeft, Camera, CameraOff, Car, Crosshair, Flag, Headphones, LocateFixed, MapPin, Mic, MicOff, Navigation, PhoneOff, Route, RotateCw, Search, Trophy, X } from 'lucide-vue-next'
 import type { CircleMarker, LatLngBounds, Map as LeafletMap, Marker as LeafletMarker, Polyline } from 'leaflet'
 import { useChatStore } from '../../stores/chat'
+import { useVoiceControlStore } from '../../stores/voiceControl'
 import { useWebRtcStore } from '../../stores/webrtc'
+import CallTools from './CallTools.vue'
 import { useDriveStore } from '../../stores/drive'
 import { useDriveTracksStore } from '../../stores/driveTracks'
 import { useDriveRoutes } from '../../composables/useDriveRoutes'
@@ -24,6 +26,7 @@ const props = withDefaults(defineProps<{ channelId: string; channelName: string;
 const emit = defineEmits<{ (e: 'back'): void }>()
 const chatStore = useChatStore()
 const webrtcStore = useWebRtcStore()
+const voiceControl = useVoiceControlStore()
 const driveStore = useDriveStore()
 const isPhoneResponsive = useTouchPhone()
 const isPhoneLayout = computed(() => props.phoneLayout || isPhoneResponsive.value)
@@ -859,7 +862,7 @@ onBeforeUnmount(() => {
         {{ recordingLabel }}
       </span>
       <button
-        v-if="cameraPhoneLayout && isJoined"
+        v-if="cameraPhoneLayout && isJoined && webrtcStore.canShareCamera"
         type="button"
         class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-white/10 p-2 transition-colors hover:bg-zinc-800 disabled:cursor-wait disabled:opacity-50"
         :class="webrtcStore.cameraProducer ? 'text-indigo-300' : 'text-zinc-300'"
@@ -989,15 +992,16 @@ onBeforeUnmount(() => {
         :active-track-id="activeTrack?.id ?? null"
       />
     </div>
+    <CallTools v-if="isJoined" class="hidden border-t border-white/5 px-3 py-2 phone:flex" />
     <footer class="drive-controls shrink-0 border-t border-white/5 px-4 py-3 md:px-6" :class="{ 'drive-controls--phone': phoneLayout && isJoined }">
       <div class="flex items-center gap-2" :class="phoneLayout ? 'w-full' : 'justify-end'">
-        <button v-if="!isJoined" class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white hover:bg-indigo-500" :class="phoneLayout ? 'min-h-11 flex-1' : ''" @click="webrtcStore.joinVoiceChannel(channelId)">Join Drive Together</button>
+        <button v-if="!isJoined" class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white enabled:hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50" :class="phoneLayout ? 'min-h-11 flex-1' : ''" :disabled="!voiceControl.canJoin(channelId)" @click="webrtcStore.joinVoiceChannel(channelId)">{{ voiceControl.canJoin(channelId) ? 'Join Drive Together' : 'You cannot join this channel' }}</button>
         <template v-if="isJoined">
           <button class="rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold transition-colors hover:bg-zinc-800" :class="[driveStore.isSharing ? 'text-indigo-300' : 'text-zinc-300', phoneLayout ? 'min-h-11 min-w-0 flex-1' : '']" :aria-label="driveStore.isSharing ? 'Stop sharing GPS' : 'Share GPS'" :aria-pressed="driveStore.isSharing" @click="driveStore.isSharing ? driveStore.stopSharing() : driveStore.startSharing()">
             <LocateFixed class="mr-1 inline h-4 w-4" /><span class="drive-gps-label">{{ driveStore.isSharing ? (phoneLayout ? 'GPS on' : 'Stop sharing GPS') : 'Share GPS' }}</span>
           </button>
           <button
-            v-if="!cameraPhoneLayout"
+            v-if="!cameraPhoneLayout && webrtcStore.canShareCamera"
             type="button"
             class="inline-flex items-center justify-center gap-1.5 rounded-lg border border-white/10 p-2 transition-colors hover:bg-zinc-800 disabled:cursor-wait disabled:opacity-50"
             :class="[
@@ -1030,8 +1034,8 @@ onBeforeUnmount(() => {
         <button type="button" class="inline-flex items-center justify-center rounded-lg p-2 transition-colors" :class="[tracksPanelOpen ? 'bg-indigo-600 text-white hover:bg-indigo-500' : 'text-zinc-300 hover:bg-zinc-800', phoneLayout ? 'h-11 w-11 shrink-0' : '']" :aria-expanded="tracksPanelOpen" :aria-controls="isPhoneLayout ? 'drive-tracks-panel-phone' : 'drive-tracks-panel'" :aria-label="tracksPanelOpen ? 'Hide shared tracks' : 'Show shared tracks'" :title="tracksPanelOpen ? 'Hide shared tracks' : 'Show shared tracks'" @click="toggleTracksPanel"><Route class="h-5 w-5" /></button>
         <button v-if="isPhoneLayout" type="button" class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg p-2 transition-colors" :class="leaderboardPanelOpen ? 'bg-indigo-600 text-white hover:bg-indigo-500' : 'text-zinc-300 hover:bg-zinc-800'" :aria-expanded="leaderboardPanelOpen" aria-controls="drive-leaderboard-panel-phone" aria-label="Show track leaderboard" title="Track leaderboard" @click="toggleLeaderboardPanel"><Trophy class="h-5 w-5" /></button>
         <template v-if="isJoined">
-          <button class="inline-flex items-center justify-center rounded-lg p-2 hover:bg-zinc-800" :class="[webrtcStore.isMuted || webrtcStore.isDeafened ? 'text-red-400' : 'text-zinc-300', phoneLayout ? 'h-11 w-11 shrink-0' : '']" :aria-label="webrtcStore.isMuted || webrtcStore.isDeafened ? 'Unmute microphone' : 'Mute microphone'" @click="webrtcStore.toggleMute()">
-            <MicOff v-if="webrtcStore.isMuted || webrtcStore.isDeafened" class="h-5 w-5" /><Mic v-else class="h-5 w-5" />
+          <button class="inline-flex items-center justify-center rounded-lg p-2 hover:bg-zinc-800" :class="[voiceControl.isMicOff ? 'text-red-400' : 'text-zinc-300', phoneLayout ? 'h-11 w-11 shrink-0' : '']" :aria-label="voiceControl.micLabel" :title="voiceControl.micLabel" @click="webrtcStore.toggleMute()">
+            <MicOff v-if="voiceControl.isMicOff" class="h-5 w-5" /><Mic v-else class="h-5 w-5" />
           </button>
           <button v-if="phoneLayout" class="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-lg p-2 hover:bg-zinc-800" :class="webrtcStore.isDeafened ? 'text-red-400' : 'text-zinc-300'" :aria-label="webrtcStore.isDeafened ? 'Undeafen' : 'Deafen'" @click="webrtcStore.toggleDeafen()"><Headphones class="h-5 w-5" /></button>
           <button class="inline-flex items-center justify-center rounded-lg p-2 text-red-400 hover:bg-red-500/10" :class="phoneLayout ? 'h-11 w-11 shrink-0' : ''" aria-label="Leave Drive Together" @click="leaveDriveChannel"><PhoneOff class="h-5 w-5" /></button>

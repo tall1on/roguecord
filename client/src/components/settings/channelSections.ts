@@ -1,0 +1,29 @@
+import { defineAsyncComponent, type Component } from 'vue'
+import type { Channel } from '../../stores/chat'
+import { isCallChannel } from '../../utils/voiceChannels'
+
+export type ChannelSettingsTarget = { type: 'channel' | 'category'; id: string }
+
+/**
+ * A page of the window that edits a channel or category. The component gets the target as `target`, saves on its own, and
+ * emits `dirty` with whether it has unsaved changes. It stays alive while the window is open.
+ */
+export type ChannelSettingsSection = {
+  id: string
+  label: string
+  /** Whether the page exists for this channel, or for a category if there is no channel. */
+  applies?: (channel: Channel | null) => boolean
+  component: Component
+}
+
+export const channelSettingsSections: ChannelSettingsSection[] = [
+  { id: 'overview', label: 'Overview', component: defineAsyncComponent(() => import('./channel/OverviewSection.vue')) },
+  {
+    id: 'voice',
+    label: 'Voice',
+    // Older servers have no such settings.
+    applies: (channel) => !!channel && isCallChannel(channel) && channel.user_limit !== undefined,
+    component: defineAsyncComponent(() => import('./channel/VoiceSection.vue'))
+  },
+  { id: 'permissions', label: 'Permissions', component: defineAsyncComponent(() => import('./channel/PermissionsSection.vue')) }
+]

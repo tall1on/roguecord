@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, watch } from 'vue'
 import { Activity, RefreshCw, Users, Wifi, Video, Mic, X, AlertTriangle } from 'lucide-vue-next'
 import { useWebRtcStore } from '../../stores/webrtc'
+import { getHour12 } from '../../utils/timeFormat'
 
 const visible = defineModel<boolean>('visible', { required: true })
 
@@ -92,7 +93,7 @@ const formatCount = (value: unknown) => {
 const formatTime = (value: unknown) => {
   const numeric = Number(value || 0)
   if (!numeric) return '—'
-  return new Date(numeric).toLocaleTimeString()
+  return new Date(numeric).toLocaleTimeString([], { hour12: getHour12() })
 }
 
 const candidateLabel = (candidate: any) => {

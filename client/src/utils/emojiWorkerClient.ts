@@ -3,6 +3,7 @@ import type {
   EmojiWorkerOutboundMessage,
   EmojiWorkerResult
 } from '../workers/emojiWorker'
+import type { EmojiName } from './emojiSearch'
 
 type PendingRequest = {
   resolve: (result: EmojiWorkerResult) => void
@@ -134,6 +135,15 @@ export const serializeEmojiPrewarmCache = async (
     'serializeCache'
   )
   return result.serialized
+}
+
+/** Emojis whose names fit, the best first. */
+export const searchEmojis = async (query: string, limit: number): Promise<EmojiName[]> => {
+  const result = await sendWorkerRequest(
+    (requestId) => ({ type: 'search', requestId, query, limit }),
+    'search'
+  )
+  return result.emojis
 }
 
 export const isEmojiWorkerAvailable = (): boolean => !workerUnavailable && typeof Worker !== 'undefined'

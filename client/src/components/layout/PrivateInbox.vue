@@ -2,6 +2,7 @@
 import { AtSign, Check, CheckCheck, Clock3, ImagePlus, LockKeyhole, MessageSquare, Plus, Search, Send, Smile, Trash2, Users, X } from 'lucide-vue-next'
 import EmojiPickerPanel from '../common/EmojiPickerPanel.vue'
 import { prepareInboxImage } from '../../utils/imageWorkerClient'
+import { getHour12 } from '../../utils/timeFormat'
 import { MAX_CAPTION, MAX_TEXT, validContent } from '../../utils/inboxContent'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useChatStore } from '../../stores/chat'
@@ -66,7 +67,7 @@ const conversations = computed(() => {
   }
   return rows.reverse()
 })
-const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
+const time = computed(() => new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: getHour12() }))
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const waiting = (state: string) => state === 'Pending' || state === 'Waiting for a secure device'
 const failed = (state: string) => !waiting(state) && !['Accepted', 'Delivered', 'Read'].includes(state)
@@ -184,7 +185,7 @@ watch([() => inbox.activeThread, () => messages.value.length, showList], async (
 
 <template>
   <div class="flex flex-1 min-w-0 min-h-0 text-sm text-zinc-100">
-    <ChannelListSidebar v-if="!narrow || showList" :phone-layout="narrow" :is-admin="false" :can-open-server-settings="false" :can-manage-channels="false" @open-admin="$emit('open-settings')">
+    <ChannelListSidebar v-if="!narrow || showList" :phone-layout="narrow" :can-open-server-settings="false" :can-manage-channels="false" @open-admin="$emit('open-settings')">
       <header class="flex items-center px-3 h-14 shrink-0 border-b border-white/5">
         <label class="flex items-center gap-2 rounded-lg bg-zinc-900 text-zinc-400 px-2.5 py-2 w-full focus-within:ring-1 ring-indigo-400">
           <Search :size="15" /><input v-model="search" type="search" placeholder="Find a conversation" aria-label="Find a conversation" class="min-w-0 flex-1 bg-transparent outline-none text-xs text-white" />

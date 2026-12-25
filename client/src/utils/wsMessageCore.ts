@@ -143,6 +143,7 @@ export const normalizeServerRole = (role: any): ServerRole | null => {
     permissions: normalizeServerPermissions(key, role.permissions, { fallbackToLegacy: true }),
     isDefault: role.isDefault === true || role.is_default === true || role.is_default === 1,
     isDeletable: role.isDeletable === true || role.is_deletable === true || role.is_deletable === 1,
+    mentionable: role.mentionable === true,
     position: Number.isFinite(Number(role.position)) ? Number(role.position) : 0,
     createdAt: typeof role.createdAt === 'string'
       ? role.createdAt
@@ -280,6 +281,14 @@ export const normalizeMessageReactions = (
     .sort((a, b) => a.emoji.localeCompare(b.emoji));
 };
 
+/** Older servers do not say whom a message mentions. */
+export const normalizeMessageMentions = (mentions: unknown): Message['mentions'] => {
+  if (!mentions || typeof mentions !== 'object') return undefined;
+  const { users, roles, everyone } = mentions as { users?: unknown; roles?: unknown; everyone?: unknown };
+  const ids = (list: unknown) => Array.isArray(list) ? list.filter((id): id is string => typeof id === 'string') : [];
+  return { users: ids(users), roles: ids(roles), everyone: everyone === true };
+};
+
 export const normalizeMessageShape = <T extends Message | MessageReplyReference>(
   message: T,
   context: WsMessageNormalizationContext
@@ -296,7 +305,7 @@ export const normalizeIncomingMessage = (
   context: WsMessageNormalizationContext
 ): Message => {
   const normalizedMessage = normalizeMessageShape(
-    normalizeMessageAttachments(message, wsAddress, context),
+    normalizeMessageAttachments({ ...message, mentions: normalizeMessageMentions(message.mentions) }, wsAddress, context),
     context
   );
 

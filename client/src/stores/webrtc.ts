@@ -3,6 +3,7 @@ import { computed, ref, shallowReactive, shallowRef, watch, watchEffect } from '
 import { createMediaPublication, type MediaSourceType } from '../utils/mediaPublication';
 import { Device } from 'mediasoup-client';
 import { useChatStore } from './chat';
+import { onServerEvent } from './serverEvents';
 import { useDriveCameraShare } from '../composables/useDriveCameraShare';
 import {
   applyVoiceCameraTrackPreference,
@@ -41,7 +42,10 @@ import {
 import { useWakeLock } from '../composables/useWakeLock';
 import type { Meter, Microphone } from '../audio/AudioProcessingPipeline';
 import { loadSettings, settingsKey } from '../audio/voiceSettings';
+import { playSound } from '../utils/sounds';
 import { applyElementVolume } from '../utils/audioVolume';
+import { microphoneBitrate, microphoneProducerOptions, setMicrophoneBitrate } from '../utils/microphoneBitrate';
+import { duckVolume, joinDetails, prioritySpeakers, voiceGate } from '../utils/voiceGate';
 import speakingDetectorProcessorSource from '../audio/speakingDetectorProcessor.js?raw';
 import {
   attachTransportDebugLogging,
@@ -63,13 +67,7 @@ type AudioElementWithSinkId = HTMLAudioElement & {
   setSinkId?: (sinkId: string) => Promise<void>;
 };
 
-const MIC_BITRATE_BPS = 384_000;
 const SCREEN_AUDIO_BITRATE_BPS = 384_000;
-const microphoneProducerOptions = (track: MediaStreamTrack) => ({
-  track,
-  encodings: [{ maxBitrate: MIC_BITRATE_BPS }],
-  codecOptions: { opusMaxAverageBitrate: MIC_BITRATE_BPS }
-});
 
 const resolveMediaSource = (source: unknown, kind?: unknown): MediaSourceType => {
   if (source === 'screen' && kind === 'audio') return 'screen-audio';
@@ -133,7 +131,6 @@ const DEFAULT_VOICE_PARTICIPANT_VOLUME_PREFERENCE: VoiceParticipantVolumePrefere
   lastNonZeroVolume: 1
 };
 
-const SCREENSHARE_NOTIFICATION_SOUND_DEBOUNCE_MS = 1000;
 const VOICE_RECOVERY_COOLDOWN_MS = 15000;
 
 const scheduleVoiceTimer = (callback: () => void, delay: number): ReturnType<typeof setTimeout> =>
@@ -204,7 +201,6 @@ type SpeakingDetectorEntry = {
 
 export const useWebRtcStore = defineStore('webrtc', () => {
   const chatStore = useChatStore();
-  let lastScreenshareNotificationSoundAt = 0;
 
   const mergeParticipantWithKnownUser = (participant: any) => {
     if (!participant?.id) {
@@ -219,6 +215,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     return {
       ...knownUser,
       ...participant,
+      username: knownUser.username,
       avatar_url: knownUser.avatar_url ?? participant.avatar_url ?? null,
       driver_avatar_url: knownUser.driver_avatar_url ?? participant.driver_avatar_url ?? null
     };
@@ -248,6 +245,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     (channel) => channel.id === activeVoiceChannelId.value && channel.type === 'drive'
   ));
   const lastActiveVoiceChannelId = ref<string | null>(null);
+  const micBitrate = computed(() => microphoneBitrate(chatStore.channels.find(({ id }) => id === activeVoiceChannelId.value)));
+  const canShareCamera = computed(() => chatStore.canInChannel(activeVoiceChannelId.value, 'stream_video'));
+  const canShareScreen = computed(() => chatStore.canInChannel(activeVoiceChannelId.value, 'share_screen'));
   let voiceRejoinTimer: ReturnType<typeof setTimeout> | null = null;
   let voiceRecoveryTimer: ReturnType<typeof setTimeout> | null = null;
   let lastVoiceRecoveryAt: number | null = null;
@@ -354,19 +354,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const playScreenShareNotificationSound = () => {
-    if (isDeafened.value) {
-      return;
-    }
-
-    const now = Date.now();
-    if (now - lastScreenshareNotificationSoundAt < SCREENSHARE_NOTIFICATION_SOUND_DEBOUNCE_MS) {
-      return;
-    }
-    lastScreenshareNotificationSoundAt = now;
-
-    const audio = new Audio('/wav/screenshare.mp3');
-    audio.volume = 0.7;
-    void audio.play().catch(() => {});
+    if (!isDeafened.value) playSound('screenShare');
   };
 
   const getScreenStreamPreference = (userId: string): ScreenStreamPreference => {
@@ -446,7 +434,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const applyVoiceParticipantAudioState = (userId: string) => {
     const volume = getVoiceParticipantVolume(userId);
     const muted = isDeafened.value || isVoiceParticipantMuted(userId) || volume <= 0;
-    const effectiveVolume = (outputVolume.value / 100) * volume;
+    const effectiveVolume = duckVolume(userId, (outputVolume.value / 100) * volume);
 
     const consumerIds = voiceAudioConsumersByUser.get(userId);
     if (!consumerIds) {
@@ -929,7 +917,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   } = useDriveCameraShare({
     getChannelId: () => activeVoiceChannelId.value,
     isDriveChannel: () => isDriveChannel.value,
-    isChannelSupported: () => Boolean(activeVoiceChannelId.value),
+    isChannelSupported: () => Boolean(activeVoiceChannelId.value) && canShareCamera.value,
     getCaptureConstraints: () => {
       if (isDriveChannel.value) return getDriveCameraCaptureConstraints();
       return getVoiceCameraCaptureConstraints(
@@ -1062,7 +1050,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
           track: current, appData, isWanted,
           producerOptions: { ...plan(current), codec: pickVideoCodec(sendableCodecs(), codecs), stopTracks: false }
         });
-        const audio = source === 'mic' ? microphoneProducerOptions(current) : {
+        const audio = source === 'mic' ? microphoneProducerOptions(current, micBitrate.value) : {
           track: current, encodings: [{ maxBitrate: SCREEN_AUDIO_BITRATE_BPS }],
           codecOptions: { opusStereo: true, opusMaxAverageBitrate: SCREEN_AUDIO_BITRATE_BPS }
         };
@@ -1070,6 +1058,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       },
       onStart: local => {
         if (plan) scheduleProducerActiveLayers(local);
+        // The setting of the channel can have changed while this started.
+        if (source === 'mic') void setMicrophoneBitrate(local, micBitrate.value);
         if (failure.value === retrying) failure.value = '';
       },
       onStop: id => desiredProducerActiveLayers.delete(id),
@@ -1130,6 +1120,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       return;
     }
     if (screenProducer.value) return;
+    if (!canShareScreen.value) {
+      screenShareError.value = 'You cannot share your screen in this channel.';
+      return;
+    }
 
     const channelId = activeVoiceChannelId.value;
     screenShareError.value = null;
@@ -1376,7 +1370,11 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const micMeter = shallowRef<Meter | null>(null);
   const micWarning = ref('');
   const talking = ref(false);
-  const canTransmit = () => !isMuted.value && !isDeafened.value && (voiceSettings.value.mode !== 'Push to talk' || talking.value);
+  /** Set while the key for push to mute is held. */
+  const muteHeld = ref(false);
+  const usesTalkKey = computed(() => voiceSettings.value.mode === 'Push to talk' || voiceGate.needsKey);
+  const canTransmit = () => !isMuted.value && !isDeafened.value && !muteHeld.value && !voiceGate.silenced && !voiceGate.whispering
+    && (!usesTalkKey.value || talking.value || voiceGate.talkHeld || voiceGate.priorityHeld);
   function syncTransmission() {
     const enabled = canTransmit();
     if (producer.value && !producer.value.closed) {
@@ -1386,15 +1384,16 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     for (const track of localStream.value?.getAudioTracks() ?? []) track.enabled = enabled;
   }
   function releaseKey() { talking.value = false; syncTransmission(); }
-  function handleTalk(event: KeyboardEvent) {
-    if (voiceSettings.value.mode !== 'Push to talk' || event.code !== voiceSettings.value.key) return;
-    if (event.type === 'keyup') return releaseKey();
-    if (!activeVoiceChannelId.value || event.repeat || isMicSuppressed() || event.defaultPrevented ||
-      (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input,textarea,select') ||
-        (event.code === 'Space' && event.target.closest('button'))))) return;
-    event.preventDefault();
-    talking.value = true;
-    syncTransmission();
+  /** The keys come from `features/keybinds.ts`. Returns whether the key means something right now. */
+  function holdTalk(held: boolean) {
+    if (held && (!usesTalkKey.value || !activeVoiceChannelId.value || isMicSuppressed())) return false;
+    if (talking.value !== held) { talking.value = held; syncTransmission(); }
+    return true;
+  }
+  function holdMute(held: boolean) {
+    if (held && !activeVoiceChannelId.value) return false;
+    if (muteHeld.value !== held) { muteHeld.value = held; syncTransmission(); }
+    return true;
   }
   const canSelectOutputDevice = ref<boolean>(
     typeof HTMLMediaElement !== 'undefined' &&
@@ -1420,6 +1419,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     audioPipeline?.update(voiceSettings.value, inputVolume.value);
   }, { deep: true });
   watch([() => voiceSettings.value.mode, () => voiceSettings.value.key], releaseKey, { flush: 'sync' });
+  watch(voiceGate, syncTransmission, { flush: 'sync' });
+  watch(prioritySpeakers, () => applyAllRemoteAudioState());
+  watch(micBitrate, (bitrate) => setMicrophoneBitrate(producer.value?.live, bitrate));
   watch([() => voiceSettings.value.profile, () => voiceSettings.value.engine, () => voiceSettings.value.echo], () => refreshActiveLocalAudio());
 
   const stopLocalInput = () => {
@@ -1471,9 +1473,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     if (!deviceChangeBound) {
       navigator.mediaDevices.addEventListener('devicechange', refreshAudioDevices);
-      window.addEventListener('keydown', handleTalk);
-      window.addEventListener('keyup', handleTalk, true);
-      window.addEventListener('blur', () => { if (talking.value) releaseKey(); });
       deviceChangeBound = true;
     }
   };
@@ -2438,6 +2437,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       isDeafened: isDeafened.value,
       takeover,
       session_id: voiceSessionId,
+      ...joinDetails(channelId),
     });
   };
 
@@ -2474,7 +2474,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     const leavingTransport = sendTransport.value;
     sendTransport.value = null;
-    if (!options.takenOver) chatStore.send('leave_voice_channel', { channel_id: leavingChannelId });
+    if (!options.takenOver) chatStore.send('leave_voice_channel', { channel_id: leavingChannelId, will_return: options.preserveCameraCapture === true });
     
     stopLocalInput();
     cleanupScreenShareProducer();
@@ -2651,6 +2651,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     });
   };
 
+  const applyVoiceFlags = (user: any, { isMuted, isDeafened, isServerMuted, isServerDeafened }: any) => {
+    Object.assign(user, { isMuted, isDeafened, isServerMuted, isServerDeafened });
+  };
+
   const handleMessage = async (message: any) => {
     const { type, payload } = message;
     
@@ -2821,18 +2825,14 @@ export const useWebRtcStore = defineStore('webrtc', () => {
       case 'voice_state_updated':
         if (payload.channel_id === activeVoiceChannelId.value) {
           const user = voiceParticipants.value.find(u => u.id === payload.user_id);
-          if (user) {
-            user.isMuted = payload.isMuted;
-            user.isDeafened = payload.isDeafened;
-          }
+          if (user) applyVoiceFlags(user, payload);
         }
         
         const stateParticipants = channelParticipants.value.get(payload.channel_id);
         if (stateParticipants) {
           const user = stateParticipants.find(u => u.id === payload.user_id);
           if (user) {
-            user.isMuted = payload.isMuted;
-            user.isDeafened = payload.isDeafened;
+            applyVoiceFlags(user, payload);
             channelParticipants.value = new Map(channelParticipants.value);
           }
         }
@@ -2982,7 +2982,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
               requestId,
             });
 
-            chatStore.send('produce', {
+            // A whisper must never reach the handler for microphones, which the whole call hears.
+            chatStore.send(appData?.source === 'whisper' ? 'voice_whisper_produce' : 'produce', {
               channel_id: payload.channel_id,
               transport_id: sendTransport.value!.id,
               kind,
@@ -3596,6 +3597,13 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   // Register listener
   chatStore.addMessageListener(handleMessage);
 
+  // The server has stopped sending what is no longer allowed, so nothing should be captured for it either.
+  onServerEvent('channel_permissions', () => {
+    if (!activeVoiceChannelId.value) return;
+    if (screenProducer.value && !canShareScreen.value) stopScreenShare();
+    if (cameraProducer.value && !canShareCamera.value) stopCameraShare();
+  });
+
   // Keep the screen awake while in a call or waiting to reconnect to one
   const { enable: enableWakeLock, disable: disableWakeLock } = useWakeLock();
   watch([activeVoiceChannelId, lastActiveVoiceChannelId], ([activeId, lastActiveId]) => {
@@ -3644,12 +3652,19 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   return {
     activeVoiceChannelId,
     isDriveChannel,
+    canShareCamera,
+    canShareScreen,
     voiceParticipants,
     channelParticipants,
     callStartedAt,
     getCallStartedAt,
     speakingUserIds,
     localStream,
+    sendTransport,
+    recvTransport,
+    micBitrate,
+    usesTalkKey,
+    applyOutputSettingsToAudioElement,
     remoteStreams,
     userScreenStreams: listedStreams('screen'),
     userCameraStreams: listedStreams('camera'),
@@ -3694,6 +3709,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     micMeter,
     micWarning,
     talking,
+    muteHeld,
+    holdTalk,
+    holdMute,
     canSelectOutputDevice,
     joinVoiceChannel,
     leaveVoiceChannel,

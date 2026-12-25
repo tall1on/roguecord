@@ -3,7 +3,8 @@ import crypto from 'node:crypto';
 let adminKey: string | null = null;
 
 export const consumeAdminKey = (key: string): boolean => {
-  if (!adminKey || key !== adminKey) {
+  const digest = (value: unknown) => crypto.createHash('sha256').update(String(value)).digest();
+  if (!adminKey || !crypto.timingSafeEqual(digest(key), digest(adminKey))) {
     return false;
   }
 

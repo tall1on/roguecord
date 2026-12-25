@@ -6,6 +6,7 @@ import {
 } from 'lucide-vue-next'
 import { useWebRtcStore } from '../../stores/webrtc'
 import { useChatStore } from '../../stores/chat'
+import { useVoiceControlStore } from '../../stores/voiceControl'
 import { computeVoiceGridLayout } from '../../utils/voiceGridLayout'
 import { CAMERA_STREAM_FPS_OPTIONS } from '../../utils/driveCamera'
 import { getScreenResolutionOptionsForSource, SCREEN_STREAM_FPS_OPTIONS } from '../../utils/screenShare'
@@ -13,17 +14,20 @@ import AppAvatar from '../common/AppAvatar.vue'
 import PhoneBackButton from '../layout/PhoneBackButton.vue'
 import CallDurationLabel from './CallDurationLabel.vue'
 import MediaStreamVideo from './MediaStreamVideo.vue'
+import CallTools from './CallTools.vue'
 import VoiceCallControls from './VoiceCallControls.vue'
 
 const props = defineProps<{ channelId: string; channelName: string }>()
 const rtc = useWebRtcStore()
 const chat = useChatStore()
 const joined = computed(() => rtc.activeVoiceChannelId === props.channelId)
+const voiceControl = useVoiceControlStore()
+const canConnect = computed(() => voiceControl.canJoin(props.channelId))
 const filterKey = 'roguecord.voice.hide-members-without-screenshare'
 const videoOnly = ref(localStorage.getItem(filterKey) === 'true')
 watch(videoOnly, value => localStorage.setItem(filterKey, String(value)))
 
-type Participant = { id: string; username: string; avatar_url?: string; isMuted?: boolean; isDeafened?: boolean }
+type Participant = { id: string; username: string; avatar_url?: string; isMuted?: boolean; isDeafened?: boolean; isServerMuted?: boolean; isServerDeafened?: boolean }
 type Tile = { key: string; user: Participant; kind: 'screen' | 'camera' | 'avatar'; stream?: MediaStream; self: boolean }
 const participants = computed<Participant[]>(() => rtc.channelParticipants.get(props.channelId) ?? [])
 const tiles = computed(() => {
@@ -165,6 +169,8 @@ onBeforeUnmount(() => {
               <span v-if="tile.kind === 'screen'" class="rounded bg-red-600 px-1 text-[10px] font-bold">LIVE</span>
               <span class="truncate">{{ tile.user.username }}{{ tile.self ? ' (You)' : '' }}</span>
               <VolumeX v-if="!tile.self && rtc.isVoiceParticipantMuted(tile.user.id)" aria-label="Muted locally" />
+              <HeadphoneOff v-else-if="tile.user.isServerDeafened" class="text-amber-400" aria-label="Deafened by a moderator" />
+              <MicOff v-else-if="tile.user.isServerMuted" class="text-amber-400" aria-label="Muted by a moderator" />
               <HeadphoneOff v-else-if="tile.self ? rtc.isDeafened : tile.user.isDeafened" aria-label="Deafened" />
               <MicOff v-else-if="tile.self ? rtc.isMuted : tile.user.isMuted" aria-label="Muted" />
             </div>
@@ -196,8 +202,9 @@ onBeforeUnmount(() => {
     </main>
     <footer class="flex shrink-0 flex-col items-center gap-2 px-2 pb-3 @lg:pb-5">
       <p v-if="error || (joined && (rtc.screenShareError || rtc.cameraShareError || rtc.micWarning))" role="alert" class="text-center text-xs text-amber-300">{{ error || rtc.screenShareError || rtc.cameraShareError || rtc.micWarning }}</p>
+      <CallTools v-if="joined" class="hidden w-full phone:flex" />
       <VoiceCallControls v-if="joined" />
-      <button v-else class="rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white hover:bg-indigo-500" @click="rtc.joinVoiceChannel(channelId)">Join voice</button>
+      <button v-else class="rounded-xl bg-indigo-600 px-5 py-3 text-sm font-semibold text-white enabled:hover:bg-indigo-500 disabled:cursor-not-allowed disabled:opacity-50" :disabled="!canConnect" @click="rtc.joinVoiceChannel(channelId)">{{ canConnect ? 'Join voice' : 'You cannot join this channel' }}</button>
     </footer>
 
     <div ref="menu" popover class="tile-menu fixed m-0 max-h-[calc(100dvh-16px)] w-60 max-w-[calc(100vw-16px)] space-y-3 rounded-xl border border-white/10 bg-zinc-950 p-3 text-sm text-zinc-300 shadow-2xl">

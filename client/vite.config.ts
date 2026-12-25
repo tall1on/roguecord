@@ -37,7 +37,9 @@ export default defineConfig({
     server: {
         port: 1420,
         strictPort: true,
-        host: process.env.TAURI_DEV_HOST || undefined
+        host: process.env.TAURI_DEV_HOST || undefined,
+        // The rules for permissions and for the text of messages are shared with the server.
+        fs: { allow: ['.', '../server/src/permissions.ts', '../server/src/messageText.ts'] }
     },
     build: {
         target: process.env.TAURI_ENV_PLATFORM === 'windows' ? 'chrome105' : 'safari13',

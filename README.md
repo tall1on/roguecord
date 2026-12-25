@@ -78,26 +78,35 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 |---------|-------------|
 | Passwordless authentication | Challenge/response login over WebSocket using SPKI public-key signatures (`crypto.verify`, SHA-256). Identity is a key pair; the first login auto-creates the account. |
 | Realtime messaging | Live send/receive over WebSocket with per-channel history loading. |
+| Message formatting | Markdown like Discord (bold, italic, underline, strikethrough, headings, lists, quotes, spoilers, masked links that show their real target, code blocks with syntax colours), up to 4000 characters, written in a multi-line field with Ctrl+B/I/U, drag and drop of files, and completion of `@`, `#` and `:emoji:`. |
+| Mentions | `@member`, `@role`, `@everyone`, `@here` and `#channel`, stored by id. The server decides who is mentioned (`mention_everyone` for everyone, here and roles that are not open to all) and counts unread mentions per channel, shown as red numbers. |
 | Replies | Messages can reply to an earlier message in the same channel; reply context (author + attachments) is included in the broadcast. |
 | Message reactions | Toggle emoji reactions with aggregated reaction summaries (Twemoji picker on the client). |
-| Message deletion | Authors can delete their own messages; the `manage_messages` permission allows deleting others'. |
+| Editing, deleting &amp; pinning | Authors edit (also with arrow-up in the empty input) and delete their own messages. With `manage_messages`: delete messages of others, one by one, as a selection, or the last ones / all of one member in a channel, and pin up to 50 messages per channel. |
+| Search &amp; history | Full-text search (SQLite FTS5) over all channels a member can read, with filters for member, channel, date, links, files and images. Search results, pins and replies jump to the message, and the history loads in both directions from there. |
+| Typing indicator | Shows who is writing in the open channel. |
 | File attachments | Chunked uploads (begin/chunk/complete/abort) plus inline base64 attachments on messages, with size limits; stored locally or in S3. |
 | Link &amp; media embeds | Outgoing messages are enriched with link previews (title, description, author, image/video media). |
-| Channels &amp; categories | Create/delete/reorder channels and categories, with a default category + channel bootstrapped on first run. Channel types include text, voice, folder, and RSS. |
+| Channels &amp; categories | Create/edit/delete/reorder channels and categories (name, topic, feed URL, category), slowmode per channel (5 seconds to 6 hours, `bypass_slowmode` exempts), with a default category + channel bootstrapped on first run. Channel types include text, voice, folder, and RSS. |
 | Read / unread tracking | Per-user channel read state with mark-as-read up to a given message. |
 | Voice channels | Mediasoup SFU lifecycle: join/leave, transport create/connect, produce/consume, mute/deafen, and voice-state synchronization. Router codecs in priority order: Opus audio; AV1 > H265 (when the installed mediasoup worker supports it) > H264 (Constrained Baseline/Baseline/Main/High profiles) > VP9 > VP8 video (current mediasoup 3.34.1 removed H265 in 3.16.6, so H265 is skipped automatically with a startup warning). |
+| Voice moderation &amp; rooms | User limit, Opus bitrate (8–384 kbit/s, also for running microphones) and a scrypt-hashed password per voice channel; server mute/deafen that survive reconnects, move (menu or drag and drop) and disconnect; an optional AFK channel; temporary channels that members create and that disappear when empty. All of it is enforced by the server, with permissions per channel. |
+| Whispering &amp; priority speaker | Hold a key or button to whisper to chosen members or whole channels, across channels; the server routes the sound only to them, and listeners see who whispers and can block it. Priority speakers lower everybody else while they hold their key. |
 | Screen sharing | `getDisplayMedia` screen capture with screen-share audio as a separate track, selectable FPS (15/30/60), adaptive bitrate, and a join notification sound. |
 | Camera sharing | `getUserMedia` webcam capture in regular voice channels and Drive Together as an independent track that can run alongside screen sharing, with orientation preview/rotation and remote display (full tile or picture-in-picture). Regular voice cameras negotiate the best available quality by default and expose a right-click quality menu with all typical presets (Source, 4K, 1440p, 1080p, 720p, 480p, 360p; 15/24/30/60 FPS) and adaptive producer bitrate. Camera rotation/scaling runs in a dedicated Web Worker (OffscreenCanvas + WebCodecs track streams) so frames keep flowing while the tab is in the background. Regular voice cameras at 0° publish the native camera track directly (quality presets are applied with track constraints), preserving original SDR color/range metadata on HDR displays; the worker transforms also forward unscaled/unrotated frames natively. |
 | Presence &amp; profiles | Presence status plus custom status emoji and status text; editable usernames. |
 | User avatars | PNG/JPG/GIF avatar upload (≤10 MB), stored locally or in S3 and served via a local route or pre-signed URL; legacy data-URL avatars are backfilled on boot. |
 | Server identity &amp; settings | Single server per instance with editable title, icon (≤2 MB), rules channel, and welcome channel; a welcome message is posted on first join. |
-| Roles &amp; permissions | Custom server roles with color and position-based hierarchy, eight granular permissions across Administration / Moderation / Content, built-in `admin` and `all_users` roles, role create/edit/delete/reorder, and member role assignment with hierarchy enforcement (shared client/server logic). |
-| Moderation | Kick and ban by identity (public key) and/or IP, optional message-history purge, ban-rule matching at authentication, and offline enforcement applied on the target's next reconnect. |
+| Moderation | Kick and ban by identity (public key) and/or IP, permanently or for a time, with a searchable ban list; timeouts from one minute to 28 days that leave only reading; optional message-history purge, ban-rule matching at authentication, and offline kicks applied on the target's next reconnect. Members can report members and messages to the moderators, and an audit log (kept for 90 days) shows who did what. |
+| Nicknames | A name per server that is shown everywhere instead of the account name, set by the member or by moderators. |
+| Roles &amp; permissions | Custom server roles with color and position-based hierarchy, granular permissions across Administration / Moderation / Channels &amp; messages / Voice, allow/deny overrides per category and channel for roles and single members (enforced by the server for lists, history, live events, uploads, files and voice), built-in `admin` and `all_users` roles, role create/edit/delete/reorder, and member role assignment with hierarchy enforcement (shared client/server logic). Includes a permission editor with private channels and category sync, a view of the server as chosen roles, and an explanation of why a member can or cannot do something. |
 | Folder channels | File-storage channels with list/upload/download/delete and extension + size restrictions; local or S3 storage. |
 | RSS channels | Background polling of RSS/Atom feeds with content-fingerprint de-duplication; new items are posted as an RSS bot user. |
 | S3-compatible storage | Optional per-server object storage (generic S3 incl. Hetzner &amp; OVH, plus Cloudflare R2) using pre-signed URLs, validation on save, and background migration of existing files. |
 | Static / media serving | HTTP endpoints stream server icons, avatars, folder/attachment files, and emoji SVGs with HTTP range support; S3 objects are proxied or pre-signed. |
 | Admin bootstrap | A single-use admin key is printed on first start (only when no admin exists) to claim the first admin account. |
+| Invites, join modes &amp; privilege keys | A server is open to everyone with the address, asks new members for a password, or needs an invite link (with expiry, number of uses and roles). Privilege keys give a role to an existing member. |
+| Notifications, keybinds &amp; appearance | Notification level and mute per server and channel (synced), desktop notifications, configurable keys (also outside the window in the desktop app during a call), a quick switcher (Ctrl+K), light/dark theme, accent colour, compact view and text size. |
 | Connection keep-alive | WebSocket ping/pong heartbeat that terminates stale connections. |
 
 ### 🚧 Partial / In-progress
@@ -108,7 +117,7 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 
 ## Architecture
 
-RogueCord runs as a single, self-contained server instance per community. The client and server communicate primarily over a **WebSocket JSON message protocol** — almost every app action (authentication, channels, messages, reactions, uploads, roles, moderation, voice signaling, and storage settings) is a message type dispatched in [`handleMessage()`](server/src/ws/handlers.ts:1737). The same listener also serves binary assets (server icons, avatars, attachments, folder files, and emoji SVGs) over HTTP with range-request support.
+RogueCord runs as a single, self-contained server instance per community. The client and server communicate primarily over a **WebSocket JSON message protocol** — almost every app action (authentication, channels, messages, reactions, uploads, roles, moderation, voice signaling, and storage settings) is a message type dispatched in [`handleMessage()`](server/src/ws/handlers.ts). The same listener also serves binary assets (server icons, avatars, attachments, folder files, and emoji SVGs) over HTTP with range-request support.
 
 Real-time voice and screen sharing run through a **Mediasoup SFU** ([`mediasoup.ts`](server/src/mediasoup.ts:1)), and all persistent state lives in a **self-migrating SQLite database** ([`db.ts`](server/src/db.ts:1)).
 
@@ -141,7 +150,8 @@ For a deeper component-level breakdown, see [`ARCHITECTURE.md`](ARCHITECTURE.md)
 roguecord/
 ├─ client/                      # Vue 3 + Vite + TypeScript frontend, packaged as a Tauri desktop app
 │  ├─ src/
-│  │  ├─ components/            # Chat, layout sidebars, and modals (server/user settings, roles, storage)
+│  │  ├─ components/            # Chat, sidebars, dialogs, settings pages, voice
+│  │  ├─ features/              # Hooks each feature into the app (menus, listeners)
 │  │  ├─ layouts/              # App shell / main layout
 │  │  ├─ stores/               # Pinia stores (chat, webrtc, ...)
 │  │  ├─ utils/                # Shared helpers (e.g. serverPermissions.ts)
@@ -154,10 +164,11 @@ roguecord/
 │  │  ├─ index.ts              # HTTP + WebSocket bootstrap and static/media file serving
 │  │  ├─ db.ts                 # SQLite connection + self-migrating schema bootstrap
 │  │  ├─ models/               # Data access + domain queries
-│  │  ├─ ws/                   # Connection manager + message handlers
+│  │  ├─ ws/                   # Connection manager, message dispatcher, one handler file per feature
 │  │  ├─ messages/             # Message link/media embeds
 │  │  ├─ storage/              # S3 and user-avatar storage backends
-│  │  ├─ permissions.ts        # Shared roles/permissions logic
+│  │  ├─ permissions.ts        # Roles/permissions logic, shared with the client
+│  │  ├─ access.ts             # What each member may do in each channel
 │  │  ├─ mediasoup.ts          # Mediasoup worker/router/transport logic
 │  │  ├─ rssPolling.ts         # RSS/Atom polling service
 │  │  ├─ rssDedup.ts           # RSS de-duplication helpers
@@ -318,7 +329,7 @@ The app remembers at which address it saw a server id and asks before signing in
 | Coturn TURN listener | `3478` (UDP) | UDP-only TURN endpoint when Coturn relay is enabled. |
 | Coturn relay range | `49152–65535` (UDP) | Matches `min-port`/`max-port` in `coturn/turnserver.conf`. |
 
-- WebRTC media is **UDP-only**: mediasoup opens UDP listeners only in `10000–10100` and advertises UDP candidates only. There is no TCP media fallback.
+- WebRTC media is **UDP-only**: mediasoup opens UDP listeners only in `10000–10100` and advertises UDP candidates only. There is no TCP media fallback. Port `10080` stays unused, because browsers block it.
 - Set `MEDIASOUP_ANNOUNCED_IP` to the **public IP/hostname** clients use to reach the server; behind NAT this must be your public address, not `127.0.0.1`. When Coturn relay is enabled, Coturn must also be able to reach this address on `10000–10100/udp`.
 - WebRTC media can be relayed through Coturn over UDP. With a public `MEDIASOUP_ANNOUNCED_IP`, the default TURN URL is derived automatically as `turn:<MEDIASOUP_ANNOUNCED_IP>:3478?transport=udp`; see [TURN Relay (Coturn, UDP only)](#turn-relay-coturn-udp-only). TURN over TCP/TLS is not offered.
 - The server speaks plain **HTTP/WS**. For production, terminate TLS with a reverse proxy (e.g. Caddy, nginx, or Traefik) in front of it so clients can connect over `https://` / `wss://` — this is how the hosted test endpoint is served.

@@ -69,7 +69,8 @@ async function seed(tx: Prisma.TransactionClient) {
         where: { server_id_key: { server_id: id, key } },
         create: { id: randomUUID(), server_id: id, key, name, color, position, permissions,
           is_default: Number(builtin), is_deletable: Number(!builtin) },
-        update: builtin ? { name, permissions, is_default: 1, is_deletable: 0 } : {}, select: { id: true }
+        // What all members may do is up to the server; admins always may do everything.
+        update: builtin ? { name, ...(key === ADMIN_ROLE_KEY ? { permissions } : {}), is_default: 1, is_deletable: 0 } : {}, select: { id: true }
       });
     }
   }

@@ -52,7 +52,7 @@ before(async () => {
 after(async () => {
   s3.close();
   await database.prisma.$disconnect();
-  rmSync(directory, { recursive: true, force: true });
+  rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 beforeEach(async () => {
   refuse = () => false;

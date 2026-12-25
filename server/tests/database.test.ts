@@ -6,7 +6,10 @@ import { DatabaseSync } from 'node:sqlite';
 import test, { type TestContext } from 'node:test';
 import { PrismaClient } from '@prisma/client';
 import { databaseUrl, initializeDatabase } from '../src/database';
+import { DEFAULT_MEMBER_PERMISSIONS } from '../src/permissions';
 import { sqlStore } from '../src/sql';
+
+const migrationCount = readdirSync(join(__dirname, '..', 'prisma', 'migrations')).filter((name) => /^\d/.test(name)).length;
 
 function fixture(t: TestContext, sql?: string) {
   const dir = mkdtempSync(join(tmpdir(), 'roguecord db '));
@@ -14,7 +17,7 @@ function fixture(t: TestContext, sql?: string) {
   const client = new PrismaClient({ datasourceUrl: `${databaseUrl(file)}?connection_limit=1` });
   t.after(async () => {
     await client.$disconnect();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
   if (sql) {
     const db = new DatabaseSync(file);
@@ -75,7 +78,7 @@ test('legacy migration preserves identities, channel history, timestamps and cro
   await client.dm_members.delete({ where: { uid: 'u' } });
   assert.equal(await client.dm_prekeys.count(), 0);
   assert.deepEqual(await client.$queryRaw`PRAGMA foreign_key_check`, []);
-  assert.equal((await client.$queryRaw<unknown[]>`SELECT * FROM _prisma_migrations WHERE finished_at IS NOT NULL`).length, 3);
+  assert.equal((await client.$queryRaw<unknown[]>`SELECT * FROM _prisma_migrations WHERE finished_at IS NOT NULL`).length, migrationCount);
 });
 
 test('invalid legacy data rejects startup and rolls back the complete import', async t => {
@@ -88,4 +91,82 @@ test('invalid legacy data rejects startup and rolls back the complete import', a
     assert.equal(original.prepare('SELECT type FROM channels').get()?.type, 'unsupported');
     assert.deepEqual(original.prepare("SELECT name FROM sqlite_master WHERE type='table'").all().map(row => row.name), ['channels']);
   } finally { original.close(); }
+});
+
+test('permissions keep what everybody could do, and later changes survive a restart', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const mod = await client.server_roles.create({ data: { id: 'mod', server_id: (await client.servers.findFirstOrThrow()).id, key: 'custom', name: 'Mod', position: 1,
+    permissions: '["moderate_members","manage_messages"]' } });
+  // As it was before the migration.
+  await client.$executeRaw`UPDATE server_roles SET permissions='[]' WHERE key='all_users'`;
+  await client.$executeRaw`DROP TABLE channel_permission_overrides`;
+  await client.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name='0004_permissions'`;
+  await client.$disconnect();
+  await start();
+  const everyone = () => client.server_roles.findFirstOrThrow({ where: { key: 'all_users' } });
+  assert.deepEqual(JSON.parse((await everyone()).permissions).sort(), [...DEFAULT_MEMBER_PERMISSIONS].sort());
+  assert.deepEqual(JSON.parse((await client.server_roles.findUniqueOrThrow({ where: { id: mod.id } })).permissions),
+    ['kick_members', 'ban_members', 'timeout_members', 'view_member_ips', 'manage_messages']);
+  assert.equal(await client.channel_permission_overrides.count(), 0);
+
+  await client.server_roles.update({ where: { id: (await everyone()).id }, data: { permissions: '["view_channel"]' } });
+  await client.$disconnect();
+  await start();
+  assert.equal((await everyone()).permissions, '["view_channel"]');
+});
+
+test('moderation keeps bans of an existing server for good, and names as they are', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  await client.$executeRaw`INSERT INTO users (id, username, public_key) VALUES ('u', 'Old Name', 'k')`;
+  await client.$executeRaw`INSERT INTO ban_rules (id, target_user_id, blacklist_identity, blacklist_ip, moderator_user_id, active) VALUES ('b', 'u', 1, 0, 'm', 1)`;
+  // As it was before the migration.
+  for (const table of ['member_timeouts', 'audit_log', 'complaints']) await client.$executeRawUnsafe(`DROP TABLE ${table}`);
+  await client.$executeRaw`ALTER TABLE users DROP COLUMN nickname`;
+  await client.$executeRaw`ALTER TABLE ban_rules DROP COLUMN expires_at`;
+  await client.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name='0006_moderation'`;
+  await client.$disconnect();
+  await start();
+  const user = await client.users.findUniqueOrThrow({ where: { id: 'u' } });
+  assert.deepEqual([user.username, user.nickname], ['Old Name', null]);
+  const ban = await client.ban_rules.findUniqueOrThrow({ where: { id: 'b' } });
+  assert.deepEqual([ban.active, ban.expires_at], [1, null]);
+  assert.deepEqual([await client.member_timeouts.count(), await client.audit_log.count(), await client.complaints.count()], [0, 0, 0]);
+});
+
+test('voice settings leave the channels of an existing server as they were', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const before = await client.channels.findMany({ orderBy: { id: 'asc' } });
+  // As it was before the migration. The access migration came later, and is there already.
+  for (const sql of ['DROP TRIGGER voice_forget_channel', 'DROP TABLE voice_channel_passwords', 'DROP TABLE voice_restrictions', 'DROP TABLE voice_whisper_blocks',
+    ...['user_limit', 'audio_bitrate', 'has_password', 'temporary_owner_id', 'afk_minutes'].map((name) => `ALTER TABLE channels DROP COLUMN ${name}`),
+    "DELETE FROM _prisma_migrations WHERE migration_name='0009_voice'"]) await client.$executeRawUnsafe(sql);
+  await client.$disconnect();
+  await start();
+  assert.deepEqual(await client.channels.findMany({ orderBy: { id: 'asc' } }), before);
+  assert.deepEqual([before[0]!.user_limit, before[0]!.audio_bitrate, before[0]!.has_password], [0, null, 0]);
+  const { id } = before.find(({ type }) => type === 'voice')!;
+  await client.voice_channel_passwords.create({ data: { channel_id: id, hash: 'x' } });
+  await client.$executeRaw`DELETE FROM channels WHERE id=${id}`;
+  assert.equal(await client.voice_channel_passwords.count(), 0);
+});
+
+test('a server from before the join settings keeps its data and stays open', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const server = await client.servers.findFirstOrThrow();
+  await client.$executeRaw`INSERT INTO users (id, username, public_key) VALUES ('old', 'old member', 'old key')`;
+  // As it was before the migration.
+  for (const sql of ['DROP TRIGGER privilege_keys_forget_role', 'DROP TRIGGER notification_settings_forget_channel', 'DROP TRIGGER notification_settings_forget_user',
+    'DROP TABLE invites', 'DROP TABLE privilege_keys', 'DROP TABLE notification_settings', 'ALTER TABLE servers DROP COLUMN join_mode', 'ALTER TABLE servers DROP COLUMN join_password', 'ALTER TABLE users DROP COLUMN must_rejoin',
+    "DELETE FROM _prisma_migrations WHERE migration_name='0010_access'"]) await client.$executeRawUnsafe(sql);
+  await client.$disconnect();
+  await start();
+  assert.deepEqual(await client.servers.findFirstOrThrow(), { ...server, join_mode: 'open', join_password: null });
+  assert.equal((await client.users.findUniqueOrThrow({ where: { id: 'old' } })).username, 'old member');
+  await client.$executeRaw`INSERT INTO notification_settings (user_id, muted_until) VALUES ('old', 0)`;
+  await client.$executeRaw`DELETE FROM users WHERE id='old'`;
+  assert.equal(await client.notification_settings.count(), 0);
 });

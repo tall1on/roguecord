@@ -7,6 +7,23 @@ datasource db {
   url      = env("DATABASE_URL")
 }
 
+model audit_log {
+  id          Int     @id @default(autoincrement())
+  actor_id    String
+  action      String
+  target_type String?
+  target_id   String?
+  target_name String?
+  reason      String?
+  details     String  @default("{}")
+  created_at  BigInt
+
+  @@index([actor_id], map: "idx_audit_log_actor")
+  @@index([target_id], map: "idx_audit_log_target")
+  @@index([action], map: "idx_audit_log_action")
+  @@index([created_at], map: "idx_audit_log_created")
+}
+
 model ban_rules {
   id                                       String    @id
   target_user_id                           String?
@@ -19,6 +36,7 @@ model ban_rules {
   active                                   Int       @default(1)
   created_at                               DateTime? @default(now())
   revoked_at                               DateTime?
+  expires_at                               BigInt?
   users_ban_rules_moderator_user_idTousers users     @relation("ban_rules_moderator_user_idTousers", fields: [moderator_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   users_ban_rules_target_user_idTousers    users?    @relation("ban_rules_target_user_idTousers", fields: [target_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
@@ -31,6 +49,19 @@ model categories {
   name     String
   position Int        @default(0)
   channels channels[]
+}
+
+model channel_permission_overrides {
+  target_type  String
+  target_id    String
+  subject_type String
+  subject_id   String
+  allow        String    @default("[]")
+  deny         String    @default("[]")
+  updated_at   DateTime? @default(now())
+
+  @@id([target_type, target_id, subject_type, subject_id])
+  @@index([subject_type, subject_id], map: "idx_channel_permission_overrides_subject")
 }
 
 model channel_read_states {
@@ -55,6 +86,13 @@ model channels {
   type                 String
   position             Int                    @default(0)
   feed_url             String?
+  topic                String?
+  slowmode_seconds     Int                    @default(0)
+  user_limit           Int                    @default(0)
+  audio_bitrate        Int?
+  has_password         Int                    @default(0)
+  temporary_owner_id   String?
+  afk_minutes          Int?
   channel_read_states  channel_read_states[]
   categories           categories?            @relation(fields: [category_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   folder_channel_files folder_channel_files[]
@@ -63,6 +101,35 @@ model channels {
 
   @@index([position], map: "idx_channels_position")
   @@index([category_id, position], map: "idx_channels_category_position")
+}
+
+// The index idx_complaints_open_pair, one open complaint per pair, exists only in the migration: it is partial.
+model complaints {
+  id                  Int     @id @default(autoincrement())
+  reporter_user_id    String
+  target_user_id      String
+  reason              String
+  channel_id          String?
+  message_id          String?
+  message_content     String?
+  message_attachments Int     @default(0)
+  message_created_at  String?
+  status              String  @default("open")
+  handled_by_user_id  String?
+  handled_at          BigInt?
+  created_at          BigInt
+
+  @@index([status, id], map: "idx_complaints_status")
+  @@index([reporter_user_id, created_at], map: "idx_complaints_reporter")
+}
+
+/// When members last posted in channels with slowmode, in milliseconds since 1970.
+model channel_slowmode {
+  channel_id String
+  user_id    String
+  posted_at  BigInt
+
+  @@id([channel_id, user_id])
 }
 
 model dm_members {
@@ -181,6 +248,28 @@ model folder_channel_files {
   @@index([channel_id], map: "idx_folder_channel_files_channel_id")
 }
 
+model invites {
+  id           String  @id
+  code         String  @unique
+  creator_id   String
+  role_ids     String  @default("[]")
+  max_uses     Int?
+  uses         Int     @default(0)
+  expires_at   BigInt?
+  last_used_at BigInt?
+  created_at   BigInt
+
+  @@index([creator_id], map: "idx_invites_creator")
+}
+
+model member_timeouts {
+  user_id           String  @id
+  until             BigInt
+  reason            String?
+  moderator_user_id String
+  created_at        BigInt
+}
+
 model message_attachments {
   id               String    @id
   message_id       String
@@ -195,6 +284,23 @@ model message_attachments {
 
   @@index([storage_provider], map: "idx_message_attachments_storage_provider")
   @@index([message_id], map: "idx_message_attachments_message_id")
+}
+
+model mention_recipients {
+  user_id    String
+  channel_id String
+  message_id String
+
+  @@id([user_id, channel_id, message_id])
+  @@index([message_id], map: "idx_mention_recipients_message")
+}
+
+model message_mentions {
+  message_id String
+  kind       String
+  target_id  String @default("")
+
+  @@id([message_id, kind, target_id])
 }
 
 model message_reactions {
@@ -218,6 +324,9 @@ model messages {
   content             String
   reply_to_message_id String?
   created_at          DateTime?             @default(now())
+  edited_at           DateTime?
+  pinned_at           DateTime?
+  pinned_by           String?
   channel_read_states channel_read_states[]
   message_attachments message_attachments[]
   message_reactions   message_reactions[]
@@ -226,6 +335,16 @@ model messages {
   users               users                 @relation(fields: [user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   channels            channels              @relation(fields: [channel_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   rss_channel_items   rss_channel_items[]
+
+  @@index([channel_id, created_at], map: "idx_messages_channel_created")
+  @@index([user_id, created_at], map: "idx_messages_user_created")
+  @@index([created_at], map: "idx_messages_created")
+}
+
+/// Numbers the messages for the full text index `message_search`, which Prisma cannot describe. Triggers fill both.
+model message_search_entries {
+  id         Int    @id
+  message_id String @unique
 }
 
 model moderation_actions {
@@ -246,6 +365,31 @@ model moderation_actions {
   users_moderation_actions_target_user_idTousers    users     @relation("moderation_actions_target_user_idTousers", fields: [target_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
 
   @@index([target_user_id, enforced], map: "idx_moderation_actions_target_enforced")
+}
+
+model notification_settings {
+  user_id           String
+  channel_id        String  @default("")
+  level             String?
+  suppress_everyone Int?
+  muted_until       BigInt?
+
+  @@id([user_id, channel_id])
+  @@index([channel_id], map: "idx_notification_settings_channel")
+}
+
+model privilege_keys {
+  id         String  @id
+  hash       String
+  role_id    String
+  creator_id String
+  note       String?
+  max_uses   Int?
+  uses       Int     @default(0)
+  expires_at BigInt?
+  created_at BigInt
+
+  @@index([role_id], map: "idx_privilege_keys_role")
 }
 
 model rss_channel_items {
@@ -269,6 +413,7 @@ model server_roles {
   is_default        Int                 @default(0)
   is_deletable      Int                 @default(1)
   permissions       String              @default("[]")
+  mentionable       Int                 @default(0)
   position          Int                 @default(0)
   created_at        DateTime?           @default(now())
   updated_at        DateTime?           @default(now())
@@ -305,6 +450,8 @@ model servers {
   storage_migration_message    String?
   storage_migration_started_at DateTime?
   storage_migration_updated_at DateTime?
+  join_mode                    String         @default("open")
+  join_password                String?
   server_roles                 server_roles[]
 }
 
@@ -341,6 +488,8 @@ model users {
   role                                                           String?                @default("user")
   created_at                                                     DateTime?              @default(now())
   public_key_id                                                  String?                @unique(map: "idx_users_public_key_id")
+  nickname                                                       String?
+  must_rejoin                                                    Int                    @default(0)
   ban_rules_ban_rules_moderator_user_idTousers                   ban_rules[]            @relation("ban_rules_moderator_user_idTousers")
   ban_rules_ban_rules_target_user_idTousers                      ban_rules[]            @relation("ban_rules_target_user_idTousers")
   channel_read_states                                            channel_read_states[]
@@ -355,4 +504,26 @@ model users {
 
   @@index([username], map: "idx_users_username")
   @@index([public_key], map: "idx_users_public_key")
+}
+
+model voice_channel_passwords {
+  channel_id String @id
+  hash       String
+}
+
+model voice_restrictions {
+  user_id    String
+  channel_id String    @default("")
+  kind       String
+  actor_id   String
+  created_at DateTime? @default(now())
+
+  @@id([user_id, channel_id, kind])
+}
+
+model voice_whisper_blocks {
+  user_id         String
+  blocked_user_id String
+
+  @@id([user_id, blocked_user_id])
 }

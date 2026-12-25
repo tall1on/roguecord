@@ -1,3 +1,4 @@
+import { findPreviewLinks, parseMessageText } from '../messageText';
 import type { Message, User } from '../models';
 
 export type MessageEmbedType = 'youtube' | 'twitch' | 'spotify' | 'x' | 'link';
@@ -24,24 +25,7 @@ export interface MessageWithUserAndEmbeds extends Message {
   embeds: MessageEmbed[];
 }
 
-const URL_REGEX = /(https?:\/\/[^\s<]+)/gi;
-const TRAILING_PUNCTUATION_REGEX = /[),.;:!?\]]+$/;
 const MAX_EMBEDS_PER_MESSAGE = 4;
-
-const sanitizeRawUrl = (rawUrl: string) => {
-  const trailing = rawUrl.match(TRAILING_PUNCTUATION_REGEX)?.[0] || '';
-  const normalized = trailing ? rawUrl.slice(0, -trailing.length) : rawUrl;
-  return normalized.trim();
-};
-
-const isSafeHttpUrl = (value: string) => {
-  try {
-    const parsed = new URL(value);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
-};
 
 const normalizeHost = (host: string) => host.toLowerCase().replace(/^www\./, '').replace(/^m\./, '');
 
@@ -386,28 +370,15 @@ export const extractEmbedsFromContent = async (content: string): Promise<Message
     return [];
   }
 
-  const urls = (content.match(URL_REGEX) || [])
-    .map(sanitizeRawUrl)
-    .filter((url) => url.length > 0)
-    .filter(isSafeHttpUrl);
-
-  const uniqueUrls: string[] = [];
-  const seen = new Set<string>();
-  for (const url of urls) {
-    if (seen.has(url)) continue;
-    seen.add(url);
-    uniqueUrls.push(url);
-    if (uniqueUrls.length >= MAX_EMBEDS_PER_MESSAGE) break;
-  }
-
-  const embeds = await Promise.all(uniqueUrls.map(buildEmbedFromUrl));
+  const urls = findPreviewLinks(parseMessageText(content)).slice(0, MAX_EMBEDS_PER_MESSAGE);
+  const embeds = await Promise.all(urls.map(buildEmbedFromUrl));
   return embeds.filter(embed => embed !== null);
 };
 
-export const withMessageEmbeds = async <T extends Pick<Message, 'content'>>(message: T) => {
+export const withMessageEmbeds = async <T extends Pick<Message, 'content'>>(message: T, allowed = true) => {
   return {
     ...message,
-    embeds: await extractEmbedsFromContent(message.content)
+    embeds: allowed ? await extractEmbedsFromContent(message.content) : []
   };
 };
 

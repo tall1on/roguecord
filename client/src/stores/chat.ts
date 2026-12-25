@@ -1,33 +1,14 @@
 import { defineStore } from 'pinia';
+import { computed, ref } from 'vue';
 import { useIdentityVault } from '../utils/identityVault';
-import { forgetServerAddress, rememberServer, unexpectedAddress } from '../utils/knownServers';
-import { useInbox } from './inbox';
-import { ref, computed, watch } from 'vue';
-import { useWebRtcStore } from './webrtc';
-import { readStoredAvatar, readStoredDriverAvatar, removeLegacyStoredAvatar, saveStoredAvatar, saveStoredDriverAvatar } from '../utils/avatarStorage';
-import { cacheServerIcon, getCachedServerIcon, removeCachedServerIcon } from '../utils/serverIconCache';
+import { formatMoment } from '../utils/dateText';
+import { rememberServer, unexpectedAddress } from '../utils/knownServers';
+import { removeLegacyStoredAvatar } from '../utils/avatarStorage';
 import {
-  buildRawJsonMessage,
-  decodeBase64ToArrayBuffer
-} from '../utils/uploadWorkerClient';
-import {
-  ADMIN_ROLE_KEY,
   ALL_SERVER_PERMISSIONS,
-  ALL_USERS_ROLE_KEY,
   SERVER_PERMISSION_CATEGORY_LABELS,
   SERVER_PERMISSION_KEYS,
-  SERVER_PERMISSION_METADATA,
-  canGrantPermissions as canGrantServerPermissions,
-  canGrantRole,
-  getHighestRolePosition as getHighestPermissionRolePosition,
-  isAdminRoleKey,
-  isAllUsersRoleKey,
-  isRoleLowerThanHighest,
-  normalizeServerPermissions,
-  resolveUserPermissions,
-  rolesIncludeAdmin,
-  userHasServerPermission,
-  type ServerPermission
+  SERVER_PERMISSION_METADATA
 } from '../utils/serverPermissions';
 import {
   DEFAULT_SERVER_PORT,
@@ -36,53 +17,40 @@ import {
   normalizeMessageReactions as normalizeMessageReactionsCore,
   normalizePresenceStatus,
   normalizeServerAddress,
-  normalizeServerRole,
-  normalizeServerRoles,
   normalizeUser as normalizeUserCore,
   resolveConnectedServerBaseUrl as resolveConnectedServerBaseUrlCore,
   WS_MESSAGE_WORKER_THRESHOLD,
   type WsMessageNormalizationContext
 } from '../utils/wsMessageCore';
 import { parseWsMessageInWorker } from '../utils/wsMessageWorkerClient';
+import { useSavedConnections } from './chat/connections';
+import { useFolders } from './chat/folders';
+import { useJoining } from './chat/joining';
+import { useMembers } from './chat/members';
+import { useMessages } from './chat/messages';
+import { useLocalProfile } from './chat/profile';
+import { useRoles } from './chat/roles';
+import { useServerAdmin } from './chat/serverAdmin';
+import { createSocketWait } from './chat/socketWait';
+import type {
+  ActiveMainPanel, Category, Channel, ChannelUnreadState, Message, MessageHandlers, MessageReaction, ModerationNotice, Server, User
+} from './chat/types';
+import { useUploads } from './chat/uploads';
+import { useInbox } from './inbox';
+import { emitServerEvent, emitServerReset } from './serverEvents';
+import { useNotificationsStore } from './notifications';
 
 export type { ServerPermission } from '../utils/serverPermissions';
+export type * from './chat/types';
 
-const NEW_NOTIFICATION_SOUND_DEBOUNCE_MS = 1000;
 const PING_INTERVAL_MS = 25000;
 const PONG_TIMEOUT_MS = 20000;
 
-export interface User {
-  id: string;
-  username: string;
-  avatar_url: string | null;
-  avatar_mime_type?: string | null;
-  driver_avatar_url?: string | null;
-  driver_avatar_mime_type?: string | null;
-  status_emoji?: string | null;
-  status_text?: string | null;
-  status?: PresenceStatus;
-  role: string;
-  role_ids?: string[];
-  roles?: ServerRole[];
-  created_at: string;
-}
-
-export type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible';
-
-export interface Category {
-  id: string;
-  name: string;
-  position: number;
-}
-
-export interface Channel {
-  id: string;
-  category_id: string | null;
-  name: string;
-  type: 'text' | 'voice' | 'drive' | 'rss' | 'folder';
-  position: number;
-  feed_url?: string | null;
-}
+/** The end and the reason of a kick or ban, as sentences. */
+const describeRemoval = (payload: any) => [
+  typeof payload?.expiresAt === 'number' ? ` It ends ${formatMoment(payload.expiresAt)}.` : '',
+  payload?.reason ? ` Reason: ${payload.reason}` : ''
+].join('');
 
 const compareChannels = (a: Channel, b: Channel) => {
   const aCategory = a.category_id || '';
@@ -96,248 +64,7 @@ const compareChannels = (a: Channel, b: Channel) => {
   return a.name.localeCompare(b.name);
 };
 
-export interface FolderChannelFile {
-  id: string;
-  channel_id: string;
-  original_name: string;
-  storage_name?: string;
-  mime_type: string | null;
-  size_bytes: number;
-  uploader_user_id: string;
-  uploader_username?: string;
-  created_at: string;
-  updated_at: string;
-}
-
-export type MessageEmbedType = 'youtube' | 'twitch' | 'spotify' | 'x' | 'link';
-
-export interface MessageEmbed {
-  type: MessageEmbedType;
-  provider: string;
-  url: string;
-  displayUrl: string;
-  title: string;
-  description: string | null;
-  thumbnailUrl: string | null;
-  embedUrl: string | null;
-  authorName?: string | null;
-  authorUsername?: string | null;
-  publishedAt?: string | null;
-  mediaType?: 'image' | 'video' | null;
-  mediaUrl?: string | null;
-  mediaThumbnailUrl?: string | null;
-}
-
-export interface MessageReaction {
-  emoji: string;
-  count: number;
-  reacted_by_current_user: boolean;
-}
-
-export interface Message {
-  id: string;
-  channel_id: string;
-  user_id: string;
-  content: string;
-  created_at: string;
-  user?: User;
-  embeds?: MessageEmbed[];
-  attachments?: MessageAttachment[];
-  reply_to_message_id?: string | null;
-  reply_to_message?: MessageReplyReference | null;
-  reactions: MessageReaction[];
-}
-
-export interface MessageReplyReference {
-  id: string;
-  channel_id: string;
-  user_id: string;
-  content: string;
-  created_at: string;
-  user?: User;
-  attachments?: MessageAttachment[];
-  reactions?: MessageReaction[];
-}
-
-export interface MessageAttachment {
-  id: string;
-  message_id?: string;
-  original_name: string;
-  mime_type: string | null;
-  size_bytes: number;
-  storage_provider?: 'data_dir' | 's3';
-  storage_key?: string | null;
-  url: string | null;
-}
-
-export interface PendingMessageUploadProgress {
-  fileName: string;
-  loadedBytes: number;
-  totalBytes: number;
-}
-
-interface ChannelUnreadState {
-  channel_id: string;
-  unread: boolean | number;
-  last_read_message_id?: string | null;
-  last_read_message_created_at?: string | null;
-  latest_message_id?: string | null;
-  latest_message_created_at?: string | null;
-}
-
-interface ChannelMessagePageState {
-  hasMore: boolean;
-  isLoading: boolean;
-  oldestMessageCreatedAt: string | null;
-  oldestMessageId: string | null;
-  initialized: boolean;
-}
-
-export interface SavedConnection {
-  id: string;
-  name: string;
-  address: string;
-  iconUrl?: string | null;
-  cachedIconUrl?: string | null;
-}
-
-export interface Server {
-  id: string;
-  name: string;
-  title: string;
-  iconPath?: string | null;
-  updatedAt?: string | null;
-  rulesChannelId?: string | null;
-  welcomeChannelId?: string | null;
-  storageType?: 'data_dir' | 's3';
-}
-
-export interface ServerStorageS3Settings {
-  provider: 'generic_s3' | 'cloudflare_r2';
-  providerUrl: string;
-  endpoint: string;
-  region: string;
-  bucket: string;
-  prefix: string;
-  hasAccessKey: boolean;
-  hasSecretKey: boolean;
-}
-
-export interface ServerStorageTestResult {
-  ok: boolean;
-  message: string;
-}
-
-export type ServerStorageMigrationStatus = 'idle' | 'running' | 'failed';
-
-export interface ServerStorageMigrationState {
-  status: ServerStorageMigrationStatus;
-  target: 'data_dir' | 's3' | null;
-  total: number;
-  done: number;
-  message: string | null;
-  startedAt: string | null;
-  updatedAt: string | null;
-}
-
-export interface ServerStorageSettings {
-  storageType: 'data_dir' | 's3';
-  storageLastError: string | null;
-  s3: ServerStorageS3Settings;
-  migration: ServerStorageMigrationState;
-}
-
-export interface ServerRole {
-  id: string;
-  serverId: string;
-  key: string;
-  name: string;
-  color: string | null;
-  permissions: ServerPermission[];
-  isDefault: boolean;
-  isDeletable: boolean;
-  position: number;
-  createdAt: string | null;
-  updatedAt: string | null;
-}
-
-type ServerRoleFormInput = {
-  id: string;
-  name: string;
-  color: string | null;
-  permissions?: ServerPermission[];
-};
-
-export interface ActiveMainPanel {
-  type: 'text' | 'voice' | 'folder';
-  channelId: string | null;
-}
-
-export type ModerationDeleteMode = 'none' | 'hours' | 'all';
-
-export interface ModerationNotice {
-  title: string;
-  message: string;
-  action: 'kick' | 'ban';
-}
-
-const arrayBufferToBase64 = (buffer: ArrayBuffer) => {
-  let binary = '';
-  const bytes = new Uint8Array(buffer);
-  const len = bytes.byteLength;
-  for (let i = 0; i < len; i++) {
-    binary += String.fromCharCode(bytes[i]!);
-  }
-  return window.btoa(binary);
-};
-
-const decodeBase64ToBytes = async (base64: string) => {
-  try {
-    return new Uint8Array(await decodeBase64ToArrayBuffer(base64));
-  } catch {
-    const binary = atob(base64);
-    const bytes = new Uint8Array(binary.length);
-    for (let i = 0; i < binary.length; i += 1) {
-      bytes[i] = binary.charCodeAt(i);
-    }
-    return bytes;
-  }
-};
-
-const readLegacyStoredAvatar = () => {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-
-  try {
-    return window.localStorage.getItem('avatarUrl');
-  } catch {
-    return null;
-  }
-};
-
-const BLOCKED_FOLDER_UPLOAD_EXTENSIONS = new Set([
-  'js', 'mjs', 'cjs', 'ts', 'jsx', 'tsx',
-  'html', 'htm', 'php', 'phtml',
-  'exe', 'dll', 'so', 'com', 'scr', 'msi',
-  'py', 'pyw', 'python',
-  'sh', 'bash', 'zsh',
-  'bat', 'cmd',
-  'ps1', 'psm1',
-  'vbs', 'vbe', 'wsf', 'wsh',
-  'jar', 'appimage'
-]);
-
-const getBlockedFolderUploadExtension = (fileName: string) => {
-  const extension = fileName.split('.').pop()?.trim().toLowerCase() || '';
-  if (!extension) {
-    return null;
-  }
-  return BLOCKED_FOLDER_UPLOAD_EXTENSIONS.has(extension) ? extension : null;
-};
-
 export const useChatStore = defineStore('chat', () => {
-  let lastNewNotificationSoundAt = 0;
   const ws = ref<WebSocket | null>(null);
   const isConnected = ref(false);
   const lastDisconnectWasIntentional = ref(false);
@@ -347,92 +74,168 @@ export const useChatStore = defineStore('chat', () => {
   const hasReceivedInitialChannels = ref(false);
   const hasReceivedInitialMemberList = ref(false);
   const currentUser = ref<User | null>(null);
-  const localAvatar = ref<string | null>(null);
-  const localDriverAvatar = ref<string | null>(null);
   const currentUserRole = ref<string>('user');
   const server = ref<Server | null>(null);
-  const serverRoles = ref<ServerRole[]>([]);
   const uncategorizedCategoryDeleted = ref(false);
-  const serverStorageSettings = ref<ServerStorageSettings>({
-    storageType: 'data_dir',
-    storageLastError: null,
-    s3: {
-      provider: 'generic_s3',
-      providerUrl: '',
-      endpoint: '',
-      region: '',
-      bucket: '',
-      prefix: '',
-      hasAccessKey: false,
-      hasSecretKey: false
-    },
-    migration: {
-      status: 'idle',
-      target: null,
-      total: 0,
-      done: 0,
-      message: null,
-      startedAt: null,
-      updatedAt: null
-    }
-  });
   const lastError = ref<string | null>(null);
   const connectionError = ref<string | null>(null);
-  
-  const DEFAULT_NEW_USER_SERVER_ADDRESS = 'wss://rc1.exatek.de:1337';
-
-  const seedDefaultSavedConnections = (): SavedConnection[] => {
-    const defaultAddress = DEFAULT_NEW_USER_SERVER_ADDRESS.trim();
-    const normalizedDefaultAddress = defaultAddress.replace(/(ws:\/\/|wss:\/\/)?0\.0\.0\.0(?=[:/]|$)/i, (_match, protocol) => `${protocol || ''}localhost`);
-
-    return [
-      {
-        id: crypto.randomUUID(),
-        name: 'rc1.exatek.de',
-        address: normalizedDefaultAddress,
-        cachedIconUrl: null
-      }
-    ];
-  };
-
-  const readSavedConnections = (): SavedConnection[] => {
-    const rawStoredConnections = JSON.parse(localStorage.getItem('savedConnections') || '[]');
-    const normalizedConnections = (Array.isArray(rawStoredConnections) ? rawStoredConnections : []).map((c: SavedConnection) => ({
-      ...c,
-      address: c.address.replace(/(ws:\/\/|wss:\/\/)?0\.0\.0\.0/, (_match, p1) => `${p1 || ''}localhost`),
-      cachedIconUrl: c.cachedIconUrl || getCachedServerIcon(c.id)?.dataUrl || null
-    }));
-
-    if (normalizedConnections.length > 0) {
-      return normalizedConnections;
-    }
-
-    const defaultConnections = seedDefaultSavedConnections();
-    localStorage.setItem('savedConnections', JSON.stringify(defaultConnections));
-    return defaultConnections;
-  };
-
-  const savedConnections = ref<SavedConnection[]>(readSavedConnections());
-  const activeConnectionId = ref<string | null>(null);
-  const localUsername = ref<string | null>(localStorage.getItem('username'));
-  const localStatusEmoji = ref<string | null>(localStorage.getItem('statusEmoji'));
-  const localStatusText = ref<string | null>(localStorage.getItem('statusText'));
-  const users = ref<User[]>([]);
-  const onlineUserIds = ref<Set<string>>(new Set());
-  const pendingPresenceStatus = ref<PresenceStatus>('online');
-  const memberIps = ref<Record<string, string>>({});
   const moderationNotice = ref<ModerationNotice | null>(null);
-  
   const categories = ref<Category[]>([]);
   const channels = ref<Channel[]>([]);
-  const messages = ref<Record<string, Message[]>>({}); // channel_id -> Message[]
-  const folderFiles = ref<Record<string, FolderChannelFile[]>>({});
-  const messagePageState = ref<Record<string, ChannelMessagePageState>>({});
-  const unreadChannelIds = ref<Set<string>>(new Set());
   let inboxOpen = false;
-  
   const activeChannelId = ref<string | null>(null);
   const activeMainPanel = ref<ActiveMainPanel>({ type: 'text', channelId: null });
+
+  const isSocketOpen = () => Boolean(ws.value && isConnected.value && ws.value.readyState === WebSocket.OPEN);
+
+  const sendRaw = (raw: string): boolean => {
+    const socket = ws.value;
+    if (!socket || !isConnected.value || socket.readyState !== WebSocket.OPEN) {
+      console.warn('Cannot send message, WebSocket not connected');
+      return false;
+    }
+    try {
+      socket.send(raw);
+      return true;
+    } catch {
+      console.warn('Cannot send message, WebSocket not connected');
+      return false;
+    }
+  };
+
+  const send = (type: string, payload: any = {}): boolean => {
+    return sendRaw(JSON.stringify({ type, payload }));
+  };
+
+  const messageListeners = ref<((message: any) => void)[]>([]);
+
+  const addMessageListener = (listener: (message: any) => void) => {
+    messageListeners.value.push(listener);
+  };
+
+  const removeMessageListener = (listener: (message: any) => void) => {
+    messageListeners.value = messageListeners.value.filter(l => l !== listener);
+  };
+
+  // The other store needs this one, so it can only be asked for later.
+  const playNewMessageNotificationSound = (message: Message) => useNotificationsStore().notifyMessage(message);
+
+  const createWsMessageNormalizationContext = (): WsMessageNormalizationContext => ({
+    currentUserId: currentUser.value?.id ?? null,
+    activeConnectionId: activeConnectionId.value,
+    savedConnections: savedConnections.value.map((connection) => ({
+      id: connection.id,
+      address: connection.address
+    })),
+    origin: window.location.origin
+  });
+
+  const normalizeUser = (user: any): User => normalizeUserCore(user, createWsMessageNormalizationContext());
+
+  const normalizeUsers = (members: any[]): User[] => {
+    const context = createWsMessageNormalizationContext();
+    return members.map((member) => normalizeUserCore(member, context));
+  };
+
+  const resolveConnectedServerBaseUrl = (wsAddress?: string | null) =>
+    resolveConnectedServerBaseUrlCore(wsAddress, createWsMessageNormalizationContext());
+
+  const normalizeMessageReactions = (reactions: unknown): MessageReaction[] =>
+    normalizeMessageReactionsCore(reactions, createWsMessageNormalizationContext());
+
+  const normalizeIncomingMessage = (message: Message, wsAddress?: string | null): Message =>
+    normalizeIncomingMessageCore(message, wsAddress, createWsMessageNormalizationContext());
+
+  const normalizeIncomingMessages = (incomingMessages: Message[], wsAddress?: string | null): Message[] =>
+    normalizeIncomingMessagesCore(incomingMessages, wsAddress, createWsMessageNormalizationContext());
+
+  const updateInitialSyncPending = () => {
+    isInitialSyncPending.value = Boolean(currentUser.value)
+      && !(hasReceivedInitialChannels.value && hasReceivedInitialMemberList.value);
+  };
+
+  const { prepareAuthentication, inboxKeys, ...identity } = useIdentityVault();
+  const inbox = useInbox(identity.identityInfo, inboxKeys, ws, () => useNotificationsStore().notifyPrivateMessage());
+  const pendingAuth = new WeakMap<WebSocket, Awaited<ReturnType<typeof prepareAuthentication>>>();
+
+  const {
+    handlers: joinHandlers, setJoinCredentials, getJoinCredentials, finishJoining, closeJoinRequest, ...joining
+  } = useJoining({
+    isConnecting,
+    isAuthPending,
+    getAddress: () => connectedUrl,
+    signIn: () => { if (isSocketOpen()) void authenticate(profile.localUsername.value ?? ''); },
+    disconnect: () => disconnect()
+  });
+  const {
+    activeConnectionId, savedConnections, getActiveConnectionAddress, applyServerState, removeCurrentServerAndFallback, ...connections
+  } = useSavedConnections({
+    server,
+    lastError,
+    connect: (address) => connect(address),
+    disconnect: () => disconnect(),
+    useInvite: (address, code) => setJoinCredentials(address, { code }),
+    leaveInbox: (address) => inbox.leave(address),
+    resolveConnectedServerBaseUrl
+  });
+  const {
+    localAvatar, localDriverAvatar, initializeStoredAvatar, initializeStoredDriverAvatar, getAuthAvatarDataUrl, getAuthDriverAvatarDataUrl, ...profile
+  } = useLocalProfile({ ws, isConnected, currentUser, send });
+  const { handlers: roleHandlers, applyChannelPermissions, setPermissionsVersion, resetRoles, ...roles } = useRoles({ server, currentUser });
+  const { handlers: memberHandlers, ...members } = useMembers({
+    currentUser,
+    currentUserRole,
+    send,
+    normalizeUser,
+    normalizeUsers,
+    saveLocalStatusEmoji: profile.saveLocalStatusEmoji,
+    saveLocalStatusText: profile.saveLocalStatusText,
+    onMemberList: () => {
+      hasReceivedInitialMemberList.value = true;
+      updateInitialSyncPending();
+    }
+  });
+  const {
+    handlers: messageHandlers, clearChannelUnread, markActiveChannelReadFromMessages, applyUnreadStatesFromServer, pruneUnreadChannels,
+    getMessages, showHistoryWhenAllowed, forgetChannelMessages, resetMessages, ...channelMessages
+  } = useMessages({
+    currentUser,
+    channels,
+    activeChannelId,
+    activeMainPanel,
+    lastError,
+    isInboxOpen: () => inboxOpen,
+    canInChannel: roles.canInChannel,
+    send,
+    normalizeMessageReactions,
+    normalizeIncomingMessage,
+    normalizeIncomingMessages,
+    playNewMessageNotificationSound
+  });
+  const socketWait = createSocketWait({ ws, send, addMessageListener, removeMessageListener });
+  const { uploadFileOverWebSocket, completeUploads, ...uploads } = useUploads({ ...socketWait, isSocketOpen, send, sendRaw });
+  const { handlers: folderHandlers, ...folders } = useFolders({ lastError, send, uploadFileOverWebSocket, completeUploads });
+  const { handlers: adminHandlers, resetServerAdmin, ...serverAdmin } = useServerAdmin({
+    server,
+    serverRoles: roles.serverRoles,
+    lastError,
+    send,
+    applyServerState,
+    request: socketWait.request
+  });
+
+  const handlers: MessageHandlers = {
+    ...roleHandlers, ...memberHandlers, ...messageHandlers, ...folderHandlers, ...adminHandlers, ...joinHandlers,
+    channels_marked_read: ({ channel_ids }: { channel_ids: string[] }) => channel_ids.forEach(clearChannelUnread),
+    channel_permissions: (payload) => {
+      applyChannelPermissions(payload);
+      showHistoryWhenAllowed();
+    },
+    role_preview: (payload) => {
+      roles.applyRolePreview(payload);
+      showHistoryWhenAllowed();
+    }
+  };
 
   const getLastActiveChannelStorageKey = (serverAddress: string) => `lastActiveChannel:${serverAddress}`;
 
@@ -443,14 +246,6 @@ export const useChatStore = defineStore('chat', () => {
 
     const storedChannelId = localStorage.getItem(getLastActiveChannelStorageKey(serverAddress));
     return storedChannelId && storedChannelId.trim() ? storedChannelId : null;
-  };
-
-  const getActiveConnectionAddress = (): string | null => {
-    if (!activeConnectionId.value) {
-      return null;
-    }
-
-    return savedConnections.value.find((connection) => connection.id === activeConnectionId.value)?.address || null;
   };
 
   const persistActiveChannelId = (channelId: string | null, serverAddress: string | null = getActiveConnectionAddress()) => {
@@ -491,9 +286,10 @@ export const useChatStore = defineStore('chat', () => {
     activeMainPanel.value = { type: 'text', channelId: null };
     persistActiveChannelId(null);
   };
-  
+
   let pingInterval: number | null = null;
   let pongTimeout: number | null = null;
+
   const clearHeartbeat = () => {
     if (pingInterval !== null) {
       window.clearInterval(pingInterval);
@@ -504,848 +300,14 @@ export const useChatStore = defineStore('chat', () => {
       pongTimeout = null;
     }
   };
+
   let reconnectTimer: number | null = null;
   let reconnectAttempts = 0;
   let isIntentionalDisconnect = false;
-  let pendingStorageTestResolve: ((result: ServerStorageTestResult) => void) | null = null;
-  let pendingStorageTestTimeout: number | null = null;
-  const lastMarkedReadMessageByChannel = ref<Record<string, string>>({});
-  const pendingMessageUploadProgress = ref<PendingMessageUploadProgress[] | null>(null);
-
-  const setPendingMessageUploadProgress = (progress: PendingMessageUploadProgress[] | null) => {
-    pendingMessageUploadProgress.value = progress;
-  };
-
-  const clearPendingMessageUploadProgress = () => {
-    pendingMessageUploadProgress.value = null;
-  };
-
-  // Small enough that a slow connection can still answer pings and confirm chunks in time.
-  const MAX_UPLOAD_CHUNK_SIZE_BYTES = 1024 * 1024;
-  const UPLOAD_ACK_TIMEOUT_MS = 120_000;
-  const normalizeUploadChunkSize = (sizeBytes: number) => {
-    const boundedSize = Math.min(sizeBytes > 0 ? sizeBytes : MAX_UPLOAD_CHUNK_SIZE_BYTES, MAX_UPLOAD_CHUNK_SIZE_BYTES);
-    return Math.max(3, Math.floor(boundedSize / 3) * 3);
-  };
-  const uploadChunkSizeBytes = normalizeUploadChunkSize(MAX_UPLOAD_CHUNK_SIZE_BYTES);
-
-  const normalizeServerStorageSettings = (payload: any): ServerStorageSettings => ({
-    storageType: payload.storageType === 's3' ? 's3' : 'data_dir',
-    storageLastError: typeof payload.storageLastError === 'string' ? payload.storageLastError : null,
-    s3: {
-      provider: payload?.s3?.provider === 'cloudflare_r2' ? 'cloudflare_r2' : 'generic_s3',
-      providerUrl: payload?.s3?.providerUrl || '',
-      endpoint: payload?.s3?.endpoint || '',
-      region: payload?.s3?.region || '',
-      bucket: payload?.s3?.bucket || '',
-      prefix: payload?.s3?.prefix || '',
-      hasAccessKey: payload?.s3?.hasAccessKey === true,
-      hasSecretKey: payload?.s3?.hasSecretKey === true
-    },
-    migration: {
-      status: payload?.migration?.status === 'running' || payload?.migration?.status === 'failed'
-        ? payload.migration.status
-        : 'idle',
-      target: payload?.migration?.target === 's3' || payload?.migration?.target === 'data_dir'
-        ? payload.migration.target
-        : null,
-      total: Number.isFinite(Number(payload?.migration?.total)) ? Math.max(0, Number(payload.migration.total)) : 0,
-      done: Number.isFinite(Number(payload?.migration?.done)) ? Math.max(0, Number(payload.migration.done)) : 0,
-      message: typeof payload?.migration?.message === 'string' && payload.migration.message.trim()
-        ? payload.migration.message
-        : null,
-      startedAt: typeof payload?.migration?.startedAt === 'string' && payload.migration.startedAt.trim()
-        ? payload.migration.startedAt
-        : null,
-      updatedAt: typeof payload?.migration?.updatedAt === 'string' && payload.migration.updatedAt.trim()
-        ? payload.migration.updatedAt
-        : null
-    }
-  });
-
-  const applyServerRoles = (roles: unknown) => {
-    serverRoles.value = normalizeServerRoles(roles);
-  };
-
-  const createWsMessageNormalizationContext = (): WsMessageNormalizationContext => ({
-    currentUserId: currentUser.value?.id ?? null,
-    activeConnectionId: activeConnectionId.value,
-    savedConnections: savedConnections.value.map((connection) => ({
-      id: connection.id,
-      address: connection.address
-    })),
-    origin: window.location.origin
-  });
-
-  const normalizeUser = (user: any): User => normalizeUserCore(user, createWsMessageNormalizationContext());
-
-  const normalizeUsers = (members: any[]): User[] => {
-    const context = createWsMessageNormalizationContext();
-    return members.map((member) => normalizeUserCore(member, context));
-  };
-
-  const isUserEffectivelyOnline = (user: User | null | undefined) => {
-    if (!user?.id || !onlineUserIds.value.has(user.id)) {
-      return false;
-    }
-
-    return normalizePresenceStatus(user.status) !== 'invisible';
-  };
-
-  const getUserPresenceStatus = (user: User | null | undefined): PresenceStatus => {
-    if (!user?.id) {
-      return 'invisible';
-    }
-
-    if (!onlineUserIds.value.has(user.id)) {
-      return 'invisible';
-    }
-
-    return normalizePresenceStatus(user.status);
-  };
-
-  const setPresenceStatus = (status: PresenceStatus) => {
-    const normalizedStatus = normalizePresenceStatus(status);
-    pendingPresenceStatus.value = normalizedStatus;
-
-    if (currentUser.value) {
-      currentUser.value = {
-        ...currentUser.value,
-        status: normalizedStatus
-      };
-
-      const existingIndex = users.value.findIndex((user) => user.id === currentUser.value?.id);
-      if (existingIndex >= 0) {
-        const nextUsers = [...users.value];
-        nextUsers[existingIndex] = {
-          ...nextUsers[existingIndex],
-          status: normalizedStatus
-        };
-        users.value = nextUsers;
-      }
-    }
-
-    send('set_presence', { status: normalizedStatus });
-  };
-
-  const createFallbackRole = (roleKey: string): ServerRole => ({
-    id: roleKey,
-    serverId: server.value?.id || '',
-    key: roleKey,
-    name: roleKey,
-    color: null,
-    permissions: normalizeServerPermissions(roleKey, null, { fallbackToLegacy: true }),
-    isDefault: roleKey === ADMIN_ROLE_KEY || roleKey === ALL_USERS_ROLE_KEY,
-    isDeletable: false,
-    position: isAdminRoleKey(roleKey) ? Number.MAX_SAFE_INTEGER : 0,
-    createdAt: null,
-    updatedAt: null
-  });
-
-  const resolveUserServerRoles = (user: User | null | undefined): ServerRole[] => {
-    if (!user) {
-      return [];
-    }
-
-    const userRoles = Array.isArray(user.roles) ? user.roles : [];
-    if (userRoles.length > 0) {
-      return userRoles;
-    }
-
-    const userRoleIds = Array.isArray(user.role_ids) ? user.role_ids : [];
-    const rolesById = userRoleIds.length > 0
-      ? serverRoles.value.filter((role) => userRoleIds.includes(role.id))
-      : [];
-    if (rolesById.length > 0) {
-      return rolesById;
-    }
-
-    const fallbackRoleKey = user.role || 'user';
-    const fallbackRole = getServerRoleByKey(fallbackRoleKey);
-    return [fallbackRole || createFallbackRole(fallbackRoleKey)];
-  };
-
-  const getPrimaryServerRole = (user: User | null | undefined) => {
-    const resolvedRoles = resolveUserServerRoles(user);
-    return [...resolvedRoles]
-      .filter((role) => !isAllUsersRoleKey(role.key))
-      .sort((a, b) => b.position - a.position || a.name.localeCompare(b.name))[0]
-      || resolvedRoles[0]
-      || null;
-  };
-
-  const getUserRoleKeys = (user: User | null | undefined): string[] => {
-    const primaryRole = user?.role || 'user';
-    const keys = resolveUserServerRoles(user).map((role) => role.key).filter(Boolean);
-    return Array.from(new Set([primaryRole, ...keys]));
-  };
-
-  const userHasRole = (user: User | null | undefined, roleKeys: string[]) => {
-    const keys = new Set(getUserRoleKeys(user));
-    return roleKeys.some((roleKey) => keys.has(roleKey));
-  };
-
-  const userIsAdmin = (user: User | null | undefined) => rolesIncludeAdmin(resolveUserServerRoles(user));
-
-  const getUserServerPermissions = (user: User | null | undefined): ServerPermission[] => {
-    return resolveUserPermissions(resolveUserServerRoles(user));
-  };
-
-  const userHasPermission = (user: User | null | undefined, permission: ServerPermission) => {
-    return userHasServerPermission(resolveUserServerRoles(user), permission);
-  };
-
-  const currentUserHasPermission = (permission: ServerPermission) => userHasPermission(currentUser.value, permission);
-
-  const currentUserIsAdmin = computed(() => userIsAdmin(currentUser.value));
-
-  const currentUserPermissions = computed(() => getUserServerPermissions(currentUser.value));
-
-  const getUserHighestRolePosition = (user: User | null | undefined) => {
-    return getHighestPermissionRolePosition(resolveUserServerRoles(user));
-  };
-
-  const canManageServerRole = (role: ServerRole | null | undefined, actor: User | null | undefined = currentUser.value) => {
-    if (!role) {
-      return false;
-    }
-
-    const actorRoles = resolveUserServerRoles(actor);
-    return userHasServerPermission(actorRoles, 'manage_roles') && isRoleLowerThanHighest(actorRoles, role);
-  };
-
-  const canManageTargetUser = (
-    targetUser: User | null | undefined,
-    permission: ServerPermission = 'manage_roles',
-    actor: User | null | undefined = currentUser.value
-  ) => {
-    if (!targetUser || !actor || targetUser.id === actor.id) {
-      return false;
-    }
-
-    const actorRoles = resolveUserServerRoles(actor);
-    if (!userHasServerPermission(actorRoles, permission)) {
-      return false;
-    }
-
-    return getHighestPermissionRolePosition(resolveUserServerRoles(targetUser)) < getHighestPermissionRolePosition(actorRoles);
-  };
-
-  const getAssignableRoles = (actor: User | null | undefined = currentUser.value) => {
-    const actorRoles = resolveUserServerRoles(actor);
-    return serverRoles.value.filter((role) => !isAllUsersRoleKey(role.key) && canGrantRole(actorRoles, role));
-  };
-
-  const canGrantRolePermissions = (
-    permissions: readonly string[] | string | null | undefined,
-    actor: User | null | undefined = currentUser.value
-  ) => {
-    return canGrantServerPermissions(resolveUserServerRoles(actor), permissions);
-  };
-
-  const getServerRoleByKey = (roleKey: string | null | undefined) => {
-    const normalizedRoleKey = typeof roleKey === 'string' ? roleKey.trim() : '';
-    if (!normalizedRoleKey) {
-      return null;
-    }
-
-    return serverRoles.value.find((role) => role.key === normalizedRoleKey) || null;
-  };
-
-  const getServerRoleColor = (roleKey: string | null | undefined) => {
-    return getServerRoleByKey(roleKey)?.color || null;
-  };
-
-  const readBlobAsArrayBuffer = (blob: Blob) => {
-    return new Promise<ArrayBuffer>((resolve, reject) => {
-      const reader = new FileReader();
-      reader.onload = () => {
-        if (!(reader.result instanceof ArrayBuffer)) {
-          reject(new Error('Failed to read file chunk'));
-          return;
-        }
-        resolve(reader.result);
-      };
-      reader.onerror = () => reject(new Error('Failed to read file chunk'));
-      reader.readAsArrayBuffer(blob);
-    });
-  };
-
-  const buildUploadChunkRawMessage = async (
-    messageType: 'upload_file_chunk' | 'drive_recording_chunk',
-    uploadId: string,
-    offset: number,
-    blob: Blob
-  ) => {
-    try {
-      return await buildRawJsonMessage({
-        type: messageType,
-        payload: { upload_id: uploadId, offset },
-        blob,
-        field: 'data_base64'
-      });
-    } catch {
-      const arrayBuffer = await readBlobAsArrayBuffer(blob);
-      const dataBase64 = arrayBufferToBase64(arrayBuffer);
-      return JSON.stringify({
-        type: messageType,
-        payload: { upload_id: uploadId, offset, data_base64: dataBase64 }
-      });
-    }
-  };
-
-  type CancellableSocketWait<T> = Promise<T> & {
-    cancel: (reason?: unknown) => void;
-  };
-
-  const waitForSocketMessage = <T>(matcher: (message: any) => T | null, timeoutMs = 30000): CancellableSocketWait<T> => {
-    let cancelWait: (reason?: unknown) => void = () => {};
-    const promise = new Promise<T>((resolve, reject) => {
-      let settled = false;
-      let timeout: number | null = null;
-      let listener: (message: any) => void = () => {};
-
-      const cleanup = () => {
-        if (timeout !== null) {
-          window.clearTimeout(timeout);
-          timeout = null;
-        }
-        stopWatching();
-        removeMessageListener(listener);
-      };
-
-      const fail = (error: unknown) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        reject(error);
-      };
-
-      listener = (message: any) => {
-        if (settled) return;
-        let matched: T | null;
-        try {
-          matched = matcher(message);
-        } catch (error) {
-          fail(error);
-          return;
-        }
-        if (settled) return;
-        if (matched === null) return;
-        settled = true;
-        cleanup();
-        resolve(matched);
-      };
-
-      timeout = window.setTimeout(() => {
-        fail(new Error('Upload request timed out'));
-      }, timeoutMs);
-
-      addMessageListener(listener);
-
-      const stopWatching = watch(ws, () => fail(new Error('Connection lost')), { flush: 'sync' });
-
-      cancelWait = (reason?: unknown) => {
-        const error = reason instanceof Error
-          ? reason
-          : new Error(typeof reason === 'string' ? reason : 'Upload request cancelled');
-        fail(error);
-      };
-    });
-    return Object.assign(promise, { cancel: (reason?: unknown) => cancelWait(reason) });
-  };
-
-  const failSocketWait = async <T>(promise: CancellableSocketWait<T>, error: Error): Promise<never> => {
-    promise.cancel(error);
-    try {
-      await promise;
-    } catch {
-      // The cancelled wait rejects; surface the connection failure to the caller instead.
-    }
-    throw error;
-  };
-
-  type UploadedFile = { uploadId: string; multiple: boolean };
-
-  // An error belongs to an upload if it names it. Older servers never do, so there any error counts.
-  const isUploadError = (message: any, upload: UploadedFile) => message?.type === 'error'
-    && (message.payload?.upload_id === upload.uploadId || (!upload.multiple && !message.payload?.upload_id));
-
-  const uploadFileOverWebSocket = async (input: {
-    kind: 'message_attachment' | 'folder_file';
-    channelId: string;
-    file: File;
-    onProgress?: (loadedBytes: number, totalBytes: number) => void;
-  }): Promise<UploadedFile> => {
-    if (!isSocketOpen()) {
-      throw new Error('WebSocket not connected');
-    }
-
-    const makeUploadError = (payload: any, fallback: string) => {
-      const failure = new Error(typeof payload?.message === 'string' ? payload.message : fallback) as Error & { code?: string };
-      if (typeof payload?.code === 'string') failure.code = payload.code;
-      return failure;
-    };
-
-    const readyPromise = waitForSocketMessage((message) => {
-      if (message?.type === 'file_upload_ready' && message?.payload?.channel_id === input.channelId) {
-        return message.payload as { upload_id: string; chunk_size_bytes?: number; multiple?: boolean };
-      }
-      if (message?.type === 'error') {
-        throw makeUploadError(message?.payload, 'Upload initialization failed');
-      }
-      return null;
-    });
-
-    if (!send('begin_file_upload', {
-      kind: input.kind,
-      channel_id: input.channelId,
-      file_name: input.file.name,
-      mime_type: input.file.type || 'application/octet-stream',
-      size_bytes: input.file.size
-    })) {
-      return await failSocketWait(readyPromise, new Error('WebSocket not connected'));
-    }
-
-    const ready = await readyPromise;
-    const uploadId = ready.upload_id;
-    const upload: UploadedFile = { uploadId, multiple: ready.multiple === true };
-    const chunkSize = typeof ready.chunk_size_bytes === 'number' && ready.chunk_size_bytes > 0
-      ? normalizeUploadChunkSize(ready.chunk_size_bytes)
-      : uploadChunkSizeBytes;
-
-    let offset = 0;
-    while (offset < input.file.size) {
-      if (!isSocketOpen()) {
-        throw new Error('WebSocket not connected');
-      }
-      const end = Math.min(offset + chunkSize, input.file.size);
-      const rawMessage = await buildUploadChunkRawMessage(
-        'upload_file_chunk',
-        uploadId,
-        offset,
-        input.file.slice(offset, end)
-      );
-      if (!isSocketOpen()) {
-        throw new Error('WebSocket not connected');
-      }
-
-      const ackPromise = waitForSocketMessage((message) => {
-        if (message?.type === 'file_upload_chunk_ack' && message?.payload?.upload_id === uploadId) {
-          return message.payload as { received_bytes: number };
-        }
-        if (isUploadError(message, upload)) {
-          throw makeUploadError(message?.payload, 'Upload chunk failed');
-        }
-        return null;
-      }, UPLOAD_ACK_TIMEOUT_MS);
-
-      if (!sendRaw(rawMessage)) {
-        return await failSocketWait(ackPromise, new Error('WebSocket not connected'));
-      }
-
-      const ack = await ackPromise;
-      offset = ack.received_bytes;
-      input.onProgress?.(offset, input.file.size);
-    }
-
-    return upload;
-  };
-
-  const completeUploads = async (uploads: UploadedFile[], content?: string, replyToMessageId?: string | null) => {
-    const upload = uploads[0]!;
-    // Copying large files to S3 can take the server a while.
-    const completed = upload.multiple ? waitForSocketMessage((message) => {
-      if (isUploadError(message, upload)) throw new Error(message.payload?.message || 'Upload failed');
-      return message?.type === 'file_upload_completed' && message.payload?.upload_id === upload.uploadId ? true : null;
-    }, 10 * 60_000) : null;
-    const sent = send('complete_file_upload', {
-      upload_id: upload.uploadId,
-      ...(uploads.length > 1 ? { upload_ids: uploads.map(({ uploadId }) => uploadId) } : {}),
-      content,
-      reply_to_message_id: replyToMessageId || null
-    });
-    if (sent) return void await completed;
-    const error = new Error('WebSocket not connected');
-    if (completed) await failSocketWait(completed, error);
-    throw error;
-  };
-
-  const uploadTrackRecording = async (input: {
-    runId: string;
-    file: Blob;
-    mimeType: string;
-    durationMs: number;
-    onProgress?: (loadedBytes: number, totalBytes: number) => void;
-  }) => {
-    if (!isSocketOpen()) {
-      throw new Error('Connect to the guild before uploading the recording');
-    }
-
-    // Recording errors are matched by their run/upload id so an unrelated socket error cannot
-    // abort an in-flight upload, and the server's code is preserved for retry decisions.
-    const makeRecordingError = (payload: any, fallback: string) => {
-      const failure = new Error(typeof payload?.message === 'string' ? payload.message : fallback) as Error & { code?: string };
-      if (typeof payload?.code === 'string') failure.code = payload.code;
-      return failure;
-    };
-
-    const readyPromise = waitForSocketMessage((message) => {
-      if (message?.type === 'drive_recording_ready' && message?.payload?.run_id === input.runId) {
-        return message.payload as { upload_id: string; chunk_size_bytes?: number };
-      }
-      if (message?.type === 'error' && message?.payload?.run_id === input.runId) {
-        throw makeRecordingError(message.payload, 'Recording upload initialization failed');
-      }
-      return null;
-    });
-
-    if (!send('drive_recording_begin', {
-      run_id: input.runId,
-      mime_type: input.mimeType || 'video/webm',
-      size_bytes: input.file.size
-    })) {
-      return await failSocketWait(readyPromise, new Error('WebSocket not connected'));
-    }
-
-    const ready = await readyPromise;
-    const uploadId = ready.upload_id;
-    const chunkSize = typeof ready.chunk_size_bytes === 'number' && ready.chunk_size_bytes > 0
-      ? normalizeUploadChunkSize(ready.chunk_size_bytes)
-      : uploadChunkSizeBytes;
-
-    let offset = 0;
-    while (offset < input.file.size) {
-      if (!isSocketOpen()) {
-        throw new Error('WebSocket not connected');
-      }
-      const end = Math.min(offset + chunkSize, input.file.size);
-      const rawMessage = await buildUploadChunkRawMessage(
-        'drive_recording_chunk',
-        uploadId,
-        offset,
-        input.file.slice(offset, end)
-      );
-      if (!isSocketOpen()) {
-        throw new Error('WebSocket not connected');
-      }
-
-      const ackPromise = waitForSocketMessage((message) => {
-        if (message?.type === 'drive_recording_chunk_ack' && message?.payload?.upload_id === uploadId) {
-          return message.payload as { received_bytes: number };
-        }
-        if (message?.type === 'error' && message?.payload?.upload_id === uploadId) {
-          throw makeRecordingError(message.payload, 'Recording upload chunk failed');
-        }
-        return null;
-      }, UPLOAD_ACK_TIMEOUT_MS);
-
-      if (!sendRaw(rawMessage)) {
-        return await failSocketWait(ackPromise, new Error('WebSocket not connected'));
-      }
-
-      const ack = await ackPromise;
-      offset = ack.received_bytes;
-      input.onProgress?.(offset, input.file.size);
-    }
-
-    const savedPromise = waitForSocketMessage((message) => {
-      if (message?.type === 'drive_recording_saved' && message?.payload?.run_id === input.runId) {
-        return message.payload as { run_id: string };
-      }
-      if (message?.type === 'error'
-        && (message?.payload?.upload_id === uploadId || message?.payload?.run_id === input.runId)) {
-        throw makeRecordingError(message.payload, 'Recording upload failed');
-      }
-      return null;
-    }, UPLOAD_ACK_TIMEOUT_MS);
-
-    if (!send('drive_recording_complete', { upload_id: uploadId, duration_ms: input.durationMs })) {
-      return await failSocketWait(savedPromise, new Error('WebSocket not connected'));
-    }
-    await savedPromise;
-  };
-
-  const saveLocalUsername = (username: string) => {
-    localUsername.value = username;
-    localStorage.setItem('username', username);
-  };
-
-  const saveLocalStatusEmoji = (statusEmoji: string | null) => {
-    const normalizedStatusEmoji = typeof statusEmoji === 'string' && statusEmoji.trim().length > 0
-      ? statusEmoji.trim()
-      : null;
-
-    localStatusEmoji.value = normalizedStatusEmoji;
-    if (normalizedStatusEmoji) {
-      localStorage.setItem('statusEmoji', normalizedStatusEmoji);
-    } else {
-      localStorage.removeItem('statusEmoji');
-    }
-
-    if (currentUser.value) {
-      currentUser.value = {
-        ...currentUser.value,
-        status_emoji: normalizedStatusEmoji
-      };
-    }
-  };
-
-  const saveLocalStatusText = (statusText: string | null) => {
-    const normalizedStatusText = typeof statusText === 'string' && statusText.trim().length > 0
-      ? statusText.trim()
-      : null;
-
-    localStatusText.value = normalizedStatusText;
-    if (normalizedStatusText) {
-      localStorage.setItem('statusText', normalizedStatusText);
-    } else {
-      localStorage.removeItem('statusText');
-    }
-
-    if (currentUser.value) {
-      currentUser.value = {
-        ...currentUser.value,
-        status_text: normalizedStatusText
-      };
-    }
-  };
-
-  const saveStatusPreference = async (input: { statusEmoji: string | null; statusText: string | null }) => {
-    saveLocalStatusEmoji(input.statusEmoji);
-    saveLocalStatusText(input.statusText);
-
-    if (!ws.value || !isConnected.value) {
-      return;
-    }
-
-    send('set_status_profile', {
-      statusEmoji: localStatusEmoji.value,
-      statusText: localStatusText.value
-    });
-  };
-
-  const initializeStoredAvatar = async () => {
-    const storedAvatar = await readStoredAvatar();
-    if (storedAvatar !== null) {
-      localAvatar.value = storedAvatar;
-      removeLegacyStoredAvatar();
-      return storedAvatar;
-    }
-
-    const legacyStoredAvatar = readLegacyStoredAvatar();
-    if (legacyStoredAvatar !== null) {
-      localAvatar.value = legacyStoredAvatar;
-      await saveStoredAvatar(legacyStoredAvatar);
-      removeLegacyStoredAvatar();
-      return legacyStoredAvatar;
-    }
-
-    localAvatar.value = null;
-    removeLegacyStoredAvatar();
-    return null;
-  };
-
-  const saveLocalAvatar = async (avatarUrl: string | null) => {
-    localAvatar.value = avatarUrl;
-    await saveStoredAvatar(avatarUrl);
-    removeLegacyStoredAvatar();
-  };
-
-  const getLocalAvatar = () => localAvatar.value;
-
-  const getAuthAvatarDataUrl = () => {
-    if (typeof localAvatar.value !== 'string') {
-      return null;
-    }
-
-    return /^data:image\/(png|jpeg|gif);base64,/i.test(localAvatar.value)
-      ? localAvatar.value
-      : null;
-  };
-
-  const initializeStoredDriverAvatar = async () => {
-    const storedDriverAvatar = await readStoredDriverAvatar();
-    localDriverAvatar.value = storedDriverAvatar;
-    return storedDriverAvatar;
-  };
-
-  const saveLocalDriverAvatar = async (driverAvatarUrl: string | null) => {
-    localDriverAvatar.value = driverAvatarUrl;
-    await saveStoredDriverAvatar(driverAvatarUrl);
-  };
-
-  const getLocalDriverAvatar = () => localDriverAvatar.value;
-
-  const getAuthDriverAvatarDataUrl = () => {
-    if (typeof localDriverAvatar.value !== 'string') {
-      return null;
-    }
-
-    return /^data:image\/(png|jpeg);base64,/i.test(localDriverAvatar.value)
-      ? localDriverAvatar.value
-      : null;
-  };
-
-  const appendServerIconVersion = (url: string, version?: string | null) => {
-    const normalizedVersion = (version || '').trim();
-    if (!normalizedVersion) {
-      return url;
-    }
-
-    const separator = url.includes('?') ? '&' : '?';
-    return `${url}${separator}v=${encodeURIComponent(normalizedVersion)}`;
-  };
-
-  const resolveConnectedServerBaseUrl = (wsAddress?: string | null) =>
-    resolveConnectedServerBaseUrlCore(wsAddress, createWsMessageNormalizationContext());
-
-  const normalizeMessageReactions = (reactions: unknown): MessageReaction[] =>
-    normalizeMessageReactionsCore(reactions, createWsMessageNormalizationContext());
-
-  const normalizeIncomingMessage = (message: Message, wsAddress?: string | null): Message =>
-    normalizeIncomingMessageCore(message, wsAddress, createWsMessageNormalizationContext());
-
-  const normalizeIncomingMessages = (incomingMessages: Message[], wsAddress?: string | null): Message[] =>
-    normalizeIncomingMessagesCore(incomingMessages, wsAddress, createWsMessageNormalizationContext());
-
-  const resolveServerIconUrl = (iconPath?: string | null, wsAddress?: string | null, version?: string | null) => {
-    const path = (iconPath || '').trim();
-    if (!path) {
-      return null;
-    }
-
-    if (path.startsWith('s3:')) {
-      const key = path.slice(3).trim();
-      if (!key) {
-        return null;
-      }
-
-      return appendServerIconVersion(`${resolveConnectedServerBaseUrl(wsAddress)}/server-icons/s3/${encodeURIComponent(key)}`, version);
-    }
-
-    if (/^(data:|blob:|https?:\/\/|\/\/)/i.test(path)) {
-      return path;
-    }
-
-    const normalizedPath = path.startsWith('/') ? path : `/${path}`;
-    return appendServerIconVersion(`${resolveConnectedServerBaseUrl(wsAddress)}${normalizedPath}`, version);
-  };
 
   const requestServerRefresh = () => {
     send('get_server');
   };
-
-  const getConnectionNameFromAddress = (address: string) => {
-    try {
-      const normalizedForParsing = address.startsWith('ws://') || address.startsWith('wss://')
-        ? address
-        : `ws://${address}`;
-      const url = new URL(normalizedForParsing);
-      return url.hostname || address;
-    } catch {
-      return address;
-    }
-  };
-
-  const addSavedConnection = (address: string, name?: string) => {
-    // Replace 0.0.0.0 with localhost to prevent browser connection errors
-    address = normalizeServerAddress(address);
-
-    const existing = savedConnections.value.find((c) => c.address === address);
-    if (existing) {
-      return existing;
-    }
-
-    const newConnection: SavedConnection = {
-      id: crypto.randomUUID(),
-      name: (name || getConnectionNameFromAddress(address)).trim() || 'Server',
-      address,
-      cachedIconUrl: null
-    };
-    savedConnections.value.push(newConnection);
-    localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
-    return newConnection;
-  };
-
-  const validateServerConnection = (address: string) => {
-    return new Promise<void>((resolve, reject) => {
-      const wsUrl = normalizeServerAddress(address);
-      if (!wsUrl) {
-        reject(new Error('WebSocket address is required'));
-        return;
-      }
-
-      let settled = false;
-      const testSocket = new WebSocket(wsUrl);
-      const timeout = window.setTimeout(() => {
-        if (settled) return;
-        settled = true;
-        testSocket.close();
-        reject(new Error('Connection timed out'));
-      }, 5000);
-
-      testSocket.onopen = () => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timeout);
-        testSocket.close();
-        resolve();
-      };
-
-      testSocket.onerror = () => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timeout);
-        reject(new Error('Failed to connect to server'));
-      };
-
-      testSocket.onclose = () => {
-        if (settled) return;
-        settled = true;
-        window.clearTimeout(timeout);
-        reject(new Error('Failed to connect to server'));
-      };
-    });
-  };
-
-  const addServerConnection = async (address: string) => {
-    lastError.value = null;
-    const wsUrl = normalizeServerAddress(address);
-    if (!wsUrl) {
-      lastError.value = 'WebSocket address is required';
-      return false;
-    }
-
-    try {
-      await validateServerConnection(wsUrl);
-      const connection = addSavedConnection(wsUrl);
-      connect(connection.address);
-      return true;
-    } catch (error) {
-      lastError.value = error instanceof Error ? error.message : 'Failed to connect to server';
-      return false;
-    }
-  };
-
-  const removeSavedConnection = (id: string) => {
-    const removed = savedConnections.value.find(c => c.id === id);
-    if (removed) {
-      inbox.leave(removed.address);
-      forgetServerAddress(removed.address);
-    }
-    savedConnections.value = savedConnections.value.filter(c => c.id !== id);
-    localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
-    
-    if (activeConnectionId.value === id) {
-      disconnect();
-      localStorage.removeItem('lastUsedServer');
-    }
-  };
-
-  const { prepareAuthentication, inboxKeys, ...identity } = useIdentityVault();
-  const inbox = useInbox(identity.identityInfo, inboxKeys, ws, () => playNewMessageNotificationSound());
-  const pendingAuth = new WeakMap<WebSocket, Awaited<ReturnType<typeof prepareAuthentication>>>();
 
   const scheduleReconnect = (url: string) => {
     if (reconnectTimer) return;
@@ -1420,7 +382,8 @@ export const useChatStore = defineStore('chat', () => {
       if (ws.value !== socket || data.type === 'pong') {
         return;
       }
-      handleMessage(data, normalized);
+      handleMessage(data, normalized).catch((error) => console.error('Could not handle a server message:', error));
+      emitServerEvent(data);
     };
 
     const processRawMessageSync = (raw: string) => {
@@ -1490,8 +453,8 @@ export const useChatStore = defineStore('chat', () => {
       connectionError.value = null;
       reconnectAttempts = 0;
       
-      if (localUsername.value) {
-        authenticate(localUsername.value);
+      if (profile.localUsername.value) {
+        authenticate(profile.localUsername.value);
       }
 
       clearHeartbeat();
@@ -1596,315 +559,27 @@ export const useChatStore = defineStore('chat', () => {
     uncategorizedCategoryDeleted.value = false;
     activeChannelId.value = null;
     activeMainPanel.value = { type: 'text', channelId: null };
-    messages.value = {};
-    folderFiles.value = {};
-    messagePageState.value = {};
-    unreadChannelIds.value = new Set();
-    lastMarkedReadMessageByChannel.value = {};
-    users.value = [];
-    serverRoles.value = [];
-    onlineUserIds.value.clear();
+    resetMessages();
+    folders.folderFiles.value = {};
+    members.users.value = [];
+    resetRoles();
+    members.onlineUserIds.value.clear();
     currentUser.value = null;
     server.value = null;
-      serverStorageSettings.value = {
-        storageType: 'data_dir',
-        storageLastError: null,
-        s3: {
-          provider: 'generic_s3',
-          providerUrl: '',
-          endpoint: '',
-          region: '',
-          bucket: '',
-          hasAccessKey: false,
-          hasSecretKey: false,
-          prefix: ''
-        },
-        migration: {
-          status: 'idle',
-          target: null,
-          total: 0,
-          done: 0,
-          message: null,
-          startedAt: null,
-          updatedAt: null
-        }
-      };
-  };
-
-  const messageListeners = ref<((message: any) => void)[]>([]);
-
-  const applyServerState = (nextServer: Server) => {
-    server.value = nextServer;
-
-    if (activeConnectionId.value) {
-      const currentConnection = savedConnections.value.find((c) => c.id === activeConnectionId.value);
-      if (currentConnection) {
-        const nextTitle = (nextServer.title || '').trim();
-        const resolvedIconUrl = resolveServerIconUrl(nextServer.iconPath || null, currentConnection.address, nextServer.updatedAt || null);
-        const cachedEntry = getCachedServerIcon(currentConnection.id);
-        let hasChanges = false;
-
-        if (nextTitle && currentConnection.name !== nextTitle) {
-          currentConnection.name = nextTitle;
-          hasChanges = true;
-        }
-
-        if ((currentConnection.iconUrl || null) !== resolvedIconUrl) {
-          currentConnection.iconUrl = resolvedIconUrl;
-          hasChanges = true;
-        }
-
-        const nextCachedIconUrl = cachedEntry?.dataUrl || currentConnection.cachedIconUrl || null;
-        if ((currentConnection.cachedIconUrl || null) !== nextCachedIconUrl) {
-          currentConnection.cachedIconUrl = nextCachedIconUrl;
-          hasChanges = true;
-        }
-
-        if (resolvedIconUrl) {
-          void cacheServerIcon(currentConnection.id, resolvedIconUrl).then((entry) => {
-            if (!entry) {
-              return;
-            }
-
-            const refreshedConnection = savedConnections.value.find((c) => c.id === currentConnection.id);
-            if (!refreshedConnection) {
-              return;
-            }
-
-            if (refreshedConnection.cachedIconUrl !== entry.dataUrl) {
-              refreshedConnection.cachedIconUrl = entry.dataUrl;
-              localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
-            }
-          });
-        } else if (currentConnection.cachedIconUrl || cachedEntry) {
-          currentConnection.cachedIconUrl = null;
-          removeCachedServerIcon(currentConnection.id);
-          hasChanges = true;
-        }
-
-        if (hasChanges) {
-          localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
-        }
-      }
-
-      if (!currentConnection && nextServer.title) {
-        localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
-      }
-    }
-  };
-
-  const removeCurrentServerAndFallback = () => {
-    const removedConnectionId = activeConnectionId.value;
-    if (!removedConnectionId) {
-      disconnect();
-      return;
-    }
-
-    const currentConnection = savedConnections.value.find((c) => c.id === removedConnectionId);
-    if (currentConnection) {
-      inbox.leave(currentConnection.address);
-      forgetServerAddress(currentConnection.address);
-    }
-    removeCachedServerIcon(removedConnectionId);
-    savedConnections.value = savedConnections.value.filter((c) => c.id !== removedConnectionId);
-    localStorage.setItem('savedConnections', JSON.stringify(savedConnections.value));
-
-    const lastUsedServer = localStorage.getItem('lastUsedServer');
-    if (currentConnection && lastUsedServer === currentConnection.address) {
-      const fallbackConnection = savedConnections.value[0];
-      if (fallbackConnection) {
-        localStorage.setItem('lastUsedServer', fallbackConnection.address);
-      } else {
-        localStorage.removeItem('lastUsedServer');
-      }
-    }
-
-    const fallbackConnection = savedConnections.value[0];
-    disconnect();
-
-    if (fallbackConnection) {
-      connect(fallbackConnection.address);
-    }
-  };
-
-  const addMessageListener = (listener: (message: any) => void) => {
-    messageListeners.value.push(listener);
-  };
-
-  const createDefaultMessagePageState = (): ChannelMessagePageState => ({
-    hasMore: false,
-    isLoading: false,
-    oldestMessageCreatedAt: null,
-    oldestMessageId: null,
-    initialized: false
-  });
-
-  /** Per channel whose newest page is on its way: messages that were added (true) or deleted (false) meanwhile. */
-  const changedWhileLoading = new Map<string, Map<string, boolean>>();
-
-  const ensureMessagePageState = (channelId: string): ChannelMessagePageState => {
-    if (!messagePageState.value[channelId]) {
-      messagePageState.value[channelId] = createDefaultMessagePageState();
-    }
-    return messagePageState.value[channelId]!;
-  };
-
-  const isUnreadEligibleChannel = (channel: Channel | undefined) => {
-    return channel?.type === 'text' || channel?.type === 'rss';
-  };
-
-  const markChannelUnread = (channelId: string) => {
-    const channel = channels.value.find((c) => c.id === channelId);
-    if (!isUnreadEligibleChannel(channel)) {
-      return;
-    }
-
-    if (!inboxOpen && activeMainPanel.value.type === 'text' && activeMainPanel.value.channelId === channelId) {
-      return;
-    }
-
-    const next = new Set(unreadChannelIds.value);
-    next.add(channelId);
-    unreadChannelIds.value = next;
-  };
-
-  const clearChannelUnread = (channelId: string) => {
-    if (!unreadChannelIds.value.has(channelId)) {
-      return;
-    }
-
-    const next = new Set(unreadChannelIds.value);
-    next.delete(channelId);
-    unreadChannelIds.value = next;
-  };
-
-  const removeMessageFromChannel = (channelId: string, messageId: string) => {
-    if (!channelId || !messageId) {
-      return;
-    }
-
-    changedWhileLoading.get(channelId)?.set(messageId, false);
-    const existingMessages = messages.value[channelId];
-    if (!existingMessages?.length) {
-      return;
-    }
-
-    messages.value[channelId] = existingMessages.filter((message) => message.id !== messageId);
-    markActiveChannelReadFromMessages(channelId);
-  };
-
-  const updateMessageInChannel = (channelId: string, messageId: string, updater: (message: Message) => Message) => {
-    if (!channelId || !messageId) {
-      return;
-    }
-
-    const existingMessages = messages.value[channelId];
-    if (!existingMessages?.length) {
-      return;
-    }
-
-    let didUpdate = false;
-    messages.value[channelId] = existingMessages.map((message) => {
-      if (message.id !== messageId) {
-        return message;
-      }
-
-      didUpdate = true;
-      return updater(message);
-    });
-
-    if (!didUpdate) {
-      return;
-    }
-  };
-
-  const markChannelReadOnServer = (channelId: string, message: Message | null | undefined) => {
-    if (!message?.id || !message?.created_at) {
-      return;
-    }
-
-    if (lastMarkedReadMessageByChannel.value[channelId] === message.id) {
-      return;
-    }
-
-    lastMarkedReadMessageByChannel.value = {
-      ...lastMarkedReadMessageByChannel.value,
-      [channelId]: message.id
-    };
-
-    send('mark_channel_read', {
-      channel_id: channelId,
-      last_read_message_id: message.id,
-      last_read_message_created_at: message.created_at
-    });
-  };
-
-  const markActiveChannelReadFromMessages = (channelId: string) => {
-    if (inboxOpen || activeMainPanel.value.type !== 'text' || activeMainPanel.value.channelId !== channelId) {
-      return;
-    }
-
-    const channelMessages = messages.value[channelId] || [];
-    const lastMessage = channelMessages.length > 0 ? channelMessages[channelMessages.length - 1] : null;
-    clearChannelUnread(channelId);
-    markChannelReadOnServer(channelId, lastMessage);
-  };
-
-  const applyUnreadStatesFromServer = (incomingStates: ChannelUnreadState[] | undefined) => {
-    if (!incomingStates) return;
-
-    const unreadIds = incomingStates
-      .filter((state) => state && (state.unread === true || state.unread === 1))
-      .map((state) => state.channel_id)
-      .filter((id): id is string => typeof id === 'string' && id.length > 0);
-
-    unreadChannelIds.value = new Set(unreadIds);
-  };
-
-  const pruneUnreadChannels = (availableChannels: Channel[]) => {
-    const allowedIds = new Set(
-      availableChannels
-        .filter((c) => c.type === 'text' || c.type === 'rss')
-        .map((c) => c.id)
-    );
-
-    unreadChannelIds.value = new Set(
-      Array.from(unreadChannelIds.value).filter((id) => allowedIds.has(id))
-    );
-  };
-
-  const removeMessageListener = (listener: (message: any) => void) => {
-    messageListeners.value = messageListeners.value.filter(l => l !== listener);
-  };
-
-  const playNewMessageNotificationSound = () => {
-    const webRtcStore = useWebRtcStore();
-    if (webRtcStore.isDeafened) {
-      return;
-    }
-
-    const now = Date.now();
-    if (now - lastNewNotificationSoundAt < NEW_NOTIFICATION_SOUND_DEBOUNCE_MS) {
-      return;
-    }
-    lastNewNotificationSoundAt = now;
-
-    const audio = new Audio('/wav/new_notification.mp3');
-    audio.volume = 0.7;
-    void audio.play().catch(() => {});
+    resetServerAdmin();
+    closeJoinRequest();
+    emitServerReset();
   };
 
   const handleMessage = async (message: any, normalized = false) => {
     const { type, payload } = message;
 
-    const updateInitialSyncPending = () => {
-      isInitialSyncPending.value = Boolean(currentUser.value)
-        && !(hasReceivedInitialChannels.value && hasReceivedInitialMemberList.value);
-    };
-    
     // Notify listeners
     messageListeners.value.forEach(listener => listener(message));
-    
+
+    const handle = Object.prototype.hasOwnProperty.call(handlers, type) ? handlers[type] : null;
+    if (handle) return handle(payload, normalized);
+
     switch (type) {
       case 'auth:challenge': {
         const socket = ws.value;
@@ -1936,6 +611,7 @@ export const useChatStore = defineStore('chat', () => {
         inbox.registered(payload.id);
         break;
       case 'authenticated':
+        finishJoining();
         if (payload.inbox === 1) inbox.register();
         isConnecting.value = false;
         isAuthPending.value = false;
@@ -1943,19 +619,20 @@ export const useChatStore = defineStore('chat', () => {
         hasReceivedInitialChannels.value = false;
         hasReceivedInitialMemberList.value = false;
         isInitialSyncPending.value = true;
-        pendingPresenceStatus.value = normalizePresenceStatus(currentUser.value.status);
+        setPermissionsVersion(payload.permissionsVersion);
+        members.pendingPresenceStatus.value = normalizePresenceStatus(currentUser.value.status);
         currentUserRole.value = currentUser.value.role || 'user';
         removeLegacyStoredAvatar();
-        saveLocalStatusEmoji(currentUser.value.status_emoji || null);
-        saveLocalStatusText(currentUser.value.status_text || null);
+        profile.saveLocalStatusEmoji(currentUser.value.status_emoji || null);
+        profile.saveLocalStatusText(currentUser.value.status_text || null);
         if (payload.server) {
           applyServerState(payload.server);
         }
-        if (userHasPermission(currentUser.value, 'manage_storage_settings')) {
-          requestServerStorageSettings();
+        if (roles.currentUserHasPermission('manage_storage_settings')) {
+          serverAdmin.requestServerStorageSettings();
         }
-        requestServerRoles();
-        saveLocalUsername(payload.user.username);
+        serverAdmin.requestServerRoles();
+        profile.saveLocalUsername(payload.user.account_name || payload.user.username);
         getChannels();
         break;
         
@@ -1973,170 +650,10 @@ export const useChatStore = defineStore('chat', () => {
         }
         break;
 
-      case 'server_storage_settings':
-        serverStorageSettings.value = normalizeServerStorageSettings(payload);
-        break;
-
-      case 'server_storage_migration_progress':
-        serverStorageSettings.value = normalizeServerStorageSettings(payload);
-        break;
-
-      case 'server_storage_test_result': {
-        const result: ServerStorageTestResult = {
-          ok: payload?.ok === true,
-          message: typeof payload?.message === 'string' && payload.message.trim()
-            ? payload.message
-            : (payload?.ok === true ? 'S3 connection test succeeded.' : 'S3 connection test failed.')
-        };
-
-        if (pendingStorageTestTimeout) {
-          window.clearTimeout(pendingStorageTestTimeout);
-          pendingStorageTestTimeout = null;
-        }
-
-        if (pendingStorageTestResolve) {
-          pendingStorageTestResolve(result);
-          pendingStorageTestResolve = null;
-        }
-        break;
-      }
-
-      case 'server_roles_list':
-      case 'server_roles_updated':
-      case 'server_roles_reordered':
-        applyServerRoles(payload.roles);
-        break;
-
-      case 'server_role_created':
-      case 'server_role_updated': {
-        const normalizedRole = normalizeServerRole(payload.role);
-        if (normalizedRole) {
-          const nextRoles = serverRoles.value.some((role) => role.id === normalizedRole.id)
-            ? serverRoles.value.map((role) => role.id === normalizedRole.id ? normalizedRole : role)
-            : [...serverRoles.value, normalizedRole];
-          serverRoles.value = normalizeServerRoles(nextRoles);
-        }
-        break;
-      }
-
-      case 'server_role_deleted': {
-        const roleId = typeof payload.roleId === 'string' ? payload.roleId : '';
-        if (roleId) {
-          serverRoles.value = serverRoles.value.filter((role) => role.id !== roleId);
-        }
-        break;
-      }
-        
-      case 'member_list':
-        users.value = Array.isArray(payload.members)
-          ? (normalized ? payload.members as User[] : normalizeUsers(payload.members))
-          : [];
-        onlineUserIds.value = new Set(payload.onlineUserIds);
-        memberIps.value = payload.memberIps || {};
-        hasReceivedInitialMemberList.value = true;
-        updateInitialSyncPending();
-        if (currentUser.value) {
-          const refreshedCurrentUser = users.value.find((user) => user.id === currentUser.value?.id) || currentUser.value;
-          currentUser.value = {
-            ...refreshedCurrentUser,
-            status: normalizePresenceStatus(refreshedCurrentUser.status)
-          };
-          pendingPresenceStatus.value = normalizePresenceStatus(currentUser.value.status);
-        }
-        break;
-
-      case 'member_roles_updated': {
-        const updatedUser = normalized ? payload.user as User : normalizeUser(payload.user);
-        const existingIndex = users.value.findIndex((user) => user.id === updatedUser.id);
-        if (existingIndex >= 0) {
-          const nextUsers = [...users.value];
-          nextUsers.splice(existingIndex, 1, updatedUser);
-          users.value = nextUsers;
-        }
-
-        if (currentUser.value?.id === updatedUser.id) {
-          currentUser.value = updatedUser;
-          pendingPresenceStatus.value = normalizePresenceStatus(updatedUser.status);
-          currentUserRole.value = updatedUser.role;
-        }
-        break;
-      }
-
-      case 'presence_updated':
-      case 'user_presence_updated': {
-        const updatedUser = normalized ? payload.user as User : normalizeUser(payload.user);
-        const effectiveStatus = payload.user?.effective_presence_status;
-        if (effectiveStatus === 'online' || effectiveStatus === 'idle' || effectiveStatus === 'dnd') {
-          onlineUserIds.value.add(updatedUser.id);
-        } else if (effectiveStatus === 'offline' || effectiveStatus === 'invisible') {
-          onlineUserIds.value.delete(updatedUser.id);
-        }
-        const existingIndex = users.value.findIndex((user) => user.id === updatedUser.id);
-        if (existingIndex >= 0) {
-          const nextUsers = [...users.value];
-          nextUsers.splice(existingIndex, 1, {
-            ...nextUsers[existingIndex],
-            ...updatedUser
-          });
-          users.value = nextUsers;
-        } else {
-          users.value = [...users.value, updatedUser];
-        }
-
-        if (currentUser.value?.id === updatedUser.id) {
-          currentUser.value = {
-            ...currentUser.value,
-            ...updatedUser
-          };
-          pendingPresenceStatus.value = normalizePresenceStatus(updatedUser.status);
-          currentUserRole.value = currentUser.value.role;
-        }
-        break;
-      }
-
-      case 'status_profile_updated': {
-        const updatedUser = normalized ? payload.user as User : normalizeUser(payload.user);
-        const existingIndex = users.value.findIndex((user) => user.id === updatedUser.id);
-        if (existingIndex >= 0) {
-          const nextUsers = [...users.value];
-          nextUsers.splice(existingIndex, 1, {
-            ...nextUsers[existingIndex],
-            ...updatedUser
-          });
-          users.value = nextUsers;
-        } else {
-          users.value = [...users.value, updatedUser];
-        }
-
-        if (currentUser.value?.id === updatedUser.id) {
-          currentUser.value = {
-            ...currentUser.value,
-            ...updatedUser
-          };
-          saveLocalStatusEmoji(updatedUser.status_emoji || null);
-          saveLocalStatusText(updatedUser.status_text || null);
-          currentUserRole.value = currentUser.value.role;
-        }
-        break;
-      }
-
-      case 'member_removed': {
-        const removedUserId = (payload.userId || payload.targetUserId) as string | undefined;
-        if (!removedUserId) break;
-        users.value = users.value.filter((u) => u.id !== removedUserId);
-        onlineUserIds.value.delete(removedUserId);
-        if (memberIps.value[removedUserId]) {
-          const nextIps = { ...memberIps.value };
-          delete nextIps[removedUserId];
-          memberIps.value = nextIps;
-        }
-        break;
-      }
-
       case 'moderation_action_enforced': {
         const incomingAction = payload.actionType || payload.action;
         const action = incomingAction === 'ban' ? 'ban' : 'kick';
-        const reasonText = payload.reason ? ` Reason: ${payload.reason}` : '';
+        const reasonText = describeRemoval(payload);
         moderationNotice.value = {
           action,
           title: action === 'ban' ? 'You were banned' : 'You were kicked',
@@ -2155,7 +672,7 @@ export const useChatStore = defineStore('chat', () => {
         isInitialSyncPending.value = false;
         hasReceivedInitialChannels.value = false;
         hasReceivedInitialMemberList.value = false;
-        const reasonText = payload?.reason ? ` Reason: ${payload.reason}` : '';
+        const reasonText = describeRemoval(payload);
         moderationNotice.value = {
           action: 'ban',
           title: 'Access denied (banned)',
@@ -2165,47 +682,11 @@ export const useChatStore = defineStore('chat', () => {
         break;
       }
         
-      case 'user_online':
-        onlineUserIds.value.add(payload.user.id);
-        if (!users.value.find(u => u.id === payload.user.id)) {
-          users.value.push(normalized ? payload.user as User : normalizeUser(payload.user));
-        } else {
-          const nextUser = normalized ? payload.user as User : normalizeUser(payload.user);
-          users.value = users.value.map((user) => user.id === nextUser.id ? { ...user, ...nextUser } : user);
-        }
-        if (currentUser.value?.id === payload.user.id) {
-          const nextUser = normalized ? payload.user as User : normalizeUser(payload.user);
-          currentUser.value = nextUser;
-          pendingPresenceStatus.value = normalizePresenceStatus(nextUser.status);
-        }
-        break;
-
-      case 'user_offline':
-        onlineUserIds.value.delete(payload.userId);
-        if (currentUser.value?.id === payload.userId) {
-          currentUser.value!.status = 'invisible';
-        }
-        break;
-
-      case 'user_updated':
-        const updatedUser = normalized ? payload.user as User : normalizeUser(payload.user);
-        const index = users.value.findIndex(u => u.id === updatedUser.id);
-        if (index !== -1) {
-          users.value[index] = updatedUser;
-        } else {
-          users.value.push(updatedUser);
-        }
-        if (currentUser.value?.id === updatedUser.id) {
-          currentUser.value = updatedUser;
-          pendingPresenceStatus.value = normalizePresenceStatus(currentUser.value.status);
-          currentUserRole.value = currentUser.value.role;
-        }
-        break;
-        
       case 'channels_list':
         categories.value = payload.categories;
         channels.value = Array.isArray(payload.channels) ? [...payload.channels].sort(compareChannels) : [];
         uncategorizedCategoryDeleted.value = payload.uncategorized_category_deleted === true;
+        applyChannelPermissions(payload.permissions);
         applyUnreadStatesFromServer(payload.unreadStates as ChannelUnreadState[] | undefined);
         pruneUnreadChannels(payload.channels || []);
         hasReceivedInitialChannels.value = true;
@@ -2231,21 +712,10 @@ export const useChatStore = defineStore('chat', () => {
         break;
         
       case 'channel_created':
-        channels.value.push(payload.channel);
+        channels.value = [...channels.value.filter((c) => c.id !== payload.channel.id), payload.channel].sort(compareChannels);
         if (payload.channel?.category_id == null) {
           uncategorizedCategoryDeleted.value = false;
         }
-        channels.value.sort((a, b) => {
-          const aCategory = a.category_id || '';
-          const bCategory = b.category_id || '';
-          if (aCategory !== bCategory) {
-            return aCategory.localeCompare(bCategory);
-          }
-          if (a.position !== b.position) {
-            return a.position - b.position;
-          }
-          return a.name.localeCompare(b.name);
-        });
         break;
 
       case 'category_created':
@@ -2287,10 +757,8 @@ export const useChatStore = defineStore('chat', () => {
 
         const deletedChannel = channels.value.find((c: Channel) => c.id === deletedChannelId);
         channels.value = channels.value.filter((c: Channel) => c.id !== deletedChannelId);
-        delete messages.value[deletedChannelId];
-        delete folderFiles.value[deletedChannelId];
-        delete messagePageState.value[deletedChannelId];
-        clearChannelUnread(deletedChannelId);
+        forgetChannelMessages(deletedChannelId);
+        delete folders.folderFiles.value[deletedChannelId];
 
         if ((deletedChannel?.type === 'text' || deletedChannel?.type === 'rss') && activeChannelId.value === deletedChannelId) {
           setFallbackActiveTextChannel(channels.value);
@@ -2302,144 +770,6 @@ export const useChatStore = defineStore('chat', () => {
         break;
       }
 
-      case 'folder_files_list': {
-        const channelId = payload.channel_id as string;
-        if (!channelId) break;
-        folderFiles.value[channelId] = Array.isArray(payload.files) ? payload.files : [];
-        break;
-      }
-
-      case 'folder_file_uploaded': {
-        const channelId = payload.channel_id as string;
-        const file = payload.file as FolderChannelFile | undefined;
-        if (!channelId || !file?.id) break;
-        const existing = folderFiles.value[channelId] || [];
-        if (existing.some((f) => f.id === file.id)) {
-          break;
-        }
-        folderFiles.value[channelId] = [file, ...existing];
-        break;
-      }
-
-      case 'folder_file_deleted': {
-        const channelId = payload.channel_id as string;
-        const fileId = payload.file_id as string;
-        if (!channelId || !fileId) break;
-
-        const existing = folderFiles.value[channelId] || [];
-        folderFiles.value[channelId] = existing.filter((file) => file.id !== fileId);
-        break;
-      }
-
-      case 'folder_file_download': {
-        const file = payload.file as { original_name?: string; mime_type?: string | null } | undefined;
-        const dataBase64 = payload.data_base64 as string | undefined;
-        if (!file?.original_name || !dataBase64) break;
-
-        const bytes = await decodeBase64ToBytes(dataBase64);
-        const blob = new Blob([bytes], { type: file.mime_type || 'application/octet-stream' });
-        const url = URL.createObjectURL(blob);
-        const anchor = document.createElement('a');
-        anchor.href = url;
-        anchor.download = file.original_name;
-        document.body.appendChild(anchor);
-        anchor.click();
-        document.body.removeChild(anchor);
-        URL.revokeObjectURL(url);
-        break;
-      }
-        
-      case 'messages_list': {
-        const channelId = payload.channel_id as string;
-        const pageState = ensureMessagePageState(channelId);
-        const incomingMessages = normalized && Array.isArray(payload.messages)
-          ? payload.messages as Message[]
-          : normalizeIncomingMessages((payload.messages || []) as Message[]);
-        const isOlderPage = payload.is_older_page === true;
-
-        if (isOlderPage) {
-          const existingMessages = messages.value[channelId] || [];
-          const seen = new Set<string>();
-          const merged: Message[] = [];
-
-          for (const message of [...incomingMessages, ...existingMessages]) {
-            if (!message?.id || seen.has(message.id)) {
-              continue;
-            }
-            seen.add(message.id);
-            merged.push(message);
-          }
-
-          messages.value[channelId] = merged;
-        } else {
-          // Messages that arrived while the server was still preparing this page are newer than it.
-          const listed = new Set(incomingMessages.map((message) => message.id));
-          const changed = changedWhileLoading.get(channelId);
-          messages.value[channelId] = [...incomingMessages.filter((message) => changed?.get(message.id) !== false),
-            ...(messages.value[channelId] || []).filter((message) => changed?.get(message.id) && !listed.has(message.id))];
-          changedWhileLoading.delete(channelId);
-        }
-
-        pageState.hasMore = payload.has_more === true;
-        pageState.oldestMessageCreatedAt = typeof payload.before_created_at === 'string' ? payload.before_created_at : null;
-        pageState.oldestMessageId = typeof payload.before_id === 'string' ? payload.before_id : null;
-        pageState.initialized = true;
-        pageState.isLoading = false;
-        markActiveChannelReadFromMessages(channelId);
-        break;
-      }
-        
-      case 'new_message':
-        const msg = normalized && payload.message && typeof payload.message === 'object'
-          ? payload.message as Message
-          : normalizeIncomingMessage(payload.message as Message);
-        const pageState = ensureMessagePageState(msg.channel_id);
-        const alreadyPresent = Boolean(messages.value[msg.channel_id]?.some((existing) => existing.id === msg.id));
-        if (!messages.value[msg.channel_id]) {
-          messages.value[msg.channel_id] = [];
-        }
-        if (!alreadyPresent) {
-          // A message whose link preview took longer can arrive after a newer one.
-          const list = messages.value[msg.channel_id]!;
-          let index = list.length;
-          while (index > 0 && list[index - 1]!.created_at > msg.created_at) index--;
-          list.splice(index, 0, msg);
-          changedWhileLoading.get(msg.channel_id)?.set(msg.id, true);
-          if (msg.user_id !== currentUser.value?.id) {
-            playNewMessageNotificationSound();
-          }
-        }
-        if (!pageState.initialized) {
-          pageState.initialized = true;
-        }
-        if (!inboxOpen && activeMainPanel.value.type === 'text' && activeMainPanel.value.channelId === msg.channel_id) {
-          markChannelReadOnServer(msg.channel_id, msg);
-          clearChannelUnread(msg.channel_id);
-        } else {
-          markChannelUnread(msg.channel_id);
-        }
-        break;
-
-      case 'message_deleted': {
-        const channelId = payload.channel_id as string;
-        const messageId = payload.message_id as string;
-        removeMessageFromChannel(channelId, messageId);
-        break;
-      }
-
-      case 'message_reactions_updated': {
-        const channelId = payload.channel_id as string;
-        const messageId = payload.message_id as string;
-        const reactions = normalized && Array.isArray(payload.reactions)
-          ? payload.reactions as MessageReaction[]
-          : normalizeMessageReactions(payload.reactions);
-        updateMessageInChannel(channelId, messageId, (existingMessage) => ({
-          ...existingMessage,
-          reactions
-        }));
-        break;
-      }
-        
       case 'error':
         isConnecting.value = false;
         isAuthPending.value = false;
@@ -2452,34 +782,7 @@ export const useChatStore = defineStore('chat', () => {
         console.error('Server error:', payload.message);
         break;
         
-      case 'role_updated':
-        currentUserRole.value = typeof payload.role === 'string' ? payload.role : currentUser.value?.role || 'user';
-        if (payload.user) {
-          currentUser.value = normalized ? payload.user as User : normalizeUser(payload.user);
-        }
-        break;
     }
-  };
-
-  const isSocketOpen = () => Boolean(ws.value && isConnected.value && ws.value.readyState === WebSocket.OPEN);
-
-  const sendRaw = (raw: string): boolean => {
-    const socket = ws.value;
-    if (!socket || !isConnected.value || socket.readyState !== WebSocket.OPEN) {
-      console.warn('Cannot send message, WebSocket not connected');
-      return false;
-    }
-    try {
-      socket.send(raw);
-      return true;
-    } catch {
-      console.warn('Cannot send message, WebSocket not connected');
-      return false;
-    }
-  };
-
-  const send = (type: string, payload: any = {}): boolean => {
-    return sendRaw(JSON.stringify({ type, payload }));
   };
 
   const authenticate = async (username: string) => {
@@ -2508,8 +811,10 @@ export const useChatStore = defineStore('chat', () => {
         previousKeyIds: auth.previousKeyIds,
         avatarUrl: authAvatarUrl,
         driverAvatarUrl: authDriverAvatarUrl,
-        statusEmoji: localStatusEmoji.value,
-        statusText: localStatusText.value
+        statusEmoji: profile.localStatusEmoji.value,
+        statusText: profile.localStatusText.value,
+        // Always there: it tells the server that this app can ask for an invite or a password.
+        join: getJoinCredentials()
       });
       if (!ws.value || ws.value.readyState !== WebSocket.OPEN || !isConnected.value) {
         throw new Error('WebSocket is not connected during authentication request');
@@ -2525,463 +830,17 @@ export const useChatStore = defineStore('chat', () => {
     send('get_channels');
   };
 
+  const requestModerationState = () => {
+    send('get_moderation_state');
+  };
+
   const setFallbackActiveTextChannel = (availableChannels: Channel[]) => {
     const firstTextChannel = availableChannels.find((c: Channel) => c.type === 'text' || c.type === 'rss');
     activateChannel(firstTextChannel || null);
   };
 
-  const createChannel = (category_id: string | null, name: string, type: Channel['type'], feed_url?: string) => {
-    if (!name.trim()) {
-      lastError.value = 'Channel name is required';
-      return;
-    }
-
-    const normalizedFeedUrl = (feed_url || '').trim();
-    if (type === 'rss' && !normalizedFeedUrl) {
-      lastError.value = 'RSS feed URL is required';
-      return;
-    }
-
-    send('create_channel', { category_id, name, type, feed_url: type === 'rss' ? normalizedFeedUrl : undefined });
-  };
-
-  const createCategory = (name: string) => {
-    if (!name.trim()) {
-      lastError.value = 'Category name is required';
-      return;
-    }
-
-    send('create_category', { name });
-  };
-
-  const reorderCategories = (updatedCategories: Array<Pick<Category, 'id' | 'position'>>) => {
-    if (!updatedCategories.length) {
-      return;
-    }
-
-    send('reorder_categories', {
-      categories: updatedCategories.map((category) => ({
-        id: category.id,
-        position: category.position
-      }))
-    });
-  };
-
-  const deleteCategory = (category_id: string) => {
-    if (!category_id) {
-      lastError.value = 'Category ID is required';
-      return;
-    }
-
-    send('delete_category', { category_id });
-  };
-
-  const deleteUncategorizedCategory = () => {
-    send('delete_uncategorized_category');
-  };
-
-  const deleteChannel = (channel_id: string) => {
-    if (!channel_id) {
-      lastError.value = 'Channel ID is required';
-      return;
-    }
-    send('delete_channel', { channel_id });
-  };
-
-  const reorderChannels = (updatedChannels: Array<Pick<Channel, 'id' | 'category_id' | 'position'>>) => {
-    if (!updatedChannels.length) {
-      return;
-    }
-
-    send('reorder_channels', {
-      channels: updatedChannels.map((channel) => ({
-        id: channel.id,
-        category_id: channel.category_id,
-        position: channel.position
-      }))
-    });
-  };
-
-  const updateServerSettings = (
-    serverId: string,
-    title: string,
-    rulesChannelId: string | null,
-    welcomeChannelId: string | null,
-    storage?: {
-      storageType: 'data_dir' | 's3';
-      s3?: {
-        provider: 'generic_s3' | 'cloudflare_r2';
-        providerUrl: string;
-        endpoint: string;
-        region: string;
-        bucket: string;
-        accessKey: string;
-        secretKey: string;
-        prefix: string;
-      };
-    },
-    icon?: {
-      iconDataUrl?: string | null;
-      removeIcon?: boolean;
-    }
-  ) => {
-    if (server.value && server.value.id === serverId) {
-      applyServerState({
-        ...server.value,
-        title: (title || '').trim() || server.value.title,
-        rulesChannelId,
-        welcomeChannelId
-      });
-    }
-
-    send('update_server_settings', {
-      serverId,
-      title,
-      rulesChannelId,
-      welcomeChannelId,
-      iconDataUrl: icon?.iconDataUrl,
-      removeIcon: icon?.removeIcon === true,
-      storage: storage
-        ? {
-          enabled: storage.storageType === 's3',
-          provider: storage.s3?.provider,
-          providerUrl: storage.s3?.providerUrl,
-          endpoint: storage.s3?.endpoint,
-          region: storage.s3?.region,
-          bucket: storage.s3?.bucket,
-          accessKey: storage.s3?.accessKey,
-          secretKey: storage.s3?.secretKey,
-          prefix: storage.s3?.prefix
-        }
-        : undefined
-    });
-  };
-
-  const testServerStorageSettings = async (storage: {
-    storageType: 'data_dir' | 's3';
-    s3?: {
-      provider: 'generic_s3' | 'cloudflare_r2';
-      providerUrl: string;
-      endpoint: string;
-      region: string;
-      bucket: string;
-      accessKey: string;
-      secretKey: string;
-      prefix: string;
-    };
-  }): Promise<ServerStorageTestResult> => {
-    if (pendingStorageTestTimeout) {
-      window.clearTimeout(pendingStorageTestTimeout);
-      pendingStorageTestTimeout = null;
-    }
-
-    return new Promise<ServerStorageTestResult>((resolve) => {
-      pendingStorageTestResolve = resolve;
-      pendingStorageTestTimeout = window.setTimeout(() => {
-        if (pendingStorageTestResolve) {
-          pendingStorageTestResolve({
-            ok: false,
-            message: 'Storage connection test timed out. Please try again.'
-          });
-          pendingStorageTestResolve = null;
-        }
-        pendingStorageTestTimeout = null;
-      }, 15000);
-
-      send('test_server_storage_s3', {
-        storage: {
-          enabled: storage.storageType === 's3',
-          provider: storage.s3?.provider,
-          providerUrl: storage.s3?.providerUrl,
-          endpoint: storage.s3?.endpoint,
-          region: storage.s3?.region,
-          bucket: storage.s3?.bucket,
-          accessKey: storage.s3?.accessKey,
-          secretKey: storage.s3?.secretKey,
-          prefix: storage.s3?.prefix
-        }
-      });
-    });
-  };
-
-  const requestServerStorageSettings = () => {
-    send('get_server_storage_settings');
-  };
-
-  const requestServerRoles = () => {
-    const activeServerId = server.value?.id?.trim();
-    if (!activeServerId) {
-      return;
-    }
-
-    send('get_server_roles', {
-      serverId: activeServerId
-    });
-  };
-
-  const createServerRole = (
-    serverId: string,
-    name: string,
-    color: string | null,
-    permissions: ServerPermission[] = [],
-    position?: number | null
-  ) => {
-    send('create_server_role', {
-      serverId,
-      name,
-      color,
-      permissions,
-      ...(typeof position === 'number' ? { position } : {})
-    });
-  };
-
-  const updateServerRole = (
-    serverId: string,
-    roleId: string,
-    name: string,
-    color: string | null,
-    permissions?: ServerPermission[]
-  ) => {
-    send('update_server_role', {
-      serverId,
-      roleId,
-      name,
-      color,
-      ...(Array.isArray(permissions) ? { permissions } : {})
-    });
-  };
-
-  const deleteServerRole = (serverId: string, roleId: string) => {
-    send('delete_server_role', {
-      serverId,
-      roleId
-    });
-  };
-
-  const reorderServerRoles = (serverId: string, roles: Array<{ id: string; position: number }>) => {
-    send('reorder_server_roles', {
-      serverId,
-      roles
-    });
-  };
-
-  /** Resolves when the server has applied the roles. It replaces all of them, so changes must not overlap. */
-  const assignMemberRoles = async (serverId: string, userId: string, roleIds: string[]) => {
-    const applied = waitForSocketMessage((message) => {
-      if (message?.type === 'error') throw new Error(message.payload?.message || 'Could not change the roles');
-      return message?.type === 'member_roles_updated' && message.payload?.user?.id === userId ? true : null;
-    }, 10_000);
-    if (!send('assign_member_roles', { serverId, userId, roleIds })) await failSocketWait(applied, new Error('Not connected'));
-    await applied;
-  };
-
-  const updateServerRoles = async (roles: ServerRoleFormInput[]) => {
-    const normalizedRoles = roles.map((role) => {
-      const existingRole = serverRoles.value.find((entry) => entry.id === role.id);
-      return {
-        id: role.id,
-        name: role.name.trim(),
-        color: (() => {
-          const normalizedColor = (role.color || '').trim().toLowerCase();
-          return /^#([0-9a-f]{6})$/.test(normalizedColor) ? normalizedColor : null;
-        })(),
-        permissions: normalizeServerPermissions(existingRole?.key, role.permissions || [], { fallbackToLegacy: false })
-      };
-    });
-
-    const existingRoles = normalizedRoles.map((role) => serverRoles.value.find((existingRole) => existingRole.id === role.id));
-    const invalidRole = normalizedRoles.find((role) => !role.name);
-    if (invalidRole) {
-      throw new Error('Role name is required');
-    }
-
-    if (existingRoles.some((role) => !role)) {
-      throw new Error('Role metadata is out of date. Reopen server settings and try again.');
-    }
-
-    const changedRoles = normalizedRoles.filter((role, index) => {
-      const existingRole = existingRoles[index];
-      if (!existingRole) {
-        return false;
-      }
-
-      const currentPermissions = existingRole.permissions.join('\u0000');
-      const nextPermissions = role.permissions.join('\u0000');
-      return role.name !== existingRole.name || role.color !== existingRole.color || nextPermissions !== currentPermissions;
-    });
-
-    const activeServerId = server.value?.id?.trim();
-    if (!activeServerId) {
-      throw new Error('Server metadata is unavailable. Reopen server settings and try again.');
-    }
-
-    for (const role of changedRoles) {
-      updateServerRole(activeServerId, role.id, role.name, role.color, role.permissions);
-    }
-
-    return changedRoles.length;
-  };
-
   const clearError = () => {
     lastError.value = null;
-  };
-
-  const getMessages = (channel_id: string) => {
-    const pageState = ensureMessagePageState(channel_id);
-    pageState.isLoading = true;
-    changedWhileLoading.set(channel_id, new Map());
-    send('get_messages', { channel_id });
-  };
-
-  const loadOlderMessages = (channel_id: string) => {
-    const pageState = ensureMessagePageState(channel_id);
-    if (pageState.isLoading || !pageState.initialized || !pageState.hasMore) {
-      return false;
-    }
-
-    if (!pageState.oldestMessageCreatedAt || !pageState.oldestMessageId) {
-      pageState.hasMore = false;
-      return false;
-    }
-
-    pageState.isLoading = true;
-    send('get_messages', {
-      channel_id,
-      before_created_at: pageState.oldestMessageCreatedAt,
-      before_id: pageState.oldestMessageId
-    });
-    return true;
-  };
-
-  const isLoadingMessagesForChannel = (channel_id: string) => {
-    return ensureMessagePageState(channel_id).isLoading;
-  };
-
-  const hasOlderMessagesForChannel = (channel_id: string) => {
-    const state = ensureMessagePageState(channel_id);
-    return state.initialized && state.hasMore;
-  };
-
-  const submitAdminKey = (key: string) => {
-    send('submit_admin_key', { key });
-  };
-
-  const sendMessage = (channel_id: string, content: string, reply_to_message_id?: string | null) => {
-    return send('send_message', { channel_id, content, reply_to_message_id: reply_to_message_id || null });
-  };
-
-  const deleteMessage = (channel_id: string, message_id: string) => {
-    if (!channel_id || !message_id) {
-      lastError.value = 'Channel ID and message ID are required';
-      return;
-    }
-
-    send('delete_message', { channel_id, message_id });
-  };
-
-  const toggleMessageReaction = (channel_id: string, message_id: string, emoji: string) => {
-    const normalizedEmoji = emoji.trim();
-    if (!channel_id || !message_id || !normalizedEmoji) {
-      lastError.value = 'Channel ID, message ID, and emoji are required';
-      return;
-    }
-
-    send('toggle_message_reaction', { channel_id, message_id, emoji: normalizedEmoji });
-  };
-
-  const sendMessageWithAttachments = async (channel_id: string, content: string, files: File[], reply_to_message_id?: string | null) => {
-    const progress = files.map((file) => ({ fileName: file.name, loadedBytes: 0, totalBytes: file.size }));
-    setPendingMessageUploadProgress(progress);
-    const uploads: UploadedFile[] = [];
-    try {
-      for (const [index, file] of files.entries()) {
-        const upload = await uploadFileOverWebSocket({
-          kind: 'message_attachment',
-          channelId: channel_id,
-          file,
-          onProgress: (loadedBytes) => {
-            progress[index]!.loadedBytes = loadedBytes;
-            setPendingMessageUploadProgress(progress.map((entry) => ({ ...entry })));
-          }
-        });
-        // Older servers can only attach one file to a message.
-        if (upload.multiple) uploads.push(upload);
-        else await completeUploads([upload], index ? '' : content, index ? null : reply_to_message_id);
-      }
-      if (uploads.length) await completeUploads(uploads, content, reply_to_message_id);
-    } catch (error) {
-      for (const { uploadId } of uploads) send('abort_file_upload', { upload_id: uploadId });
-      throw error;
-    } finally {
-      clearPendingMessageUploadProgress();
-    }
-  };
-
-  const kickMember = (targetUserId: string, options: { reason?: string; deleteMode?: ModerationDeleteMode; deleteHours?: number }) => {
-    const reason = (options.reason || '').trim();
-    const deleteMode = options.deleteMode || 'none';
-    const payload: {
-      targetUserId: string;
-      reason?: string;
-      deleteMode?: ModerationDeleteMode;
-      deleteHours?: number;
-    } = {
-      targetUserId,
-      deleteMode
-    };
-
-    if (reason) {
-      payload.reason = reason;
-    }
-    if (deleteMode === 'hours' && typeof options.deleteHours === 'number' && options.deleteHours > 0) {
-      payload.deleteHours = options.deleteHours;
-    }
-
-    users.value = users.value.filter((u) => u.id !== targetUserId);
-    onlineUserIds.value.delete(targetUserId);
-    send('kick_member', payload);
-  };
-
-  const banMember = (
-    targetUserId: string,
-    options: {
-      reason?: string;
-      deleteMode?: ModerationDeleteMode;
-      deleteHours?: number;
-      blacklistIdentity?: boolean;
-      blacklistIp?: boolean;
-    }
-  ) => {
-    const reason = (options.reason || '').trim();
-    const deleteMode = options.deleteMode || 'none';
-    const payload: {
-      targetUserId: string;
-      reason?: string;
-      deleteMode?: ModerationDeleteMode;
-      deleteHours?: number;
-      blacklistIdentity?: boolean;
-      blacklistIp?: boolean;
-    } = {
-      targetUserId,
-      deleteMode
-    };
-
-    if (reason) {
-      payload.reason = reason;
-    }
-    if (deleteMode === 'hours' && typeof options.deleteHours === 'number' && options.deleteHours > 0) {
-      payload.deleteHours = options.deleteHours;
-    }
-    if (options.blacklistIdentity) {
-      payload.blacklistIdentity = true;
-    }
-    if (options.blacklistIp) {
-      payload.blacklistIp = true;
-    }
-
-    users.value = users.value.filter((u) => u.id !== targetUserId);
-    onlineUserIds.value.delete(targetUserId);
-    send('ban_member', payload);
   };
 
   const clearModerationNotice = () => {
@@ -2993,57 +852,28 @@ export const useChatStore = defineStore('chat', () => {
     if (channel?.type === 'folder') {
       activeChannelId.value = channel_id;
       activeMainPanel.value = { type: 'folder', channelId: channel_id };
-      requestFolderFiles(channel_id);
+      folders.requestFolderFiles(channel_id);
       return;
     }
 
     activateChannel(channel && (channel.type === 'text' || channel.type === 'rss') ? channel : null);
   };
 
-  const requestFolderFiles = (channel_id: string) => {
-    send('folder_list_files', { channel_id });
-  };
-
-  const uploadFolderFile = async (channel_id: string, file: File) => {
-    const blockedExtension = getBlockedFolderUploadExtension(file.name);
-    if (blockedExtension) {
-      throw new Error(`Upload blocked: .${blockedExtension} files are not allowed in folder channels.`);
-    }
-    await completeUploads([await uploadFileOverWebSocket({ kind: 'folder_file', channelId: channel_id, file })]);
-  };
-
-  const downloadFolderFile = (channel_id: string, file_id: string) => {
-    send('folder_download_file', { channel_id, file_id });
-  };
-
-  const deleteFolderFile = (channel_id: string, file_id: string) => {
-    if (!channel_id || !file_id) {
-      lastError.value = 'Channel ID and file ID are required';
-      return;
-    }
-
-    send('folder_delete_file', { channel_id, file_id });
-  };
+  /** Whether the member has the messages of this channel in front of them. */
+  const isReadingChannel = (channelId: string) => !inboxOpen && activeMainPanel.value.type === 'text'
+    && activeMainPanel.value.channelId === channelId && !document.hidden && document.hasFocus();
 
   const setActiveVoicePanel = (channel_id: string) => {
     activeMainPanel.value = { type: 'voice', channelId: channel_id };
   };
 
   const activeServerChannels = computed(() => {
-    return channels.value || [];
+    return (channels.value || []).filter((channel) => roles.isChannelShown(channel.id));
   });
 
   const activeServerCategories = computed(() => {
-    return categories.value || [];
+    return (categories.value || []).filter((category) => roles.isCategoryShown(category.id));
   });
-
-  const activeChannelMessages = computed(() => {
-    if (activeMainPanel.value.type !== 'text' || !activeChannelId.value) return [];
-    return messages.value[activeChannelId.value] || [];
-  });
-
-  void initializeStoredAvatar();
-  void initializeStoredDriverAvatar();
 
   return {
     isConnected,
@@ -3055,115 +885,49 @@ export const useChatStore = defineStore('chat', () => {
     currentUser,
     currentUserRole,
     server,
-    serverRoles,
     uncategorizedCategoryDeleted,
-    serverStorageSettings,
     lastError,
     savedConnections,
     activeConnectionId,
     ...identity,
+    ...joining,
+    ...connections,
+    ...profile,
+    ...roles,
+    ...members,
+    ...channelMessages,
+    ...uploads,
+    ...folders,
+    ...serverAdmin,
+    request: socketWait.request,
+    requestModerationState,
+    normalizeIncomingMessage,
     inbox: inbox.state,
     setInboxOpen(open: boolean) {
       const returning = inboxOpen && !open;
       inboxOpen = open;
       if (returning && activeChannelId.value) markActiveChannelReadFromMessages(activeChannelId.value);
     },
-    localUsername,
-    localStatusEmoji,
-    localStatusText,
-    users,
-    onlineUserIds,
-    pendingPresenceStatus,
-    memberIps,
     moderationNotice,
     categories,
     channels,
-    messages,
-    folderFiles,
-    unreadChannelIds,
     activeChannelId,
     activeMainPanel,
     activeServerChannels,
     activeServerCategories,
-    activeChannelMessages,
-    saveLocalUsername,
-    saveLocalStatusEmoji,
-    saveLocalStatusText,
-    saveStatusPreference,
-    saveLocalAvatar,
-    getLocalAvatar,
-    saveLocalDriverAvatar,
-    getLocalDriverAvatar,
-    addSavedConnection,
-    addServerConnection,
-    removeSavedConnection,
     connect,
     disconnect,
     authenticate,
-    createCategory,
-    reorderCategories,
-    createChannel,
-    deleteCategory,
-    deleteUncategorizedCategory,
-    deleteChannel,
-    reorderChannels,
-    updateServerSettings,
-    requestServerRoles,
-    createServerRole,
-    updateServerRole,
-    updateServerRoles,
-    deleteServerRole,
-    reorderServerRoles,
-    assignMemberRoles,
-    isUserEffectivelyOnline,
-    getUserPresenceStatus,
-    setPresenceStatus,
     serverPermissionKeys: SERVER_PERMISSION_KEYS,
     allServerPermissions: ALL_SERVER_PERMISSIONS,
     serverPermissionMetadata: SERVER_PERMISSION_METADATA,
     serverPermissionCategoryLabels: SERVER_PERMISSION_CATEGORY_LABELS,
-    getServerRoleByKey,
-    getServerRoleColor,
-    getPrimaryServerRole,
-    resolveUserServerRoles,
-    getUserRoleKeys,
-    userHasRole,
-    userIsAdmin,
-    getUserServerPermissions,
-    userHasPermission,
-    currentUserHasPermission,
-    currentUserIsAdmin,
-    currentUserPermissions,
-    getUserHighestRolePosition,
-    canManageServerRole,
-    canManageTargetUser,
-    getAssignableRoles,
-    canGrantRolePermissions,
-    testServerStorageSettings,
-    requestServerStorageSettings,
     requestServerRefresh,
     clearError,
-    sendMessage,
-    deleteMessage,
-    toggleMessageReaction,
-    sendMessageWithAttachments,
-    pendingMessageUploadProgress,
-    clearPendingMessageUploadProgress,
-    loadOlderMessages,
-    isLoadingMessagesForChannel,
-    hasOlderMessagesForChannel,
-    kickMember,
-    banMember,
     clearModerationNotice,
-    submitAdminKey,
     setActiveChannel,
+    isReadingChannel,
     setActiveVoicePanel,
-    requestFolderFiles,
-    uploadFolderFile,
-    uploadTrackRecording,
-    downloadFolderFile,
-    deleteFolderFile,
-    resolveServerIconUrl,
     send,
     sendRaw,
     ws,

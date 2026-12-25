@@ -11,9 +11,12 @@ import {getClientIceConfig} from './turn';
 import {probeTurnServerConfig} from './turnProbe';
 import {connectionManager} from './ws/connectionManager';
 import {handleMessage, handleClientDisconnect} from './ws/handlers';
+import {startAfkCheck} from './ws/features/voiceActivity';
+import {startTemporaryChannels} from './ws/features/voiceChannels';
 import { setAdminKeyEnabled } from './admin';
 import { startRssPolling } from './rssPolling';
 import { getServer, getServerStorageSettings, getUsersWithLegacyDataUrlAvatars, hasAdminUser, updateUserProfile } from './models';
+import { hasValidFileSignature } from './storage/fileSignature';
 import type { S3StorageConfig } from './storage/s3Storage';
 import { getFileStreamFromS3 } from './storage/s3Storage';
 import { parseUserAvatarDataUrl, storeUserAvatar } from './storage/userAvatarStorage';
@@ -463,7 +466,7 @@ async function startServer() {
                 const channelId = segments[1] || '';
                 const storageName = segments[2] || '';
 
-                if (!isSafeChannelId(channelId) || !isSafeStorageName(storageName)) {
+                if (!isSafeChannelId(channelId) || !isSafeStorageName(storageName) || !hasValidFileSignature(requestUrl)) {
                     sendNotFound(res);
                     return;
                 }
@@ -711,6 +714,8 @@ async function startServer() {
             console.error('Failed to create Mediasoup worker:', error);
         }
         startRssPolling();
+        startAfkCheck();
+        startTemporaryChannels().catch((error) => console.error('Could not check temporary channels:', error));
         const adminKey = setAdminKeyEnabled(!(await hasAdminUser()));
         if (adminKey) {
             console.log(`Admin Key: ${adminKey}`);

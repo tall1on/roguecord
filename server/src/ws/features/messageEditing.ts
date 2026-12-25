@@ -1,0 +1,32 @@
+import { updateMentions } from '../../messages/mentions';
+import { getMessageAttachments, getMessageById, updateMessageContent } from '../../models';
+import type { ClientConnection } from '../connectionManager';
+import type { HandlerMap } from '../registry';
+import { broadcastToChannel, sendError, writingProblem } from '../shared/channelAccess';
+import { messageTextProblem, requireMessage, toClientMessages } from '../shared/messageTargets';
+
+const handleEditMessage = async (client: ClientConnection, payload: { channel_id?: unknown; message_id?: unknown; content?: unknown }) => {
+  if (!client.userId) return;
+  const target = await requireMessage(client, payload);
+  if (!target) return;
+  const { channel, message } = target;
+  if (message.user_id !== client.userId) return sendError(client, 'You can only edit your own messages');
+
+  const hasFiles = Boolean((await getMessageAttachments([message.id]))[message.id]?.length);
+  const problem = await writingProblem(client.userId, channel, false) ?? messageTextProblem(payload.content, hasFiles);
+  if (problem) return sendError(client, problem);
+
+  const content = (payload.content as string).trim();
+  if (await updateMessageContent(message.id, content)) {
+    const row = await getMessageById(message.id);
+    if (row) await updateMentions(row);
+    // Loading link previews takes time. If the text changed again or is gone, whoever did that tells the clients.
+    const [updated] = row ? await toClientMessages([row]) : [];
+    if (updated && (await getMessageById(message.id))?.content === updated.content) {
+      await broadcastToChannel(channel.id, { type: 'message_updated', payload: { message: updated } });
+    }
+  }
+  client.ws.send(JSON.stringify({ type: 'message_edit_success', payload: { channel_id: channel.id, message_id: message.id } }));
+};
+
+export const messageEditingHandlers: HandlerMap = { edit_message: handleEditMessage };

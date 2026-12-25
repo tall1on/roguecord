@@ -8,7 +8,7 @@ let useDriveRoutes
 let driveMovementDistance
 before(async () => {
   server = await createServer({
-    configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom',
+    configFile: false, server: { middlewareMode: true, watch: null, hmr: false, ws: false }, appType: 'custom',
   })
   ;({ useDriveRoutes, driveMovementDistance } = await server.ssrLoadModule('/src/composables/useDriveRoutes.ts'))
 })
