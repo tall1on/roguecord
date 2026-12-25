@@ -41,7 +41,7 @@ defineExpose({ test })
       <p v-else-if="hits && !hits.length" class="text-emerald-300">Nothing found. This text is fine.</p>
       <ul v-else-if="hits" class="space-y-1">
         <li v-for="hit in hits" :key="hit.rule_id" class="break-words text-amber-200">
-          <template v-if="rule">Found: {{ hit.reason }}<template v-if="hit.found"> ({{ hit.found }})</template>.</template>
+          <template v-if="rule"><template v-if="hit.found">Finds “{{ hit.found }}”. </template>{{ hit.reason }}.</template>
           <template v-else><strong>{{ hit.name }}</strong><template v-if="hit.found"> finds “{{ hit.found }}” and</template> {{ describeActions(hit) }}.</template>
         </li>
       </ul>

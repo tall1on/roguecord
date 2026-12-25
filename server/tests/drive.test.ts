@@ -199,7 +199,7 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
     deleteChannel: async () => []
   } } as NodeModule;
   const accessPath = require.resolve('../src/access');
-  const access = { can: () => true, channel: (id: string) => ({ id, type: id === 'drive' && driveExists ? 'drive' : 'text' }), timeoutOf: () => null };
+  const access = { can: () => true, channel: (id: string) => ({ id, type: id === 'drive' && driveExists ? 'drive' : 'text' }), timeoutOf: () => null, isLimited: () => false };
   require.cache[accessPath] = { id: accessPath, filename: accessPath, loaded: true, exports: {
     currentAccess: () => access, getAccess: async () => access, onAccessChanged: () => {}, invalidateAccess: () => {}
   } } as NodeModule;

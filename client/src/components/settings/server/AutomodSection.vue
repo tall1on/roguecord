@@ -1,9 +1,9 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { Link2, MessageSquareWarning, Plus, Trash2, Type } from 'lucide-vue-next'
 import { useSettingsPage } from '../../../composables/useSettingsPage'
 import {
-  AUTOMOD_LIMITS, type AutomodKind, type AutomodRule, type AutomodSettings, DEFAULT_CONFIGS, describeActions, describeRule, KIND_LABELS
+  AUTOMOD_LIMITS, type AutomodKind, type AutomodRule, type AutomodSettings, DEFAULT_CONFIGS, describeActions, describeRule
 } from '../../../utils/automodRules'
 import SaveBar from '../SaveBar.vue'
 import SplitPane from '../SplitPane.vue'
@@ -36,6 +36,9 @@ const rules = computed(() => loaded.value?.rules ?? [])
 const dirty = computed(() => form.value !== null && (page.dirty.value || newRule.value !== null))
 const initialAlertChannel = computed(() => rules.value.find(({ id }) => id === openId.value)?.alert_channel_id ?? null)
 
+const root = ref<HTMLElement | null>(null)
+watch(openId, () => root.value?.scrollIntoView({ block: 'start' }), { flush: 'post' })
+
 const mayLeave = () => !page.dirty.value || window.confirm('Leave this rule without saving it?')
 const open = (id: string | null) => {
   if (id === openId.value || saving.value || !mayLeave()) return
@@ -67,7 +70,7 @@ const remove = async () => {
 
 <template>
   <div v-if="!loaded" class="text-sm text-zinc-400" role="status">{{ error || 'Loading…' }}</div>
-  <div v-else class="max-w-5xl pb-6">
+  <div v-else ref="root" class="max-w-5xl scroll-mt-2 pb-6">
     <SplitPane :open="form !== null" back-label="All rules" @back="open(null)">
       <template #list>
         <div class="space-y-1">
@@ -96,7 +99,7 @@ const remove = async () => {
         <p class="text-sm text-zinc-300">AutoMod reads messages before anybody else does, and also when they are edited. {{ rules.length ? 'Choose a rule on the left to change it.' : 'There are no rules yet. Add one on the left.' }}</p>
         <p class="text-sm text-zinc-400">Admins, and members who may manage messages in a channel, are never checked. Private messages are encrypted and never checked either.</p>
         <ul v-if="rules.some(({ enabled }) => enabled)" class="space-y-1 text-sm text-zinc-400">
-          <li v-for="rule in rules.filter(({ enabled }) => enabled)" :key="rule.id" class="break-words"><span class="font-medium text-zinc-200">{{ rule.name }}</span> ({{ KIND_LABELS[rule.kind] }}) {{ describeActions({ ...rule, alert: rule.alert_channel_id !== null }) }}.</li>
+          <li v-for="rule in rules.filter(({ enabled }) => enabled)" :key="rule.id" class="break-words"><span class="font-medium text-zinc-200">{{ rule.name }}</span> {{ describeActions({ ...rule, alert: rule.alert_channel_id !== null }) }}.</li>
         </ul>
         <AutomodTest hint="With all rules that are turned on. How fast somebody writes cannot be tested here." />
         <p v-if="error" class="text-sm text-rose-300" role="alert">{{ error }}</p>
