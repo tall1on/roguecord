@@ -1,12 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { ref } from 'vue'
 import { ChevronUp, Headphones, HeadphoneOff, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Video, VideoOff } from 'lucide-vue-next'
+import { useVoiceControlStore } from '../../stores/voiceControl'
 import { useWebRtcStore } from '../../stores/webrtc'
 import { canShareScreen } from '../../utils/screenShare'
 
 const rtc = useWebRtcStore()
-const muted = computed(() => rtc.isMuted || rtc.isDeafened)
-const micLabel = computed(() => rtc.isDeafened ? 'Undeafen and stay muted' : rtc.isMuted ? 'Unmute' : 'Mute')
+const control = useVoiceControlStore()
 const audioPanel = ref<HTMLElement>()
 const screenPending = ref(false)
 
@@ -36,8 +36,8 @@ function showAudio(event: MouseEvent) {
 <template>
   <div role="group" aria-label="Call controls" class="dock flex flex-wrap items-center justify-center gap-2 rounded-2xl border border-white/10 bg-zinc-900/95 p-2 shadow-xl">
     <div class="flex gap-px">
-      <button :class="{ suppressed: muted }" :aria-pressed="muted" :aria-label="micLabel" :title="micLabel" @click="rtc.toggleMute()">
-        <MicOff v-if="muted" /><Mic v-else />
+      <button :class="{ suppressed: control.isMicOff }" :aria-pressed="control.isMicOff" :aria-label="control.micLabel" :title="control.micLabel" @click="rtc.toggleMute()">
+        <MicOff v-if="control.isMicOff" /><Mic v-else />
       </button>
       <button class="settings" title="Audio settings" aria-label="Audio settings" popovertarget="voice-audio" @click.prevent="showAudio"><ChevronUp :size="16" /></button>
     </div>

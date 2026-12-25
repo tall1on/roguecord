@@ -268,12 +268,12 @@ const handleJoinVoiceChannel = async (
   }
 };
 
-export const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { channel_id: string }, options?: { keepTrackRuns?: boolean }) => {
+export const handleLeaveVoiceChannel = async (client: ClientConnection, payload: { channel_id: string, will_return?: boolean }, options?: { keepTrackRuns?: boolean }) => {
   if (client.pendingVoiceJoin?.channelId === payload?.channel_id) client.pendingVoiceJoin = null;
   leaveVoiceRoom(client, payload, options);
 };
 
-export const leaveVoiceRoom = (client: ClientConnection, payload: { channel_id: string }, options: { keepTrackRuns?: boolean } = {}) => {
+export const leaveVoiceRoom = (client: ClientConnection, payload: { channel_id: string, will_return?: boolean }, options: { keepTrackRuns?: boolean } = {}) => {
   if (!client.userId) return;
   const { channel_id } = payload;
   
@@ -307,7 +307,7 @@ export const leaveVoiceRoom = (client: ClientConnection, payload: { channel_id: 
   if (peer) {
     stopWhisper(peer);
     // After a dropped connection the moved person can come back for a while.
-    if (peer.wasMoved && client.ws.readyState !== 1) allowMove(peer.id, channel_id);
+    if (peer.wasMoved && (client.ws.readyState !== 1 || payload.will_return === true)) allowMove(peer.id, channel_id);
     for (const transport of Array.from(peer.transports.values())) {
       try {
         if (typeof transport.close === 'function') transport.close();
@@ -418,6 +418,7 @@ export const removeFromCall = (room: Room, peer: Peer, reason: 'no_access' | 'di
   const client = peer.ownerClient;
   if (!client) return;
   leaveVoiceRoom(client, { channel_id: room.id });
+  endMove(peer.id);
   if (client.ws.readyState === 1) client.ws.send(JSON.stringify({ type: 'voice_session_taken_over', payload: { channel_id: room.id, reason } }));
 };
 

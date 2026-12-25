@@ -5,6 +5,7 @@ import { useChatStore } from '../../../stores/chat'
 import { useDriveStore } from '../../../stores/drive'
 import { useWebRtcStore } from '../../../stores/webrtc'
 import { canShareScreen } from '../../../utils/screenShare'
+import CallTools from '../../voice/CallTools.vue'
 
 /** Shown while the member is in a call. */
 defineProps<{ phoneLayout: boolean }>()
@@ -87,9 +88,10 @@ onUnmounted(() => document.removeEventListener('click', closeStatsFromOutside))
     </button>
 
     <div v-if="webrtcStore.micWarning" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ webrtcStore.micWarning }}</div>
-    <div v-if="webrtcStore.voiceSettings.mode === 'Push to talk' && !webrtcStore.isMuted && !webrtcStore.isDeafened" class="px-3 py-1 text-xs text-zinc-300">
+    <div v-if="webrtcStore.usesTalkKey && !webrtcStore.isMuted && !webrtcStore.isDeafened" class="px-3 py-1 text-xs text-zinc-300">
       {{ webrtcStore.talking ? 'Talking' : `Hold ${webrtcStore.voiceSettings.key.replace(/^Key/, '')} to talk` }}
     </div>
+    <CallTools class="border-t border-white/5 bg-zinc-900/50 px-3 py-2" />
     <div v-if="webrtcStore.screenShareError" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ webrtcStore.screenShareError }}</div>
     <div v-if="!webrtcStore.isDriveChannel && webrtcStore.cameraShareError" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ webrtcStore.cameraShareError }}</div>
     <div v-if="webrtcStore.isDriveChannel && driveStore.locationError" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ driveStore.locationError }}</div>

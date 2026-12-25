@@ -50,6 +50,12 @@ const setOverride = (target: string, subject: string, allow: ServerPermission[],
   s.models.setPermissionOverride({ target_type: 'channel', target_id: target, subject_type: 'member', subject_id: subject, allow, deny });
 const settled = () => (require('../src/ws/features/accessSync') as typeof import('../src/ws/features/accessSync')).syncAccess();
 
+/** What the server does on its own, after the answer to a message. */
+const eventually = async (check: () => unknown) => {
+  for (let i = 0; i < 100 && !check(); i++) await new Promise((resolve) => setTimeout(resolve, 50));
+  assert.ok(check());
+};
+
 test('a whisper reaches only those it is for, across channels', async () => {
   const [speaker, neighbour, friend, bystander, old] = [await s.member('Speaker'), await s.member('Neighbour'), await s.member('Friend'), await s.member('Bystander'), await s.member('Old')];
   const [a, b] = [(await s.channel('voice')).id, (await s.channel('voice')).id];
@@ -103,11 +109,10 @@ test('a whisper reaches only those it is for, across channels', async () => {
   // Somebody who joins meanwhile hears it too.
   const late = await s.member('Late');
   await enter(late, b);
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  assert.ok(late.last('voice_whisper_consumer'));
+  await eventually(() => late.last('voice_whisper_consumer'));
 
   await speaker.send('leave_voice_channel', { channel_id: a });
-  await new Promise((resolve) => setTimeout(resolve, 100));
+  await eventually(() => friend.last('voice_whisper_ended'));
   assert.equal(friend.last('voice_whisper_ended').user_id, speaker.id);
   for (const c of [speaker, neighbour, friend, bystander, old, late]) c.leave();
 });

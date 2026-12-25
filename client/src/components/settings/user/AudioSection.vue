@@ -4,6 +4,7 @@ import { useWebRtcStore } from '../../../stores/webrtc'
 
 const webrtcStore = useWebRtcStore()
 const VoiceControls = defineAsyncComponent(() => import('../../layout/modals/VoiceControls.vue'))
+const VoiceKeys = defineAsyncComponent(() => import('../../voice/VoiceKeys.vue'))
 const voice = computed(() => webrtcStore.voiceSettings)
 
 const handleInputDeviceChange = async (event: Event) => {
@@ -78,6 +79,7 @@ const handleOutputVolumeChange = (event: Event) => {
       </div>
 
       <VoiceControls />
+      <VoiceKeys />
     </div>
 
     <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
