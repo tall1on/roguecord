@@ -15,6 +15,7 @@ import {
 import { getHighestRolePosition, rolesIncludeAdmin, userHasPermission } from '../../permissions';
 import { ClientConnection, connectionManager } from '../connectionManager';
 import { revokeInbox } from '../inbox';
+import { broadcastToChannel } from '../shared/channelAccess';
 import { deleteStoredFiles } from '../shared/files';
 import {
   readDuration, readReason, requestIdOf, requireLowerMember, sendError, sendTo, sendToMembersWith
@@ -26,6 +27,7 @@ const BANS_PER_PAGE = 50;
 const MIN_BAN_SECONDS = 60;
 const MAX_BAN_SECONDS = 5 * 366 * 24 * 60 * 60;
 const MAX_DELETE_HOURS = 24 * 366;
+const MESSAGES_PER_EVENT = 10_000;
 
 const parseDeleteMode = (input: unknown): MessageDeleteMode => {
   if (typeof input !== 'string') return 'none';
@@ -77,7 +79,13 @@ type Removal = {
 async function removeMember(client: ClientConnection, target: User, targetIp: string | null, removal: Removal, mayViewIp: boolean) {
   const { actionType, reason, deleteMode, deleteHours, ...ban } = removal;
   if (deleteMode !== 'none') {
-    void deleteStoredFiles(await deleteMessagesByUser(target.id, deleteMode, deleteHours));
+    const { files, byChannel } = await deleteMessagesByUser(target.id, deleteMode, deleteHours);
+    for (const [channel_id, ids] of byChannel) {
+      for (let start = 0; start < ids.length; start += MESSAGES_PER_EVENT) {
+        await broadcastToChannel(channel_id, { type: 'messages_deleted', payload: { channel_id, message_ids: ids.slice(start, start + MESSAGES_PER_EVENT) } });
+      }
+    }
+    void deleteStoredFiles(files);
   }
 
   const isOnlineNow = connectionManager.isUserOnline(target.id);

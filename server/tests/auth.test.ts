@@ -46,7 +46,7 @@ before(async () => {
 });
 after(async () => {
   await database.prisma.$disconnect();
-  rmSync(directory, { recursive: true, force: true });
+  rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
 });
 
 function connection() {

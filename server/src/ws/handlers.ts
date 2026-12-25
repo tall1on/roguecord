@@ -9,7 +9,11 @@ import { channelDetailHandlers } from './features/channelDetails';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
+import { messageCleanupHandlers } from './features/messageCleanup';
+import { messageEditingHandlers } from './features/messageEditing';
+import { messagePinHandlers } from './features/messagePins';
 import { messageHandlers } from './features/messages';
+import { messageSearchHandlers } from './features/messageSearch';
 import { moderationHandlers } from './features/moderation';
 import { moderationSyncHandlers } from './features/moderationSync';
 import { nicknameHandlers } from './features/nicknames';
@@ -19,6 +23,7 @@ import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
 import { timeoutHandlers } from './features/timeouts';
+import { typingHandlers } from './features/typing';
 import { uploadHandlers } from './features/uploads';
 import { handleLeaveVoiceChannel, voiceHandlers } from './features/voice';
 import { voiceConsumerHandlers } from './features/voiceConsumers';
@@ -39,7 +44,11 @@ const registry = createRegistry(
   driveHandlers,
   driveRecordingHandlers,
   folderHandlers,
+  messageCleanupHandlers,
+  messageEditingHandlers,
   messageHandlers,
+  messagePinHandlers,
+  messageSearchHandlers,
   moderationHandlers,
   moderationSyncHandlers,
   nicknameHandlers,
@@ -49,6 +58,7 @@ const registry = createRegistry(
   roleHandlers,
   serverSettingsHandlers,
   timeoutHandlers,
+  typingHandlers,
   uploadHandlers,
   voiceHandlers,
   voiceConsumerHandlers,

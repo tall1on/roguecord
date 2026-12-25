@@ -34,7 +34,7 @@ export async function startServer() {
       await new Promise((resolve) => setImmediate(resolve));
     }
     await database.prisma.$disconnect();
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   };
 
   function connect(ip = '192.0.2.1') {

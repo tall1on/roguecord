@@ -52,17 +52,24 @@ export async function requireChannelPermission(
   return false;
 }
 
-/**
- * Why a member cannot post in a channel, or null if they can. Every way to post has to ask, and then call
- * `claimSlowmode` right before the message is created.
- */
-export async function postingProblem(userId: string, channel: Pick<Channel, 'id' | 'type'>, withFiles: boolean): Promise<string | null> {
+/** Why a member may not write in a channel, or null if they may. Changing an own message needs the same rights as sending it. */
+export async function writingProblem(userId: string, channel: Pick<Channel, 'id' | 'type'>, withFiles: boolean): Promise<string | null> {
   const access = await getAccess();
   if (!access.can(userId, channel.id, 'view_channel')) return 'Channel not found';
   if (channel.type === 'rss') {
     if (!access.can(userId, channel.id, 'send_rss_messages')) return 'RSS channels are read-only for your role';
   } else if (!access.can(userId, channel.id, 'send_messages')) return 'You cannot write in this channel';
   if (withFiles && !access.can(userId, channel.id, 'attach_files')) return 'You cannot attach files in this channel';
+  return null;
+}
+
+/**
+ * Why a member cannot post in a channel now, or null if they can. Every way to post has to ask, and then call
+ * `claimSlowmode` right before the message is created.
+ */
+export async function postingProblem(userId: string, channel: Pick<Channel, 'id' | 'type'>, withFiles: boolean): Promise<string | null> {
+  const problem = await writingProblem(userId, channel, withFiles);
+  if (problem) return problem;
   const wait = await slowmodeRemaining(userId, channel.id);
   return wait ? slowmodeProblem(wait) : null;
 }

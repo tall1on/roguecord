@@ -17,7 +17,7 @@ function fixture(t: TestContext, sql?: string) {
   const client = new PrismaClient({ datasourceUrl: `${databaseUrl(file)}?connection_limit=1` });
   t.after(async () => {
     await client.$disconnect();
-    rmSync(dir, { recursive: true, force: true });
+    rmSync(dir, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
   if (sql) {
     const db = new DatabaseSync(file);

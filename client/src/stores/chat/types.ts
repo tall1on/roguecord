@@ -91,6 +91,10 @@ export interface Message {
   attachments?: MessageAttachment[];
   reply_to_message_id?: string | null;
   reply_to_message?: MessageReplyReference | null;
+  /** When the text was last changed. */
+  edited_at?: string | null;
+  pinned_at?: string | null;
+  pinned_by?: string | null;
   reactions: MessageReaction[];
   /** Whom the message mentions. The server decides this, so it only names what the author may mention. */
   mentions?: MessageMentions;
@@ -140,10 +144,17 @@ export interface ChannelUnreadState {
 }
 
 export interface ChannelMessagePageState {
+  /** Older messages. */
   hasMore: boolean;
+  /** The loaded messages end before the newest one, as after a jump into the history. */
+  hasNewer: boolean;
   isLoading: boolean;
   oldestMessageCreatedAt: string | null;
   oldestMessageId: string | null;
+  newestMessageCreatedAt: string | null;
+  newestMessageId: string | null;
+  /** Messages that arrived but are not shown because of `hasNewer`. */
+  missed: string[];
   initialized: boolean;
 }
 

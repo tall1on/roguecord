@@ -27,7 +27,7 @@ const SENTENCES: Record<string, string> = {
   'category.reorder': 'reordered the categories',
   'role.reorder': 'reordered the roles',
   'message.delete': 'deleted a message of {target}',
-  'message.bulk_delete': 'deleted several messages',
+  'message.bulk_delete': 'deleted several messages in {target}',
   'message.pin': 'pinned a message',
   'message.unpin': 'unpinned a message',
   'voice.move': 'moved {target} to another voice channel',
@@ -66,7 +66,7 @@ export const describeAuditAction = (entry: AuditEntryView, lookup: NameLookup = 
   const sentence = Object.hasOwn(SENTENCES, entry.action) ? SENTENCES[entry.action]! : null
   if (sentence) {
     // A message is no name for whoever wrote it.
-    const missing = entry.action === 'message.delete' ? 'a member' : entry.action === 'channel.permissions' ? 'a channel' : 'a former member'
+    const missing = entry.action === 'message.delete' ? 'a member' : entry.target_type === 'channel' ? 'a channel' : 'a former member'
     return sentence.replace('{target}', () => target || missing)
   }
   const [subject, verb] = split(entry.action)

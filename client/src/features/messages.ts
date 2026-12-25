@@ -1,11 +1,17 @@
-import { Copy, Reply, Trash2 } from 'lucide-vue-next'
-import { defineAsyncComponent } from 'vue'
-import { useChatStore } from '../stores/chat'
+import { Copy, Eraser, ListChecks, Pencil, Pin, PinOff, Reply, Trash2 } from 'lucide-vue-next'
+import { defineAsyncComponent, watch } from 'vue'
+import { useChatStore, type Message } from '../stores/chat'
 import { useComposerStore } from '../stores/composer'
+import { onServerEvent, onServerReset } from '../stores/serverEvents'
+import { useTypingStore } from '../stores/typing'
+import { openDialog } from '../ui/dialogs'
 import { addMenuSection, type MenuItem } from '../ui/menus'
-import { canDeleteMessage, canReactInChannel, getPostingProblem } from '../utils/messageRights'
+import { keepReadingPosition, resetMessageNavigation, returnToNewest, showNavigationNotice } from '../ui/messageNavigation'
+import { editedMessageId, resetMessageTools, startMessageSelection, stopMessageSelection } from '../ui/messageTools'
+import { canDeleteMessage, canEditMessage, canManageMessages, canReactInChannel, getPostingProblem } from '../utils/messageRights'
 
 const QuickReactions = defineAsyncComponent(() => import('../components/chat/QuickReactions.vue'))
+const CleanupMessagesDialog = defineAsyncComponent(() => import('../components/dialogs/CleanupMessagesDialog.vue'))
 
 const copyText = async (text: string) => {
   try {
@@ -18,6 +24,29 @@ const copyText = async (text: string) => {
 export const startMessages = () => {
   const chat = useChatStore()
   const composer = useComposerStore()
+  useTypingStore()
+
+  watch(() => chat.ws, chat.forgetMessageRequests, { flush: 'sync' })
+  onServerEvent('channels_list', keepReadingPosition)
+  // Whoever writes wants to see it, also while reading old messages.
+  onServerEvent('new_message', ({ message }) => {
+    if (message?.user_id === chat.currentUser?.id && message?.channel_id === chat.activeMainPanel.channelId) returnToNewest(message.channel_id)
+  })
+  onServerReset(() => {
+    resetMessageNavigation()
+    resetMessageTools()
+  })
+  watch(() => chat.activeMainPanel.channelId, stopMessageSelection)
+
+  const setPinned = async (message: Message, pinned: boolean) => {
+    const { id, channel_id } = message
+    try {
+      await chat.request('set_message_pinned', { channel_id, message_id: id, pinned }, ({ type, payload }) =>
+        type === 'message_pin_success' && payload.message_id === id ? true : null)
+    } catch (error) {
+      showNavigationNotice(error instanceof Error ? error.message : 'Could not change the pin')
+    }
+  }
   // The menu stays open while messages come and go, but not for one that was deleted.
   const exists = (id: string) => chat.activeChannelMessages.some((message) => message.id === id)
 
@@ -40,8 +69,16 @@ export const startMessages = () => {
       if (channel && !getPostingProblem(channel)) {
         items.push({ id: 'reply', label: 'Reply', icon: Reply, run: () => { composer.getDraft(message.channel_id).replyTo = message } })
       }
-      const text = message.content?.trim()
+      // The menu stays open while the message changes.
+      const latest = chat.activeChannelMessages.find((entry) => entry.id === message.id) ?? message
+      if (canEditMessage(latest)) items.push({ id: 'edit', label: 'Edit message', icon: Pencil, run: () => { editedMessageId.value = message.id } })
+      const text = latest.content?.trim()
       if (text) items.push({ id: 'copy', label: 'Copy text', icon: Copy, run: () => copyText(text) })
+      if (canManageMessages(message.channel_id)) {
+        items.push(latest.pinned_at
+          ? { id: 'unpin', label: 'Unpin message', icon: PinOff, run: () => setPinned(message, false) }
+          : { id: 'pin', label: 'Pin message', icon: Pin, run: () => setPinned(message, true) })
+      }
       return items
     }
   })
@@ -49,8 +86,21 @@ export const startMessages = () => {
   addMenuSection('message', {
     id: 'delete',
     order: 900,
-    items: ({ message }) => exists(message.id) && canDeleteMessage(message)
-      ? [{ id: 'delete', label: 'Delete message', icon: Trash2, danger: true, run: () => chat.deleteMessage(message.channel_id, message.id) }]
+    items: ({ message }) => [
+      ...(exists(message.id) && canManageMessages(message.channel_id)
+        ? [{ id: 'select', label: 'Select messages', icon: ListChecks, run: () => startMessageSelection(message) }]
+        : []),
+      ...(exists(message.id) && canDeleteMessage(message)
+        ? [{ id: 'delete', label: 'Delete message', icon: Trash2, danger: true, run: () => chat.deleteMessage(message.channel_id, message.id) }]
+        : [])
+    ]
+  })
+
+  addMenuSection('channel', {
+    id: 'cleanup',
+    order: 800,
+    items: ({ channel }) => (channel.type === 'text' || channel.type === 'rss') && canManageMessages(channel.id)
+      ? [{ id: 'cleanup', label: 'Clean up messages', icon: Eraser, run: () => openDialog(CleanupMessagesDialog, { channel }) }]
       : []
   })
 }

@@ -15,6 +15,19 @@ export const canAttachFiles = (channel: PostChannel) => !getPostingProblem(chann
 
 export const canReactInChannel = (channelId: string) => useChatStore().canInChannel(channelId, 'add_reactions')
 
+/** Only authors edit, and only where they may still write. */
+export const canEditMessage = (message: Message) => {
+  const chat = useChatStore()
+  const channel = chat.channels.find((entry) => entry.id === message.channel_id)
+  return chat.hasMessageTools && message.user_id === chat.currentUser?.id && !!channel && !getPostingProblem(channel)
+}
+
+/** Pinning, and deleting several messages at once. */
+export const canManageMessages = (channelId: string) => {
+  const chat = useChatStore()
+  return chat.hasMessageTools && chat.canInChannel(channelId, 'manage_messages')
+}
+
 export const canDeleteMessage = (message: Message) => {
   const chat = useChatStore()
   if (message.user_id === chat.currentUser?.id) return true

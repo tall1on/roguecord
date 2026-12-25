@@ -1,6 +1,6 @@
 import crypto from 'node:crypto';
 import { getAccess } from '../access';
-import { prisma } from '../db';
+import { db, prisma } from '../db';
 import { type MessageWithUserAndEmbeds, withMessageEmbeds } from '../messages/embeds';
 import { sqlStore } from '../sql';
 import { hydrateUsersWithServerRoles } from './roles';
@@ -16,9 +16,15 @@ export interface Message {
   content: string;
   created_at: string;
   reply_to_message_id?: string | null;
+  edited_at?: string | null;
+  pinned_at?: string | null;
+  pinned_by?: string | null;
   attachments?: MessageAttachment[];
   reactions: MessageReaction[];
 }
+
+/** A message as it is in its table. */
+export type MessageRow = Omit<Message, 'reactions' | 'attachments'>;
 
 export interface MessageReaction {
   emoji: string;
@@ -72,6 +78,9 @@ export interface MessagePageCursor {
 export interface MessagePage {
   messages: MessageWithUserAndEmbedData[];
   hasMore: boolean;
+  /** Where the next older and newer pages start. They can be messages that are not shown. */
+  oldest: MessagePageCursor | null;
+  newest: MessagePageCursor | null;
 }
 
 export interface MessageWithUserAndAttachmentData extends MessageWithUserAndEmbedData {
@@ -96,6 +105,10 @@ export const createMessage = async (channel_id: string, user_id: string, content
     reactions: []
   };
 };
+
+/** Changes the text. Returns false if it was the same already, or if the message is gone. */
+export const updateMessageContent = async (id: string, content: string): Promise<boolean> =>
+  await db.run('UPDATE messages SET content = ?, edited_at = CURRENT_TIMESTAMP WHERE id = ? AND content <> ?', [content, id, content]) > 0;
 
 export const getMessageReactions = async (messageIds: string[]): Promise<Record<string, MessageReaction[]>> => {
   if (messageIds.length === 0) {
@@ -351,63 +364,94 @@ export const deleteMessagesWhere = async (where: string, params: string[]) => pr
   await store.run(`DELETE FROM message_reactions WHERE message_id IN (${selected})`, params);
   await store.run(`DELETE FROM messages WHERE ${where}`, params);
   return attachments;
-});
+}, { timeout: 60_000 });
+
+/** Which messages of a channel a cleanup is about, the newest first. */
+export const findMessages = (
+  channelId: string,
+  { ids, authorId, withinHours, limit = -1 }: { ids?: string[]; authorId?: string; withinHours?: number; limit?: number }
+): Promise<Pick<Message, 'id' | 'user_id'>[]> => {
+  const where = ['channel_id = ?'];
+  const params: Array<string | number> = [channelId];
+  if (ids) { where.push('id IN (SELECT value FROM json_each(?))'); params.push(JSON.stringify(ids)); }
+  if (authorId) { where.push('user_id = ?'); params.push(authorId); }
+  if (withinHours) { where.push("created_at >= datetime('now', ?)"); params.push(`-${withinHours} hours`); }
+  return dbAll(`SELECT id, user_id FROM messages WHERE ${where.join(' AND ')} ORDER BY created_at DESC, rowid DESC LIMIT ?`, [...params, limit]);
+};
 
 export const deleteMessageById = (id: string) => deleteMessagesWhere('id = ?', [id]);
 
-export const getChannelMessages = async (
-  channel_id: string,
-  limit: number = 25,
-  before?: MessagePageCursor
-): Promise<MessagePage> => {
-  const normalizedLimit = Math.max(1, Math.min(25, Math.floor(limit)));
+export const deleteMessagesByIds = (ids: string[]) => deleteMessagesWhere('id IN (SELECT value FROM json_each(?))', [JSON.stringify(ids)]);
 
-  const queryParams: Array<string | number> = [channel_id];
-  let whereCursorClause = '';
-  if (before) {
-    // If the message at the cursor is gone, repeat its second: clients skip what they already have.
-    whereCursorClause = `AND (created_at < ? OR (created_at = ?
-      AND rowid < COALESCE((SELECT rowid FROM messages WHERE id = ?), 9223372036854775807)))`;
-    queryParams.push(before.createdAt, before.createdAt, before.id);
-  }
-
-  queryParams.push(normalizedLimit + 1);
-
-  const messages = await dbAll<Omit<Message, 'reactions'>>(
-    `
-      SELECT *
-      FROM messages
-      WHERE channel_id = ?
-      ${whereCursorClause}
-      ORDER BY created_at DESC, rowid DESC
-      LIMIT ?
-    `,
-    queryParams
-  );
-
-  const hasMore = messages.length > normalizedLimit;
-  const pageMessages = hasMore ? messages.slice(0, normalizedLimit) : messages;
+/** Adds authors, reactions, quoted messages and link previews. Messages of authors that no longer exist are left out. */
+export const hydrateMessages = async (rows: MessageRow[], { embeds = true } = {}): Promise<MessageWithUserAndEmbedData[]> => {
+  if (!rows.length) return [];
   const avatarUrlCache: UserAvatarClientUrlCache = new Map();
-  const replyMap = await getMessageReplyReferences(pageMessages.map((message) => message.id), avatarUrlCache);
-  const messagesWithReactions = await enrichMessagesWithReactions(pageMessages);
+  const replyMap = await getMessageReplyReferences(rows.map((message) => message.id), avatarUrlCache);
+  const messagesWithReactions = await enrichMessagesWithReactions(rows);
   const persistedS3Config = await getPersistedS3ConfigForMessageSerialization();
-  
+
   const authorIds = [...new Set(messagesWithReactions.map(message => message.user_id))];
-  const authors = authorIds.length ? await dbAll<User>(
-    `SELECT ${userColumns} FROM users WHERE id IN (${authorIds.map(() => '?').join(',')})`, authorIds) : [];
+  const authors = await dbAll<User>(`SELECT ${userColumns} FROM users WHERE id IN (${authorIds.map(() => '?').join(',')})`, authorIds);
   const resolved = await Promise.all(authors.map(user => resolveUserAvatarForClientWithCache(user, persistedS3Config, avatarUrlCache)));
   const server = await getServer();
   // With roles, like live messages, so that names keep their colour after a reload.
   const hydrated: User[] = server ? await hydrateUsersWithServerRoles(server.id, resolved) : resolved;
   const users = new Map(hydrated.map(user => [user.id, user]));
   const access = await getAccess();
-  const messagesWithUsers: MessageWithUserAndEmbedData[] = await Promise.all(messagesWithReactions
+  return Promise.all(messagesWithReactions
     .filter(message => users.has(message.user_id))
     .map(message => withMessageEmbeds({ ...message, user: users.get(message.user_id)!, reply_to_message: replyMap[message.id] || null },
-      access.embedsLinksOf(users.get(message.user_id)!, channel_id))));
+      embeds && access.embedsLinksOf(users.get(message.user_id)!, message.channel_id))));
+};
 
-  return {
-    messages: messagesWithUsers.reverse(), // Return in chronological order
-    hasMore
-  };
+const cursorOf = (row: MessageRow | undefined): MessagePageCursor | null => row ? { createdAt: row.created_at, id: row.id } : null;
+
+/** Up to 25 messages next to the cursor and whether there are more, in the order they were sent. */
+const readPage = async (channelId: string, limit: number, cursor?: MessagePageCursor, newer = false) => {
+  const pageSize = Math.max(1, Math.min(25, Math.floor(limit)));
+  const params: Array<string | number> = [channelId];
+  let next = '';
+  if (cursor) {
+    // If the message at the cursor is gone, repeat its second: clients skip what they already have.
+    next = newer
+      ? 'AND created_at >= ? AND (created_at > ? OR rowid > COALESCE((SELECT rowid FROM messages WHERE id = ?), 0))'
+      : 'AND created_at <= ? AND (created_at < ? OR rowid < COALESCE((SELECT rowid FROM messages WHERE id = ?), 9223372036854775807))';
+    params.push(cursor.createdAt, cursor.createdAt, cursor.id);
+  }
+  const order = newer ? 'ASC' : 'DESC';
+  const rows = await dbAll<MessageRow>(
+    `SELECT * FROM messages WHERE channel_id = ? ${next} ORDER BY created_at ${order}, rowid ${order} LIMIT ?`, [...params, pageSize + 1]);
+  const page = rows.slice(0, pageSize);
+  return { rows: newer ? page : page.reverse(), more: rows.length > pageSize };
+};
+
+const toPage = async (rows: MessageRow[], hasMore: boolean): Promise<MessagePage> =>
+  ({ messages: await hydrateMessages(rows), hasMore, oldest: cursorOf(rows[0]), newest: cursorOf(rows.at(-1)) });
+
+export const getChannelMessages = async (
+  channel_id: string,
+  limit: number = 25,
+  before?: MessagePageCursor
+): Promise<MessagePage> => {
+  const { rows, more } = await readPage(channel_id, limit, before);
+  return toPage(rows, more);
+};
+
+/** What was sent after the cursor. `hasMore` is about even newer messages. */
+export const getChannelMessagesAfter = async (channelId: string, limit: number, after: MessagePageCursor): Promise<MessagePage> => {
+  const { rows, more } = await readPage(channelId, limit, after, true);
+  return toPage(rows, more);
+};
+
+/** A message with those before and after it, or null if the channel has no such message. */
+export const getChannelMessagesAround = async (
+  channelId: string, messageId: string, limit: number
+): Promise<(MessagePage & { hasNewer: boolean }) | null> => {
+  const target = await dbGet<MessageRow>('SELECT * FROM messages WHERE id = ? AND channel_id = ?', [messageId, channelId]);
+  if (!target) return null;
+  const cursor = cursorOf(target)!;
+  const older = await readPage(channelId, limit, cursor);
+  const newer = await readPage(channelId, limit, cursor, true);
+  return { ...await toPage([...older.rows, target, ...newer.rows], older.more), hasNewer: newer.more };
 };

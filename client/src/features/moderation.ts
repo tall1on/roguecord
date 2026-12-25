@@ -5,7 +5,6 @@ import { isBuiltInUser, useModerationStore } from '../stores/moderation'
 import { onServerEvent, onServerReset } from '../stores/serverEvents'
 import { openDialog } from '../ui/dialogs'
 import { addMenuSection, type MenuItem } from '../ui/menus'
-import { normalizeDisplayDate } from '../utils/chatViewCore'
 import MemberInfo from '../components/moderation/MemberInfo.vue'
 
 const RemoveMemberDialog = defineAsyncComponent(() => import('../components/dialogs/RemoveMemberDialog.vue'))
@@ -49,18 +48,6 @@ const renameInMessages = ({ id, username }: User) => {
   }
 }
 
-/** The server does not name every message that went with a member. */
-const forgetMessages = (payload: any) => {
-  const chat = useChatStore()
-  if (payload.deleteMode !== 'all' && payload.deleteMode !== 'hours') return
-  const since = payload.deleteMode === 'all' ? 0 : Date.now() - (Number(payload.deleteHours) || 1) * 3_600_000
-  for (const [channelId, messages] of Object.entries(chat.messages)) {
-    for (const message of messages) {
-      if (message.user_id === payload.userId && normalizeDisplayDate(message.created_at).getTime() >= since) chat.removeMessageFromChannel(channelId, message.id)
-    }
-  }
-}
-
 export const startModeration = () => {
   const chat = useChatStore()
   const moderation = useModerationStore()
@@ -71,7 +58,6 @@ export const startModeration = () => {
   onServerEvent('authenticated', () => { chat.requestModerationState() })
   onServerEvent('moderation_state', moderation.apply)
   onServerEvent('user_updated', ({ user }) => { if (user) renameInMessages(user) })
-  onServerEvent('member_removed', forgetMessages)
   onServerReset(moderation.reset)
 
   addMenuSection('member', {

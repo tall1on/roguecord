@@ -4,12 +4,17 @@ import { Users } from 'lucide-vue-next'
 import { useChatStore } from '../stores/chat'
 import RougeCordMark from '../components/branding/RougeCordMark.vue'
 import ChannelTopic from '../components/chat/ChannelTopic.vue'
+import ChannelHeaderActions from '../components/chat/ChannelHeaderActions.vue'
 import MessageComposer from '../components/chat/MessageComposer.vue'
 import MessageList from '../components/chat/MessageList.vue'
+import TypingIndicator from '../components/chat/TypingIndicator.vue'
 import PhoneBackButton from '../components/layout/PhoneBackButton.vue'
 import { usePhonePane } from '../composables/usePhonePane'
+import { editLastMessage, messagePanel, messageSelection } from '../ui/messageTools'
 
 const FolderView = defineAsyncComponent(() => import('../components/chat/FolderView.vue'))
+const MessagePanel = defineAsyncComponent(() => import('../components/chat/MessagePanel.vue'))
+const MessageSelectionBar = defineAsyncComponent(() => import('../components/chat/MessageSelectionBar.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
 const VoiceChannelPanel = defineAsyncComponent(() => import('../components/voice/VoiceChannelPanel.vue'))
 
@@ -34,6 +39,13 @@ const activeFolderChannel = computed(() => {
   const channels = chatStore.channels || []
   return channels.find(c => c.id === chatStore.activeMainPanel.channelId && c.type === 'folder') || null
 })
+
+/** Arrow up in the empty input edits the last own message. */
+const onComposerArrowUp = (event: KeyboardEvent) => {
+  const { target } = event
+  if (event.defaultPrevented || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return
+  if ((target instanceof HTMLTextAreaElement || (target instanceof HTMLInputElement && target.type === 'text')) && !target.value && editLastMessage()) event.preventDefault()
+}
 </script>
 
 <template>
@@ -49,11 +61,19 @@ const activeFolderChannel = computed(() => {
           </h2>
           <ChannelTopic :channel="activeTextChannel" />
         </div>
-        <button type="button" class="-mr-2 ml-auto grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-400 hover:text-white lg:hidden" title="Members" aria-label="Show members" @click="$emit('open-members')"><Users class="w-5 h-5" /></button>
+        <ChannelHeaderActions :channel-id="activeTextChannel.id" />
+        <button type="button" class="-mr-2 grid h-11 w-11 shrink-0 place-items-center rounded-xl text-zinc-400 hover:text-white lg:hidden" title="Members" aria-label="Show members" @click="$emit('open-members')"><Users class="w-5 h-5" /></button>
       </header>
 
-      <MessageList :channel="activeTextChannel" />
-      <MessageComposer :channel="activeTextChannel" />
+      <div class="relative flex min-h-0 flex-1">
+        <div class="flex min-w-0 flex-1 flex-col">
+          <MessageList :channel="activeTextChannel" />
+          <TypingIndicator :channel-id="activeTextChannel.id" />
+          <MessageSelectionBar v-if="messageSelection" :channel-id="activeTextChannel.id" />
+          <MessageComposer v-else :channel="activeTextChannel" data-message-composer @keydown.up="onComposerArrowUp" />
+        </div>
+        <MessagePanel v-if="messagePanel" :channel="activeTextChannel" />
+      </div>
     </template>
 
     <FolderView v-else-if="activeFolderChannel" :channel="activeFolderChannel" @open-members="$emit('open-members')" />

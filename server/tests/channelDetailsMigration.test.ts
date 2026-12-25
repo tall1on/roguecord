@@ -12,7 +12,7 @@ test('channels of an existing server get no topic and no slowmode', async (t) =>
   const client = new PrismaClient({ datasourceUrl: `${databaseUrl(file)}?connection_limit=1` });
   t.after(async () => {
     await client.$disconnect();
-    rmSync(directory, { recursive: true, force: true });
+    rmSync(directory, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   });
   await initializeDatabase(file, client);
   // As it was before the migration.

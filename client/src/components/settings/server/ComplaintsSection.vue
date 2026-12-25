@@ -5,6 +5,7 @@ import { usePhonePane } from '../../../composables/usePhonePane'
 import { getModerationItems } from '../../../features/moderation'
 import { useChatStore } from '../../../stores/chat'
 import { useModerationStore } from '../../../stores/moderation'
+import { jumpToMessage } from '../../../ui/messageNavigation'
 import { serverSettingsSection } from '../../../ui/settings'
 import { formatMoment } from '../../../utils/dateText'
 import PagedList from './PagedList.vue'
@@ -51,10 +52,9 @@ const close = (complaint: Complaint, status: 'resolved' | 'dismissed') => attemp
     message?.type === 'complaint_closed' && message.payload?.complaint_id === complaint.id ? true : null))
 
 const showMessage = (complaint: Complaint) => attempt(complaint, async () => {
-  const { openMessage } = await import('../../../utils/openMessage')
   serverSettingsSection.value = null
   openContent()
-  if (!await openMessage(complaint.message!.channel_id, complaint.message!.id)) window.alert('The message is gone or too far back to show it.')
+  await jumpToMessage(complaint.message!.channel_id, complaint.message!.id)
 })
 
 const itemsFor = (complaint: Complaint) => {

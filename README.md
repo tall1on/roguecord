@@ -80,7 +80,9 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 | Realtime messaging | Live send/receive over WebSocket with per-channel history loading. |
 | Replies | Messages can reply to an earlier message in the same channel; reply context (author + attachments) is included in the broadcast. |
 | Message reactions | Toggle emoji reactions with aggregated reaction summaries (Twemoji picker on the client). |
-| Message deletion | Authors can delete their own messages; the `manage_messages` permission allows deleting others'. |
+| Editing, deleting &amp; pinning | Authors edit (also with arrow-up in the empty input) and delete their own messages. With `manage_messages`: delete messages of others, one by one, as a selection, or the last ones / all of one member in a channel, and pin up to 50 messages per channel. |
+| Search &amp; history | Full-text search (SQLite FTS5) over all channels a member can read, with filters for member, channel, date, links, files and images. Search results, pins and replies jump to the message, and the history loads in both directions from there. |
+| Typing indicator | Shows who is writing in the open channel. |
 | File attachments | Chunked uploads (begin/chunk/complete/abort) plus inline base64 attachments on messages, with size limits; stored locally or in S3. |
 | Link &amp; media embeds | Outgoing messages are enriched with link previews (title, description, author, image/video media). |
 | Channels &amp; categories | Create/edit/delete/reorder channels and categories (name, topic, feed URL, category), slowmode per channel (5 seconds to 6 hours, `bypass_slowmode` exempts), with a default category + channel bootstrapped on first run. Channel types include text, voice, folder, and RSS. |

@@ -1,7 +1,7 @@
 import crypto from 'node:crypto';
 import { invalidateAccess, type MemberTimeout } from '../access';
 import { db } from '../db';
-import { deleteMessagesWhere } from './messages';
+import { deleteMessagesByIds } from './messages';
 import { dbAll, dbGet, dbRun } from './store';
 import { activeBan, shownName } from './users';
 
@@ -48,13 +48,19 @@ export interface BanWithNames extends BanRule {
 }
 
 
+/** Returns the files that belonged to the messages, and which messages went in which channel. */
 export const deleteMessagesByUser = async (userId: string, mode: MessageDeleteMode, hours?: number) => {
-  if (mode === 'all') return deleteMessagesWhere('user_id = ?', [userId]);
-  if (mode === 'hours') {
-    const normalizedHours = Math.max(1, Math.floor(hours || 0));
-    return deleteMessagesWhere("user_id = ? AND created_at >= datetime('now', ?)", [userId, `-${normalizedHours} hours`]);
+  const byChannel = new Map<string, string[]>();
+  if (mode === 'none') return { files: [], byChannel };
+  const since = mode === 'hours' ? [`-${Math.max(1, Math.floor(hours || 0))} hours`] : [];
+  const messages = await dbAll<{ id: string; channel_id: string }>(
+    `SELECT id, channel_id FROM messages WHERE user_id = ?${since.length ? " AND created_at >= datetime('now', ?)" : ''}`, [userId, ...since]);
+  for (const { id, channel_id } of messages) {
+    const ids = byChannel.get(channel_id);
+    if (ids) ids.push(id);
+    else byChannel.set(channel_id, [id]);
   }
-  return [];
+  return { files: await deleteMessagesByIds(messages.map(({ id }) => id)), byChannel };
 };
 
 export const createModerationAction = async (input: {
