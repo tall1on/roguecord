@@ -3,23 +3,26 @@ import { connectionManager, type ClientConnection } from './connectionManager';
 import { driveParticipants } from './drive';
 import { auditLogHandlers } from './features/auditLog';
 import { authHandlers } from './features/auth';
+import { channelDetailHandlers } from './features/channelDetails';
 import { channelHandlers } from './features/channels';
 import { complaintHandlers } from './features/complaints';
-import { channelDetailHandlers } from './features/channelDetails';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
+import { inviteHandlers } from './features/invites';
+import { mentionHandlers } from './features/mentions';
 import { messageCleanupHandlers } from './features/messageCleanup';
 import { messageEditingHandlers } from './features/messageEditing';
 import { messagePinHandlers } from './features/messagePins';
-import { mentionHandlers } from './features/mentions';
 import { messageHandlers } from './features/messages';
 import { messageSearchHandlers } from './features/messageSearch';
 import { moderationHandlers } from './features/moderation';
 import { moderationSyncHandlers } from './features/moderationSync';
 import { nicknameHandlers } from './features/nicknames';
+import { notificationHandlers } from './features/notifications';
 import { overrideHandlers } from './features/overrides';
 import { permissionInsightHandlers } from './features/permissionInsight';
+import { privilegeKeyHandlers } from './features/privilegeKeys';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
@@ -48,10 +51,13 @@ const registry = createRegistry(
   messageCleanupHandlers,
   messageEditingHandlers,
   mentionHandlers,
+  inviteHandlers,
   messageHandlers,
   messagePinHandlers,
   messageSearchHandlers,
   moderationHandlers,
+  notificationHandlers,
+  privilegeKeyHandlers,
   moderationSyncHandlers,
   nicknameHandlers,
   overrideHandlers,

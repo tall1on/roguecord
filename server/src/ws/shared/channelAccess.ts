@@ -3,6 +3,7 @@ import { currentAccess, getAccess, type AccessSnapshot } from '../../access';
 import type { Channel } from '../../models';
 import type { ServerPermission } from '../../permissions';
 import { connectionManager, type ClientConnection } from '../connectionManager';
+import { replyError as sendError } from './reply';
 import { slowmodeProblem, slowmodeRemaining } from './slowmode';
 
 function deliver(access: AccessSnapshot, channelId: string, data: string) {
@@ -29,7 +30,7 @@ export function broadcastToChannel(channelId: string, message: object): Promise<
   return turn;
 }
 
-export const sendError = (client: ClientConnection, message: string) => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
+export { sendError };
 
 export const canInChannel = async (userId: string | undefined, channelId: string, permission: ServerPermission): Promise<boolean> =>
   (await getAccess()).can(userId, channelId, permission);

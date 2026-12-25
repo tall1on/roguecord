@@ -1,9 +1,12 @@
 import { startChannels } from './channels'
+import { startJoining } from './joining'
+import { startKeybinds } from './keybinds'
 import { startMembers } from './members'
 import { startMentions } from './mentions'
 import { startMessages } from './messages'
 import { startModeration } from './moderation'
 import { startPermissions } from './permissions'
+import { startNotifications } from './notifications'
 import { startVoice } from './voice'
 
 let started = false
@@ -22,4 +25,7 @@ export const startFeatures = () => {
   startModeration()
   startPermissions()
   startMentions()
+  startNotifications()
+  startJoining()
+  startKeybinds()
 }

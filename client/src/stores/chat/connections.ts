@@ -1,6 +1,7 @@
 import { ref, type Ref } from 'vue';
 import { forgetServerAddress } from '../../utils/knownServers';
 import { cacheServerIcon, getCachedServerIcon, removeCachedServerIcon } from '../../utils/serverIconCache';
+import { parseServerInput } from '../../utils/inviteLink';
 import { normalizeServerAddress } from '../../utils/wsMessageCore';
 import type { SavedConnection, Server } from './types';
 
@@ -9,12 +10,13 @@ type ConnectionsContext = {
   lastError: Ref<string | null>;
   connect: (address: string) => void;
   disconnect: () => void;
+  useInvite: (address: string, code: string) => void;
   leaveInbox: (address: string) => void;
   resolveConnectedServerBaseUrl: (wsAddress?: string | null) => string;
 };
 
 /** The list of servers on the left, with their names and icons. */
-export const useSavedConnections = ({ server, lastError, connect, disconnect, leaveInbox, resolveConnectedServerBaseUrl }: ConnectionsContext) => {
+export const useSavedConnections = ({ server, lastError, connect, disconnect, useInvite, leaveInbox, resolveConnectedServerBaseUrl }: ConnectionsContext) => {
   const DEFAULT_NEW_USER_SERVER_ADDRESS = 'wss://rc1.exatek.de:1337';
 
   const seedDefaultSavedConnections = (): SavedConnection[] => {
@@ -165,8 +167,10 @@ export const useSavedConnections = ({ server, lastError, connect, disconnect, le
     });
   };
 
-  const addServerConnection = async (address: string) => {
+  /** Takes an address or an invite link. */
+  const addServerConnection = async (input: string) => {
     lastError.value = null;
+    const { address, code } = parseServerInput(input);
     const wsUrl = normalizeServerAddress(address);
     if (!wsUrl) {
       lastError.value = 'WebSocket address is required';
@@ -176,6 +180,7 @@ export const useSavedConnections = ({ server, lastError, connect, disconnect, le
     try {
       await validateServerConnection(wsUrl);
       const connection = addSavedConnection(wsUrl);
+      if (code) useInvite(connection.address, code);
       connect(connection.address);
       return true;
     } catch (error) {

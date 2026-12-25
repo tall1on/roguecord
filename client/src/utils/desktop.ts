@@ -14,6 +14,9 @@ async function call<T>(command: string, args?: Record<string, unknown>): Promise
 /** Keeps the desktop app from restarting for an update, for example during a call. */
 export const setDesktopBusy = (busy: boolean) => call<void>('set_busy', { busy })
 
+/** Brings the window back from the tray. */
+export const showDesktopWindow = () => call<void>('show_window')
+
 /** Null where the app cannot start with the system. */
 export const getAutostart = () => call<boolean>('get_autostart')
 export const setAutostart = async (enabled: boolean) => {

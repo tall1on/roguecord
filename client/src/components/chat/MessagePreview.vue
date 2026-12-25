@@ -4,6 +4,7 @@ import { Paperclip } from 'lucide-vue-next'
 import type { Message } from '../../stores/chat'
 import { formatDateDivider, formatTime, getReplyPreviewText, type ChatViewMessageEntry } from '../../utils/chatViewCore'
 import { useMessageTextStore } from '../../stores/messageText'
+import { getHour12 } from '../../utils/timeFormat'
 import AppAvatar from '../common/AppAvatar.vue'
 import MessageText from './MessageText.vue'
 
@@ -12,7 +13,7 @@ const emit = defineEmits<{ open: [] }>()
 defineSlots<{ default?(): unknown }>()
 
 const messageText = useMessageTextStore()
-const date = computed(() => props.message ? `${formatDateDivider(props.message.created_at)}, ${formatTime(props.message.created_at)}` : props.entry.timeLabel)
+const date = computed(() => props.message ? `${formatDateDivider(props.message.created_at)}, ${formatTime(props.message.created_at, getHour12())}` : props.entry.timeLabel)
 const files = computed(() => props.entry.attachments.map((attachment) => attachment.displayLabel).join(', '))
 /** What can be clicked in the text stays usable. */
 const open = (event: MouseEvent) => { if (!(event.target as Element).closest('a, button, [role="button"], .msg-spoiler')) emit('open') }
@@ -27,7 +28,7 @@ const open = (event: MouseEvent) => { if (!(event.target as Element).closest('a,
         wrapper-class="w-6 h-6 text-[10px] rounded-full bg-indigo-500/20 text-indigo-200 shrink-0 flex items-center justify-center font-bold"
         image-class="w-full h-full object-cover rounded-full"
       />
-      <span class="min-w-0 truncate text-[13px] font-semibold" :style="{ color: entry.roleColor || '#e4e4e7' }">{{ entry.authorUsername }}</span>
+      <span class="role-color min-w-0 truncate text-[13px] font-semibold" :style="{ color: entry.roleColor || 'var(--color-zinc-200)' }">{{ entry.authorUsername }}</span>
       <span class="ml-auto shrink-0 text-[10px] font-medium text-zinc-500">{{ date }}</span>
     </div>
     <MessageText v-if="entry.contentHtml !== null" class="message-preview-text mt-1.5 line-clamp-5" :html="entry.contentHtml" />

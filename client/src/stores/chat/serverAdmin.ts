@@ -343,10 +343,6 @@ export const useServerAdmin = ({ server, serverRoles, lastError, send, applyServ
     return changedRoles.length;
   };
 
-  const submitAdminKey = (key: string) => {
-    send('submit_admin_key', { key });
-  };
-
   type RemovalOptions = { reason?: string; deleteMode?: ModerationDeleteMode; deleteHours?: number };
 
   /** Resolves when the member is gone, and rejects with what the server says against it. */
@@ -409,7 +405,6 @@ export const useServerAdmin = ({ server, serverRoles, lastError, send, applyServ
     reorderServerRoles,
     assignMemberRoles,
     updateServerRoles,
-    submitAdminKey,
     kickMember,
     banMember,
     resetServerAdmin,

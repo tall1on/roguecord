@@ -19,6 +19,27 @@ export const userSettingsSections: UserSettingsSection[] = [
     component: defineAsyncComponent(() => import('./user/GeneralSection.vue'))
   },
   {
+    id: 'appearance',
+    label: 'Appearance',
+    title: 'Appearance',
+    description: 'Theme, colours, text size and how messages look.',
+    component: defineAsyncComponent(() => import('./user/AppearanceSection.vue'))
+  },
+  {
+    id: 'notifications',
+    label: 'Notifications',
+    title: 'Notifications',
+    description: 'What you hear and see when somebody writes.',
+    component: defineAsyncComponent(() => import('./user/NotificationsSection.vue'))
+  },
+  {
+    id: 'keybinds',
+    label: 'Keybinds',
+    title: 'Keybinds',
+    description: 'Click on a key to change it.',
+    component: defineAsyncComponent(() => import('./user/KeybindsSection.vue'))
+  },
+  {
     id: 'audio',
     label: 'Audio & Voice',
     title: 'Audio & Voice',

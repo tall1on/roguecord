@@ -38,6 +38,12 @@ const SENTENCES: Record<string, string> = {
   'voice.disconnect': 'disconnected {target} from voice',
   'server.update': 'changed the server settings',
   'server.storage': 'changed the storage settings',
+  'server.join_settings': 'changed who can join',
+  'invite.create': 'created an invite',
+  'invite.revoke': 'revoked an invite',
+  'invite.use': 'joined with an invite',
+  'key.create': 'created a privilege key',
+  'key.revoke': 'revoked a privilege key',
   'key.use': 'used a privilege key'
 }
 

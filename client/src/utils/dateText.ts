@@ -1,7 +1,9 @@
+import { formatClock } from './timeFormat'
+
 /** A point in time in the format of the reader: only the time when it is today. */
 export const formatMoment = (ms: number, now = Date.now()): string => {
   const date = new Date(ms)
-  const time = date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  const time = formatClock(date)
   if (date.toDateString() === new Date(now).toDateString()) return time
   const sameYear = date.getFullYear() === new Date(now).getFullYear()
   return `${date.toLocaleDateString([], { day: 'numeric', month: 'short', ...(sameYear ? {} : { year: 'numeric' }) })}, ${time}`

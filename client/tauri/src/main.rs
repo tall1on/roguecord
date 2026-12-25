@@ -44,12 +44,18 @@ fn main() {
 
     let start_minimized = env::args().any(|arg| arg == START_MINIMIZED_ARG);
 
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // WebView2 has notifications of its own, with clicks. This plugin would replace them.
+    #[cfg(not(windows))]
+    let builder = builder.plugin(tauri_plugin_notification::init());
+
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             identity_vault::read_identity_vault,
             identity_vault::write_identity_vault,
             identity_vault::replace_identity_vault,
             set_busy,
+            show_window,
             get_autostart,
             set_autostart,
             open_twitch_player,
@@ -62,6 +68,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_global_shortcut::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
             Some(vec![START_MINIMIZED_ARG]),
@@ -69,7 +76,7 @@ fn main() {
         .setup(move |app| {
             #[cfg(windows)]
             if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                register_media_permissions(&window)?;
+                register_permissions(&window)?;
             }
             let tray_available = match setup_tray(app) {
                 Ok(()) => {
@@ -111,6 +118,14 @@ fn main() {
 fn set_busy(window: tauri::WebviewWindow, busy: bool) {
     if window.label() == MAIN_WINDOW_LABEL {
         BUSY.store(busy, Ordering::SeqCst);
+    }
+}
+
+/// For a click on a notification while the window is in the tray.
+#[tauri::command]
+fn show_window(window: tauri::WebviewWindow) {
+    if window.label() == MAIN_WINDOW_LABEL {
+        show_main_window(window.app_handle());
     }
 }
 
@@ -176,12 +191,13 @@ async fn open_twitch_player(window: tauri::WebviewWindow, src: String) -> Result
 }
 
 #[cfg(windows)]
-fn register_media_permissions(window: &tauri::WebviewWindow) -> tauri::Result<()> {
+fn register_permissions(window: &tauri::WebviewWindow) -> tauri::Result<()> {
     use webview2_com::{
         take_pwstr,
         Microsoft::Web::WebView2::Win32::{
             ICoreWebView2PermissionRequestedEventArgs3, COREWEBVIEW2_PERMISSION_KIND_CAMERA,
-            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_STATE_ALLOW,
+            COREWEBVIEW2_PERMISSION_KIND_MICROPHONE, COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS,
+            COREWEBVIEW2_PERMISSION_STATE_ALLOW,
         },
         PermissionRequestedEventHandler,
     };
@@ -203,6 +219,7 @@ fn register_media_permissions(window: &tauri::WebviewWindow) -> tauri::Result<()
             request.PermissionKind(&mut kind)?;
             if kind != COREWEBVIEW2_PERMISSION_KIND_MICROPHONE
                 && kind != COREWEBVIEW2_PERMISSION_KIND_CAMERA
+                && kind != COREWEBVIEW2_PERMISSION_KIND_NOTIFICATIONS
             {
                 return Ok(());
             }

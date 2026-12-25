@@ -28,7 +28,7 @@ const renderLink = ({ url, label }: Extract<TextNode, { type: 'link' }>, context
 
 const renderPill = (label: string, color: string | null | undefined, attributes = ''): string => {
   const style = color && COLOR.test(color) ? ` style="color:${color};background-color:${color}26"` : ''
-  return `<span class="msg-mention"${style}${attributes}>${escapeHtml(label)}</span>`
+  return `<span class="msg-mention${style && ' role-color'}"${style}${attributes}>${escapeHtml(label)}</span>`
 }
 const button = (name: string, id: string) => ` role="button" tabindex="0" data-${name}="${escapeHtml(id)}"`
 

@@ -9,6 +9,7 @@ import {
   type ChatViewMessagesInput
 } from '../utils/chatViewCore'
 import { computeMessagesViewInWorker, isChatViewWorkerAvailable } from '../utils/chatViewWorkerClient'
+import { getHour12 } from '../utils/timeFormat'
 
 /**
  * Messages prepared for display, in the worker if there is one. Until it is done, the previous entries stay.
@@ -33,6 +34,7 @@ export const useMessageEntries = (listId: () => string, messages: () => readonly
     channelId: listId(),
     messages: messages().map((message) => toChatViewMessage(message)),
     now: now(),
+    hour12: getHour12(),
     embedParentHost: window.location.hostname,
     currentUserId: chat.currentUser?.id || null,
     currentUserRoleIds: [...chat.currentUser?.role_ids ?? []],

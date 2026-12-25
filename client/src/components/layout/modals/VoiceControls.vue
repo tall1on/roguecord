@@ -2,6 +2,7 @@
 import { computed, onBeforeUnmount, onDeactivated, ref, shallowRef, watch } from 'vue'
 import { useWebRtcStore } from '../../../stores/webrtc'
 import { preset, profiles, type Profile } from '../../../audio/voiceSettings'
+import KeybindInput from '../../access/KeybindInput.vue'
 import type { Meter } from '../../../audio/AudioProcessingPipeline'
 
 const store = useWebRtcStore()
@@ -107,13 +108,10 @@ async function play(url: string) {
         <option>Open</option><option v-if="voice.profile !== 'Studio'">Voice activity</option><option>Push to talk</option>
       </select>
     </label>
-    <label v-if="voice.mode === 'Push to talk'" class="flex items-center justify-between gap-3 text-xs">
-      Hold while RogueCord is focused, outside text fields. {{ store.talking ? 'Talking' : '' }}
-      <select v-model="voice.key" aria-label="Talk key" class="rounded bg-zinc-950 p-2">
-        <option v-for="key in 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'" :key="key" :value="'Key' + key">{{ key }}</option>
-        <option>Space</option><option value="ControlRight">Right Ctrl</option><option value="AltRight">Right Alt</option>
-      </select>
-    </label>
+    <div v-if="voice.mode === 'Push to talk'" class="flex items-center justify-between gap-3 text-xs">
+      <span>Hold to talk. Settings, Keybinds has more about when the key works. {{ store.talking ? 'Talking' : '' }}</span>
+      <KeybindInput v-model="voice.key" label="Push to talk" hold />
+    </div>
     <div class="space-y-3 rounded-lg bg-zinc-950 p-3 font-mono text-xs">
       <div v-for="key in (['input','output'] as const)" :key="key" class="flex items-center gap-3">
         <span class="w-12 uppercase">{{ key }}</span>

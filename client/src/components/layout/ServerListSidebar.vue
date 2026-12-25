@@ -1,7 +1,8 @@
 <script setup lang="ts">
-import { Mail, Plus } from 'lucide-vue-next'
+import { Mail, Plus, Search } from 'lucide-vue-next'
 import { computed, reactive } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
+import { toggleQuickSwitcher } from '../../features/keybinds'
 import { useChatStore } from '../../stores/chat'
 import { useUnreadMentionsStore } from '../../stores/unreadMentions'
 import RougeCordMark from '../branding/RougeCordMark.vue'
@@ -79,6 +80,9 @@ const handleServerListOpened = () => {
       <Mail :size="22" />
       <span v-if="unread" class="absolute -right-1 -top-1 rounded-full bg-indigo-500 text-white text-xs px-1.5">{{ unread }}</span>
     </RouterLink>
+    <button type="button" class="grid place-items-center w-12 h-12 shrink-0 rounded-2xl bg-zinc-900 text-indigo-300 hover:bg-indigo-600 hover:text-white" title="Go to a channel, person or server" aria-label="Quick switcher" @click="toggleQuickSwitcher">
+      <Search :size="20" />
+    </button>
     <div class="w-8 h-[2px] shrink-0 bg-white/10 rounded-full my-1"></div>
 
     <button

@@ -3,6 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { Folder, Upload, Users } from 'lucide-vue-next'
 import { useChatStore, type Channel } from '../../stores/chat'
 import { formatFileSize, formatTime, getFolderFileIconClass } from '../../utils/chatViewCore'
+import { getHour12 } from '../../utils/timeFormat'
 import { getFileIcon } from '../../utils/fileIcons'
 import PhoneBackButton from '../layout/PhoneBackButton.vue'
 import ChannelTopic from './ChannelTopic.vue'
@@ -151,7 +152,7 @@ watch(
               <span>•</span>
               <span>{{ file.uploader_username || 'Unknown uploader' }}</span>
               <span>•</span>
-              <span>{{ formatTime(file.created_at) }}</span>
+              <span>{{ formatTime(file.created_at, getHour12()) }}</span>
             </div>
           </div>
         </div>
@@ -191,7 +192,7 @@ watch(
           </div>
           <div class="w-full">
             <p class="w-full truncate text-[13px] text-zinc-200 font-bold px-1 group-hover:text-white transition-colors" :title="file.original_name">{{ file.original_name }}</p>
-            <p class="w-full text-[11px] font-medium text-zinc-500 mt-1 truncate px-1" :title="`${file.uploader_username || 'Unknown uploader'} • ${formatTime(file.created_at)}`">
+            <p class="w-full text-[11px] font-medium text-zinc-500 mt-1 truncate px-1" :title="`${file.uploader_username || 'Unknown uploader'} • ${formatTime(file.created_at, getHour12())}`">
               {{ formatFileSize(file.size_bytes) }}
             </p>
           </div>

@@ -17,8 +17,13 @@ tauri-plugin-opener = "2"
 tauri-plugin-updater = "2"
 tauri-plugin-autostart = "2"
 tauri-plugin-single-instance = "2"
+tauri-plugin-global-shortcut = "2"
 serde_json = "1"
 tempfile = "3"
+
+# Windows shows the notifications of the web view itself.
+[target.'cfg(not(windows))'.dependencies]
+tauri-plugin-notification = "2"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "0.39"

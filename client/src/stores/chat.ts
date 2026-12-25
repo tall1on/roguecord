@@ -25,6 +25,7 @@ import {
 import { parseWsMessageInWorker } from '../utils/wsMessageWorkerClient';
 import { useSavedConnections } from './chat/connections';
 import { useFolders } from './chat/folders';
+import { useJoining } from './chat/joining';
 import { useMembers } from './chat/members';
 import { useMessages } from './chat/messages';
 import { useLocalProfile } from './chat/profile';
@@ -37,12 +38,11 @@ import type {
 import { useUploads } from './chat/uploads';
 import { useInbox } from './inbox';
 import { emitServerEvent, emitServerReset } from './serverEvents';
-import { useWebRtcStore } from './webrtc';
+import { useNotificationsStore } from './notifications';
 
 export type { ServerPermission } from '../utils/serverPermissions';
 export type * from './chat/types';
 
-const NEW_NOTIFICATION_SOUND_DEBOUNCE_MS = 1000;
 const PING_INTERVAL_MS = 25000;
 const PONG_TIMEOUT_MS = 20000;
 
@@ -65,7 +65,6 @@ const compareChannels = (a: Channel, b: Channel) => {
 };
 
 export const useChatStore = defineStore('chat', () => {
-  let lastNewNotificationSoundAt = 0;
   const ws = ref<WebSocket | null>(null);
   const isConnected = ref(false);
   const lastDisconnectWasIntentional = ref(false);
@@ -118,22 +117,8 @@ export const useChatStore = defineStore('chat', () => {
     messageListeners.value = messageListeners.value.filter(l => l !== listener);
   };
 
-  const playNewMessageNotificationSound = () => {
-    const webRtcStore = useWebRtcStore();
-    if (webRtcStore.isDeafened) {
-      return;
-    }
-
-    const now = Date.now();
-    if (now - lastNewNotificationSoundAt < NEW_NOTIFICATION_SOUND_DEBOUNCE_MS) {
-      return;
-    }
-    lastNewNotificationSoundAt = now;
-
-    const audio = new Audio('/wav/new_notification.mp3');
-    audio.volume = 0.7;
-    void audio.play().catch(() => {});
-  };
+  // The other store needs this one, so it can only be asked for later.
+  const playNewMessageNotificationSound = (message: Message) => useNotificationsStore().notifyMessage(message);
 
   const createWsMessageNormalizationContext = (): WsMessageNormalizationContext => ({
     currentUserId: currentUser.value?.id ?? null,
@@ -170,9 +155,18 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const { prepareAuthentication, inboxKeys, ...identity } = useIdentityVault();
-  const inbox = useInbox(identity.identityInfo, inboxKeys, ws, playNewMessageNotificationSound);
+  const inbox = useInbox(identity.identityInfo, inboxKeys, ws, () => useNotificationsStore().notifyPrivateMessage());
   const pendingAuth = new WeakMap<WebSocket, Awaited<ReturnType<typeof prepareAuthentication>>>();
 
+  const {
+    handlers: joinHandlers, setJoinCredentials, getJoinCredentials, finishJoining, closeJoinRequest, ...joining
+  } = useJoining({
+    isConnecting,
+    isAuthPending,
+    getAddress: () => connectedUrl,
+    signIn: () => { if (isSocketOpen()) void authenticate(profile.localUsername.value ?? ''); },
+    disconnect: () => disconnect()
+  });
   const {
     activeConnectionId, savedConnections, getActiveConnectionAddress, applyServerState, removeCurrentServerAndFallback, ...connections
   } = useSavedConnections({
@@ -180,6 +174,7 @@ export const useChatStore = defineStore('chat', () => {
     lastError,
     connect: (address) => connect(address),
     disconnect: () => disconnect(),
+    useInvite: (address, code) => setJoinCredentials(address, { code }),
     leaveInbox: (address) => inbox.leave(address),
     resolveConnectedServerBaseUrl
   });
@@ -230,7 +225,8 @@ export const useChatStore = defineStore('chat', () => {
   });
 
   const handlers: MessageHandlers = {
-    ...roleHandlers, ...memberHandlers, ...messageHandlers, ...folderHandlers, ...adminHandlers,
+    ...roleHandlers, ...memberHandlers, ...messageHandlers, ...folderHandlers, ...adminHandlers, ...joinHandlers,
+    channels_marked_read: ({ channel_ids }: { channel_ids: string[] }) => channel_ids.forEach(clearChannelUnread),
     channel_permissions: (payload) => {
       applyChannelPermissions(payload);
       showHistoryWhenAllowed();
@@ -571,6 +567,7 @@ export const useChatStore = defineStore('chat', () => {
     currentUser.value = null;
     server.value = null;
     resetServerAdmin();
+    closeJoinRequest();
     emitServerReset();
   };
 
@@ -614,6 +611,7 @@ export const useChatStore = defineStore('chat', () => {
         inbox.registered(payload.id);
         break;
       case 'authenticated':
+        finishJoining();
         if (payload.inbox === 1) inbox.register();
         isConnecting.value = false;
         isAuthPending.value = false;
@@ -814,7 +812,9 @@ export const useChatStore = defineStore('chat', () => {
         avatarUrl: authAvatarUrl,
         driverAvatarUrl: authDriverAvatarUrl,
         statusEmoji: profile.localStatusEmoji.value,
-        statusText: profile.localStatusText.value
+        statusText: profile.localStatusText.value,
+        // Always there: it tells the server that this app can ask for an invite or a password.
+        join: getJoinCredentials()
       });
       if (!ws.value || ws.value.readyState !== WebSocket.OPEN || !isConnected.value) {
         throw new Error('WebSocket is not connected during authentication request');
@@ -859,6 +859,10 @@ export const useChatStore = defineStore('chat', () => {
     activateChannel(channel && (channel.type === 'text' || channel.type === 'rss') ? channel : null);
   };
 
+  /** Whether the member has the messages of this channel in front of them. */
+  const isReadingChannel = (channelId: string) => !inboxOpen && activeMainPanel.value.type === 'text'
+    && activeMainPanel.value.channelId === channelId && !document.hidden && document.hasFocus();
+
   const setActiveVoicePanel = (channel_id: string) => {
     activeMainPanel.value = { type: 'voice', channelId: channel_id };
   };
@@ -886,6 +890,7 @@ export const useChatStore = defineStore('chat', () => {
     savedConnections,
     activeConnectionId,
     ...identity,
+    ...joining,
     ...connections,
     ...profile,
     ...roles,
@@ -921,6 +926,7 @@ export const useChatStore = defineStore('chat', () => {
     clearError,
     clearModerationNotice,
     setActiveChannel,
+    isReadingChannel,
     setActiveVoicePanel,
     send,
     sendRaw,

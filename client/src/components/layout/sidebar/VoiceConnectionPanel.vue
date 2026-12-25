@@ -4,6 +4,7 @@ import { Activity, Camera, CameraOff, Car, LocateFixed, MonitorUp, PhoneOff, Rot
 import { useChatStore } from '../../../stores/chat'
 import { useDriveStore } from '../../../stores/drive'
 import { useWebRtcStore } from '../../../stores/webrtc'
+import { formatBinding } from '../../../utils/keybinds'
 import { canShareScreen } from '../../../utils/screenShare'
 
 /** Shown while the member is in a call. */
@@ -88,7 +89,7 @@ onUnmounted(() => document.removeEventListener('click', closeStatsFromOutside))
 
     <div v-if="webrtcStore.micWarning" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ webrtcStore.micWarning }}</div>
     <div v-if="webrtcStore.voiceSettings.mode === 'Push to talk' && !webrtcStore.isMuted && !webrtcStore.isDeafened" class="px-3 py-1 text-xs text-zinc-300">
-      {{ webrtcStore.talking ? 'Talking' : `Hold ${webrtcStore.voiceSettings.key.replace(/^Key/, '')} to talk` }}
+      {{ webrtcStore.talking ? 'Talking' : `Hold ${formatBinding(webrtcStore.voiceSettings.key)} to talk` }}
     </div>
     <div v-if="webrtcStore.screenShareError" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ webrtcStore.screenShareError }}</div>
     <div v-if="!webrtcStore.isDriveChannel && webrtcStore.cameraShareError" class="voice-error px-3 py-1 text-[11px] leading-4 text-amber-300 bg-amber-950/30 border-b border-amber-700/40" role="alert">{{ webrtcStore.cameraShareError }}</div>

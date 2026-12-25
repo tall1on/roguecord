@@ -139,7 +139,7 @@ useSearchHighlight(list, '.message-preview-text', () => search.filters.query, ()
 
 <style>
 ::highlight(message-search) {
-  background-color: rgb(99 102 241 / 0.45);
+  background-color: color-mix(in srgb, var(--color-indigo-500) 45%, transparent);
   color: white;
 }
 </style>

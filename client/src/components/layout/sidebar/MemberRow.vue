@@ -28,7 +28,7 @@ const timeoutLabel = computed(() => {
       <div class="absolute bottom-0 right-0 w-3 h-3 rounded-full border-2 border-zinc-950 group-hover:border-zinc-900 transition-colors" :class="view.presenceColorClass"></div>
     </AppAvatar>
     <div class="flex-1 min-w-0">
-      <div class="text-[13px] truncate transition-colors" :class="offline ? 'font-medium group-hover:text-zinc-300' : 'font-semibold group-hover:text-white'" :style="{ color: offline ? view.offlineColor : view.onlineColor }">{{ user.username }}</div>
+      <div class="role-color text-[13px] truncate transition-colors" :class="offline ? 'font-medium group-hover:text-zinc-300' : 'font-semibold group-hover:text-white'" :style="{ color: offline ? view.offlineColor : view.onlineColor }">{{ user.username }}</div>
       <div v-if="view.statusLine" v-twemoji="view.statusLine" class="text-[11px] truncate mt-0.5 transition-colors" :class="offline ? 'text-zinc-600 group-hover:text-zinc-500' : 'text-zinc-500 group-hover:text-zinc-400'"></div>
     </div>
     <span v-if="timeoutLabel" class="ml-2 shrink-0 text-amber-300" role="img" :aria-label="timeoutLabel" :title="timeoutLabel"><Clock class="h-4 w-4" /></span>

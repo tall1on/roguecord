@@ -86,12 +86,12 @@ test('previews are only for links that show', () => {
 })
 
 test('mentions show names, and only what the server allowed', () => {
-  assert.match(render('<@u1>'), /<span class="msg-mention" style="color:#ff0000;background-color:#ff000026" role="button" tabindex="0" data-user="u1">@Anna<\/span>/)
+  assert.match(render('<@u1>'), /<span class="msg-mention role-color" style="color:#ff0000;background-color:#ff000026" role="button" tabindex="0" data-user="u1">@Anna<\/span>/)
   assert.match(render('<@!u1>'), /@Anna/)
   assert.match(render('<#c1>'), /role="button" tabindex="0" data-channel="c1">#general/)
   assert.equal(render('<#hidden>'), '<span class="msg-mention">#unknown channel</span>')
   assert.equal(render('<@gone>'), '<span class="msg-mention">@unknown-user</span>')
-  assert.match(render('<@&r1> @everyone @here'), /msg-mention">@Crew.*msg-mention">@everyone.*msg-mention">@here/)
+  assert.match(render('<@&r1> @everyone @here'), /msg-mention[^>]*>@Crew.*msg-mention">@everyone.*msg-mention">@here/)
   assert.equal(render('<@&r1> @everyone @here', { users: [], roles: [], everyone: false }), '@Crew @everyone @here')
   assert.equal(render('@everyone', null), '@everyone')
   assert.equal(render('<@&gone>'), '@deleted-role')

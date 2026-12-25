@@ -194,6 +194,7 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
     getUserServerRoles: async (_serverId: string, userId: string) => [{ key: userId === 'viewer' ? 'admin' : 'user', position: userId === 'viewer' ? 10 : 0 }],
     createModerationAction: async () => {},
     createBanRule: async () => {},
+    setMustRejoin: async () => {},
     getLastIps: async () => new Map(),
     deleteChannel: async () => []
   } } as NodeModule;

@@ -17,7 +17,7 @@ type MessagesContext = {
   normalizeMessageReactions: (reactions: unknown) => MessageReaction[];
   normalizeIncomingMessage: (message: Message) => Message;
   normalizeIncomingMessages: (messages: Message[]) => Message[];
-  playNewMessageNotificationSound: () => void;
+  playNewMessageNotificationSound: (message: Message) => void;
 };
 
 type MessageChange = (message: Message) => Message;
@@ -359,7 +359,7 @@ export const useMessages = ({
         else insertByTime(messages.value[msg.channel_id]!, msg);
         openRequests.get(msg.channel_id)?.added.set(msg.id, msg);
         if (msg.user_id !== currentUser.value?.id) {
-          playNewMessageNotificationSound();
+          playNewMessageNotificationSound(msg);
         }
       }
       if (!pageState.initialized) {

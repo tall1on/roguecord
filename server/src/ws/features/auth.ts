@@ -20,11 +20,14 @@ import {
   hasAdminUser,
   hydrateUsersWithServerRoles,
   markModerationActionEnforced,
+  mustRejoin,
   rotateUserKey,
+  setMustRejoin,
   setUserServerRoles,
   updateUserLastIp,
   updateUserProfile,
-  updateUserRole
+  updateUserRole,
+  type User
 } from '../../models';
 import { PERMISSIONS_VERSION, userHasPermission } from '../../permissions';
 import {
@@ -35,6 +38,7 @@ import {
 import { buildUserAvatarClientUrl, type ParsedUserAvatarDataUrl, parseUserAvatarDataUrl } from '../../storage/userAvatarStorage';
 import { ClientConnection, connectionManager } from '../connectionManager';
 import { broadcastToChannel } from '../shared/channelAccess';
+import { applyInvite, checkJoin, claimJoin, isRefusal, releaseJoin, sendJoinRefusal, type JoinProof, type JoinRequest } from '../shared/joining';
 import { rememberView } from './accessSync';
 import { enableInbox } from '../inbox';
 import {
@@ -53,9 +57,10 @@ import {
 import { getActiveServerId, getPermissionContext } from '../shared/permissionContext';
 import { getPersistedS3Config } from '../shared/storageConfig';
 import { normalizeIp } from './moderation';
+import { isPrivilegeKey, usePrivilegeKey } from './privilegeKeys';
 import { sendServerRoles } from './roles';
 
-type AuthRequest = { username: string, publicKey: string, previousKeyIds?: string[], avatarUrl?: string | null, driverAvatarUrl?: string | null, statusEmoji?: string | null, statusText?: string | null };
+type AuthRequest = { username: string, publicKey: string, previousKeyIds?: string[], avatarUrl?: string | null, driverAvatarUrl?: string | null, statusEmoji?: string | null, statusText?: string | null, join?: JoinRequest };
 
 type PendingAuth = {
   challenge: string;
@@ -65,6 +70,8 @@ type PendingAuth = {
   previous?: Awaited<ReturnType<typeof findPreviousIdentity>>;
   normalizedAvatar: ParsedUserAvatarDataUrl | null;
   normalizedDriverAvatar: ParsedDriverAvatarDataUrl | null;
+  /** Lets somebody in who has no account, or was removed. */
+  join?: JoinProof;
 };
 
 const pendingAuth = new WeakMap<ClientConnection, PendingAuth>();
@@ -123,8 +130,13 @@ const handleAuthRequest = async (client: ClientConnection, payload: AuthRequest)
   if (previous && !isMlDsaKey(publicKey)) return authError(client);
   const challenge = crypto.randomBytes(32).toString('hex');
   const serverId = await getActiveServerId();
-  const pending = { challenge, serverId, payload, userId: current?.id ?? previous?.id, previous, normalizedAvatar, normalizedDriverAvatar };
+  const pending: PendingAuth = { challenge, serverId, payload, userId: current?.id ?? previous?.id, previous, normalizedAvatar, normalizedDriverAvatar };
   if (await rejectBannedAuth(client, pending)) return;
+  if (!pending.userId || await mustRejoin(pending.userId)) {
+    const join = await checkJoin(client, payload.join);
+    if (isRefusal(join)) return sendJoinRefusal(client, join, payload.join !== undefined);
+    pending.join = join;
+  }
   pendingAuth.set(client, pending);
   client.ws.send(JSON.stringify({ type: 'auth:challenge', payload: { challenge, serverId, previousKeyId: previous?.public_key_id } }));
 };
@@ -242,6 +254,30 @@ async function applyAuthProfile(pending: PendingAuth, user: Awaited<ReturnType<t
   return user;
 }
 
+/** Creates the account, or lets a removed member back in. Returns null if the invite or password became invalid since it was checked. */
+async function joinServer(client: ClientConnection, pending: PendingAuth, existing?: User) {
+  const { join, payload } = pending;
+  if (!join || !await claimJoin(join)) {
+    const refusal = await checkJoin(client, {});
+    if (isRefusal(refusal)) sendJoinRefusal(client, refusal, payload.join !== undefined);
+    else authError(client, 'This invite does not work any more. Reconnect to join without it.');
+    return null;
+  }
+  try {
+    const user = await applyAuthProfile(pending, existing);
+    if (existing) {
+      await setMustRejoin(existing.id, false);
+      // They were let in again since, so an older kick does not count any more.
+      if (join.by !== 'open') for (const { id } of await getPendingModerationActions(existing.id)) await markModerationActionEnforced(id);
+    }
+    await applyInvite(join, user);
+    return user;
+  } catch (error) {
+    await releaseJoin(join);
+    throw error;
+  }
+}
+
 const handleAuthResponse = async (client: ClientConnection, payload: { signature: string; previousSignature?: string; host?: string }) => {
   const pending = pendingAuth.get(client);
   pendingAuth.delete(client);
@@ -265,7 +301,8 @@ const handleAuthResponse = async (client: ClientConnection, payload: { signature
     const existing = previous ? await rotateUserKey(previous.id, previous.public_key, publicKey, ip)
       : await getUserByPublicKey(publicKey);
     if (existing?.id !== userId) return authError(client);
-    const user = await applyAuthProfile(pending, existing);
+    const user = existing && !await mustRejoin(existing.id) ? await applyAuthProfile(pending, existing) : await joinServer(client, pending, existing);
+    if (!user) return;
     if (user.public_key !== publicKey) return authError(client);
     if (await rejectBannedAuth(client, pending)) return;
     if (!await updateUserLastIp(user.id, ip, publicKey)) return authError(client);
@@ -382,7 +419,8 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
 
 const handleSubmitAdminKey = async (client: ClientConnection, payload: { key: string }) => {
   if (!client.userId) return;
-  const { key } = payload;
+  const key = payload?.key;
+  if (isPrivilegeKey(key)) return usePrivilegeKey(client, key);
   const adminExists = await hasAdminUser();
 
   if (adminExists) {

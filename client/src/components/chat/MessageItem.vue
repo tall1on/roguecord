@@ -7,6 +7,7 @@ import { jumpToMessage } from '../../ui/messageNavigation'
 import { editedMessageId, messageSelection, toggleMessageSelection } from '../../ui/messageTools'
 import { formatDateDivider, formatTime, getMessageDayKey, type ChatViewMessageEntry } from '../../utils/chatViewCore'
 import { canDeleteMessage } from '../../utils/messageRights'
+import { getHour12 } from '../../utils/timeFormat'
 import AppAvatar from '../common/AppAvatar.vue'
 import MessageAttachments from './MessageAttachments.vue'
 import MessageEmbeds from './MessageEmbeds.vue'
@@ -28,7 +29,7 @@ const editedLabel = computed(() => {
   const { message } = props
   if (!message?.edited_at) return ''
   const sameDay = getMessageDayKey(message.edited_at) === getMessageDayKey(message.created_at)
-  return `(edited ${sameDay ? '' : `${formatDateDivider(message.edited_at)}, `}${formatTime(message.edited_at)})`
+  return `(edited ${sameDay ? '' : `${formatDateDivider(message.edited_at)}, `}${formatTime(message.edited_at, getHour12())})`
 })
 const originalId = computed(() => props.message?.reply_to_message?.id ?? null)
 
@@ -66,7 +67,7 @@ watch(openedMenu, (menu) => {
 <template>
   <div
     :data-message-id="entry.messageId"
-    class="relative flex items-start gap-3 py-1 px-2 -mx-2 rounded-lg transition-colors group long-press-menu"
+    class="message-row relative flex items-start gap-3 py-1 px-2 -mx-2 rounded-lg transition-colors group long-press-menu"
     :class="[
       highlighted ? 'bg-indigo-500/20 duration-0' : selected ? 'bg-red-500/10' : entry.mentionsMe ? 'bg-amber-400/10 hover:bg-amber-400/15 duration-700 hover:duration-100' : 'hover:bg-zinc-900/40 duration-700 hover:duration-100',
       entry.mentionsMe ? 'shadow-[inset_2px_0_0_0_var(--color-amber-400)]' : '',
@@ -86,16 +87,16 @@ watch(openedMenu, (menu) => {
     <AppAvatar
       :src="entry.authorAvatarUrl"
       :fallback="entry.authorUsername"
-      wrapper-class="w-10 h-10 rounded-full bg-indigo-500/20 text-indigo-200 shrink-0 flex items-center justify-center font-bold mt-0.5 overflow-visible"
+      wrapper-class="message-avatar w-10 h-10 rounded-full bg-indigo-500/20 text-indigo-200 shrink-0 flex items-center justify-center font-bold mt-0.5 overflow-visible"
       image-class="w-full h-full object-cover rounded-full"
     />
     <div class="flex-1 min-w-0">
-      <div class="flex items-baseline gap-2 mb-[1px]">
+      <div class="message-head flex items-baseline gap-2 mb-[1px]">
         <span
-          class="min-w-0 truncate font-semibold text-[14px] cursor-pointer transition-colors hover:brightness-110"
-          :style="{ color: entry.roleColor || '#e4e4e7' }"
+          class="message-author role-color min-w-0 truncate font-semibold text-[14px] cursor-pointer transition-colors hover:brightness-110"
+          :style="{ color: entry.roleColor || 'var(--color-zinc-200)' }"
         >{{ entry.authorUsername }}</span>
-        <span class="shrink-0 text-[10px] font-medium text-zinc-500 group-hover:text-zinc-400">{{ entry.timeLabel }}</span>
+        <span class="message-time shrink-0 text-[10px] font-medium text-zinc-500 group-hover:text-zinc-400">{{ entry.timeLabel }}</span>
         <span v-if="editedLabel" class="shrink-0 text-[10px] text-zinc-500">{{ editedLabel }}</span>
         <Pin v-if="message?.pinned_at" class="h-3 w-3 shrink-0 self-center text-zinc-500" role="img" aria-label="Pinned" />
       </div>
@@ -114,7 +115,7 @@ watch(openedMenu, (menu) => {
         </span>
       </button>
       <MessageEditor v-if="editing" :message="message!" />
-      <MessageText v-else-if="entry.contentHtml !== null" :html="entry.contentHtml" />
+      <MessageText v-else-if="entry.contentHtml !== null" class="message-text" :html="entry.contentHtml" />
       <MessageAttachments v-if="entry.attachments.length" :attachments="entry.attachments" />
       <MessageEmbeds v-if="entry.embeds.length" :embeds="entry.embeds" />
       <div v-if="entry.reactions.length > 0" class="mt-2 flex flex-wrap gap-2">

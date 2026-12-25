@@ -8,7 +8,6 @@ import { useTrackRecordingUploadsStore } from '../stores/trackRecordingUploads'
 import { useDriveStore } from '../stores/drive'
 import LoginModal from '../components/layout/modals/LoginModal.vue'
 import CreateServerModal from '../components/layout/modals/CreateServerModal.vue'
-import InviteModal from '../components/layout/modals/InviteModal.vue'
 import ServerListSidebar from '../components/layout/ServerListSidebar.vue'
 import ChannelListSidebar from '../components/layout/ChannelListSidebar.vue'
 import MemberListSidebar from '../components/layout/MemberListSidebar.vue'
@@ -25,6 +24,7 @@ import { autoConnectLastServer } from '../utils/preferences'
 import { useTouchPhone } from '../composables/usePhoneLayout'
 import { usePhonePane } from '../composables/usePhonePane'
 
+const InviteModal = defineAsyncComponent(() => import('../components/layout/modals/InviteModal.vue'))
 const ServerSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/ServerSettingsModal.vue'))
 const UserSettingsModal = defineAsyncComponent(() => import('../components/layout/modals/UserSettingsModal.vue'))
 const DriveTogetherPanel = defineAsyncComponent(() => import('../components/voice/DriveTogetherPanel.vue'))
@@ -94,6 +94,10 @@ const activeServer = computed(() => {
   const connection = chatStore.savedConnections.find((c) => c.id === chatStore.activeConnectionId)
   return { name: chatStore.server?.title || connection?.name || 'RougeCord', address: connection?.address ?? '' }
 })
+
+// Connected, but the server did not let this app in.
+const signInError = computed(() => !inMessages.value && chatStore.isConnected && !chatStore.currentUser && !chatStore.isAuthPending && !chatStore.joinRequest
+  ? chatStore.lastError : null)
 
 const login = () => {
   if (usernameInput.value.trim()) {
@@ -250,9 +254,10 @@ onUnmounted(() => {
     <UserSettingsModal v-if="userSettingsSection !== null" />
 
     <InviteModal
-      v-model:visible="showInviteModal"
+      v-if="showInviteModal"
       :server-name="activeServer.name"
       :server-address="activeServer.address"
+      @close="showInviteModal = false"
     />
 
     <dialog v-if="webrtcStore.cameraChoices.length" aria-labelledby="camera-choice-title"
@@ -282,6 +287,11 @@ onUnmounted(() => {
         <p class="text-sm font-medium">
           {{ chatStore.connectionError || 'Disconnected from server. Trying to reconnect...' }}
         </p>
+      </div>
+
+      <div v-if="signInError" role="alert" class="absolute top-0 right-0 z-50 flex items-center justify-center bg-red-600 px-4 py-2 text-white shadow-md phone:top-14" :class="isPhone && contentOpen ? 'left-0' : 'left-[72px]'">
+        <AlertCircle class="mr-2 h-4 w-4 shrink-0" />
+        <p class="text-sm font-medium">{{ signInError }}</p>
       </div>
 
       <div v-if="chatStore.moderationNotice" class="fixed inset-0 z-[60] flex items-center justify-center bg-black/80 backdrop-blur-xs">

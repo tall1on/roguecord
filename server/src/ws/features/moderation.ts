@@ -10,6 +10,7 @@ import {
   getUserById,
   type MessageDeleteMode,
   revokeBan,
+  setMustRejoin,
   type User
 } from '../../models';
 import { getHighestRolePosition, rolesIncludeAdmin, userHasPermission } from '../../permissions';
@@ -88,6 +89,7 @@ async function removeMember(client: ClientConnection, target: User, targetIp: st
     void deleteStoredFiles(files);
   }
 
+  await setMustRejoin(target.id, true);
   const isOnlineNow = connectionManager.isUserOnline(target.id);
   await createModerationAction({
     targetUserId: target.id,
