@@ -1,4 +1,4 @@
-import { computed, ref, type ComputedRef, type Ref } from 'vue';
+import { computed, ref, watch, type ComputedRef, type Ref } from 'vue';
 import type { ServerPermission } from '../../utils/serverPermissions';
 import type {
   ActiveMainPanel, Channel, ChannelMessagePageState, ChannelUnreadState, Message, MessageHandlers, MessageReaction, User
@@ -19,6 +19,40 @@ type MessagesContext = {
   playNewMessageNotificationSound: () => void;
 };
 
+/** The server refuses longer ones. */
+export const MAX_MESSAGE_LENGTH = 10_000;
+
+type MessageChange = (message: Message) => Message;
+
+/** A page that is on its way, and what happened meanwhile. The page can be from before or after that. */
+type PageRequest = {
+  /** Which page it is. Answers to requests that were replaced by another one are ignored. */
+  key: string;
+  /** The same page can be requested again before it arrives. */
+  answers: number;
+  added: Map<string, Message>;
+  deleted: Set<string>;
+  changes: MessageChange[];
+};
+
+const NEWEST = 'newest';
+const answeredRequest = (payload: any): string => {
+  if (payload.request_around_id) return `around:${payload.request_around_id}`;
+  if (payload.request_after_id) return `after:${payload.request_after_id}`;
+  return payload.is_older_page === true ? `before:${payload.request_before_id}` : NEWEST;
+};
+
+const mergeMessages = (first: readonly Message[], second: readonly Message[]): Message[] =>
+  [...new Map([...first, ...second].filter((message) => message?.id).map((message) => [message.id, message])).values()];
+
+/** A message whose link preview took longer can arrive after a newer one. */
+const insertByTime = (list: Message[], message: Message): Message[] => {
+  let index = list.length;
+  while (index > 0 && list[index - 1]!.created_at > message.created_at) index--;
+  list.splice(index, 0, message);
+  return list;
+};
+
 /** The messages of the channels that were opened, and which channels have unread ones. */
 export const useMessages = ({
   currentUser, channels, activeChannelId, activeMainPanel, lastError, isInboxOpen, canInChannel, send,
@@ -30,17 +64,23 @@ export const useMessages = ({
   const lastMarkedReadMessageByChannel = ref<Record<string, string>>({});
 
   const channelsWithHiddenHistory = new Set<string>();
+  /** Older servers cannot jump, edit, pin, search or delete several messages. */
+  const hasMessageTools = ref(false);
 
   const createDefaultMessagePageState = (): ChannelMessagePageState => ({
     hasMore: false,
+    hasNewer: false,
     isLoading: false,
     oldestMessageCreatedAt: null,
     oldestMessageId: null,
+    newestMessageCreatedAt: null,
+    newestMessageId: null,
+    missed: [],
     initialized: false
   });
 
-  /** Per channel whose newest page is on its way: messages that were added (true) or deleted (false) meanwhile. */
-  const changedWhileLoading = new Map<string, Map<string, boolean>>();
+  /** The page each channel is waiting for. */
+  const openRequests = new Map<string, PageRequest>();
 
   const ensureMessagePageState = (channelId: string): ChannelMessagePageState => {
     if (!messagePageState.value[channelId]) {
@@ -78,44 +118,26 @@ export const useMessages = ({
     unreadChannelIds.value = next;
   };
 
-  const removeMessageFromChannel = (channelId: string, messageId: string) => {
-    if (!channelId || !messageId) {
-      return;
-    }
-
-    changedWhileLoading.get(channelId)?.set(messageId, false);
+  const removeMessages = (channelId: string, messageIds: readonly string[]) => {
+    const request = openRequests.get(channelId);
+    if (request) for (const id of messageIds) request.deleted.add(id);
+    const removed = new Set(messageIds);
+    const pageState = messagePageState.value[channelId];
+    if (pageState?.missed.length) pageState.missed = pageState.missed.filter((id) => !removed.has(id));
     const existingMessages = messages.value[channelId];
-    if (!existingMessages?.length) {
-      return;
-    }
+    if (!existingMessages?.length) return;
 
-    messages.value[channelId] = existingMessages.filter((message) => message.id !== messageId);
+    messages.value[channelId] = existingMessages.filter((message) => !removed.has(message.id));
     markActiveChannelReadFromMessages(channelId);
   };
 
-  const updateMessageInChannel = (channelId: string, messageId: string, updater: (message: Message) => Message) => {
-    if (!channelId || !messageId) {
-      return;
-    }
-
+  /** `change` returns the same object for messages it does not concern. */
+  const changeMessages = (channelId: string, change: MessageChange) => {
+    openRequests.get(channelId)?.changes.push(change);
     const existingMessages = messages.value[channelId];
-    if (!existingMessages?.length) {
-      return;
-    }
-
-    let didUpdate = false;
-    messages.value[channelId] = existingMessages.map((message) => {
-      if (message.id !== messageId) {
-        return message;
-      }
-
-      didUpdate = true;
-      return updater(message);
-    });
-
-    if (!didUpdate) {
-      return;
-    }
+    if (!existingMessages?.length) return;
+    const next = existingMessages.map(change);
+    if (next.some((message, index) => message !== existingMessages[index])) messages.value[channelId] = next;
   };
 
   const markChannelReadOnServer = (channelId: string, message: Message | null | undefined) => {
@@ -143,6 +165,8 @@ export const useMessages = ({
     if (isInboxOpen() || activeMainPanel.value.type !== 'text' || activeMainPanel.value.channelId !== channelId) {
       return;
     }
+    // The end of the list is not the newest message.
+    if (messagePageState.value[channelId]?.hasNewer) return;
 
     const channelMessages = messages.value[channelId] || [];
     const lastMessage = channelMessages.length > 0 ? channelMessages[channelMessages.length - 1] : null;
@@ -173,10 +197,21 @@ export const useMessages = ({
     );
   };
 
+  const openRequest = (channelId: string, key: string) => {
+    ensureMessagePageState(channelId).isLoading = true;
+    const request = openRequests.get(channelId);
+    if (request?.key === key) request.answers++;
+    else openRequests.set(channelId, { key, answers: 1, added: new Map(), deleted: new Set(), changes: [] });
+  };
+
+  /** Without the connection, no page arrives anymore. */
+  const forgetMessageRequests = () => {
+    for (const channelId of openRequests.keys()) ensureMessagePageState(channelId).isLoading = false;
+    openRequests.clear();
+  };
+
   const getMessages = (channel_id: string) => {
-    const pageState = ensureMessagePageState(channel_id);
-    pageState.isLoading = true;
-    changedWhileLoading.set(channel_id, new Map());
+    openRequest(channel_id, NEWEST);
     send('get_messages', { channel_id });
   };
 
@@ -191,13 +226,34 @@ export const useMessages = ({
       return false;
     }
 
-    pageState.isLoading = true;
-    send('get_messages', {
+    openRequest(channel_id, `before:${pageState.oldestMessageId}`);
+    return send('get_messages', {
       channel_id,
       before_created_at: pageState.oldestMessageCreatedAt,
       before_id: pageState.oldestMessageId
     });
-    return true;
+  };
+
+  const loadNewerMessages = (channel_id: string) => {
+    const pageState = ensureMessagePageState(channel_id);
+    if (pageState.isLoading || !pageState.hasNewer || !pageState.newestMessageCreatedAt || !pageState.newestMessageId) return false;
+    openRequest(channel_id, `after:${pageState.newestMessageId}`);
+    return send('get_messages', {
+      channel_id,
+      after_created_at: pageState.newestMessageCreatedAt,
+      after_id: pageState.newestMessageId
+    });
+  };
+
+  /** Call it before asking for the messages around one of them. Other pages that are on their way are not used anymore. */
+  const expectMessagesAround = (channel_id: string, message_id: string) => openRequest(channel_id, `around:${message_id}`);
+
+  /** After an error: shows the newest messages again if there is nothing else. */
+  const giveUpMessagesAround = (channel_id: string, message_id: string) => {
+    if (openRequests.get(channel_id)?.key !== `around:${message_id}`) return;
+    openRequests.delete(channel_id);
+    ensureMessagePageState(channel_id).isLoading = false;
+    getMessages(channel_id);
   };
 
   const isLoadingMessagesForChannel = (channel_id: string) => {
@@ -209,7 +265,11 @@ export const useMessages = ({
     return state.initialized && state.hasMore;
   };
 
+  const hasNewerMessagesForChannel = (channel_id: string) => messagePageState.value[channel_id]?.hasNewer === true;
+  const missedMessagesOfChannel = (channel_id: string) => messagePageState.value[channel_id]?.missed.length ?? 0;
+
   const sendMessage = (channel_id: string, content: string, reply_to_message_id?: string | null) => {
+    if (content.length > MAX_MESSAGE_LENGTH) throw new Error(`it has more than ${MAX_MESSAGE_LENGTH.toLocaleString()} characters`);
     return send('send_message', { channel_id, content, reply_to_message_id: reply_to_message_id || null });
   };
 
@@ -241,37 +301,46 @@ export const useMessages = ({
     messages_list: (payload: any, normalized: boolean) => {
       const channelId = payload.channel_id as string;
       const pageState = ensureMessagePageState(channelId);
-      const incomingMessages = normalized && Array.isArray(payload.messages)
+      if ('has_newer' in payload) hasMessageTools.value = true;
+      const key = answeredRequest(payload);
+      const request = openRequests.get(channelId);
+      if (request?.key !== key) return;
+      if (--request.answers === 0) openRequests.delete(channelId);
+
+      const incoming = normalized && Array.isArray(payload.messages)
         ? payload.messages as Message[]
         : normalizeIncomingMessages((payload.messages || []) as Message[]);
+      const upToDate = (list: readonly Message[]) => list
+        .filter((message) => !request.deleted.has(message.id))
+        .map((message) => request.changes.reduce((current, change) => change(current), message));
+      const page = upToDate(incoming);
+      const existing = messages.value[channelId] || [];
       const isOlderPage = payload.is_older_page === true;
+      const isNewerPage = Boolean(payload.request_after_id);
 
       if (isOlderPage) {
-        const existingMessages = messages.value[channelId] || [];
-        const seen = new Set<string>();
-        const merged: Message[] = [];
-
-        for (const message of [...incomingMessages, ...existingMessages]) {
-          if (!message?.id || seen.has(message.id)) {
-            continue;
-          }
-          seen.add(message.id);
-          merged.push(message);
-        }
-
-        messages.value[channelId] = merged;
+        messages.value[channelId] = mergeMessages(page, existing);
       } else {
-        // Messages that arrived while the server was still preparing this page are newer than it.
-        const listed = new Set(incomingMessages.map((message) => message.id));
-        const changed = changedWhileLoading.get(channelId);
-        messages.value[channelId] = [...incomingMessages.filter((message) => changed?.get(message.id) !== false),
-          ...(messages.value[channelId] || []).filter((message) => changed?.get(message.id) && !listed.has(message.id))];
-        changedWhileLoading.delete(channelId);
+        const list = isNewerPage ? mergeMessages(existing, page) : page;
+        pageState.hasNewer = payload.has_newer === true;
+        pageState.newestMessageCreatedAt = typeof payload.after_created_at === 'string' ? payload.after_created_at : null;
+        pageState.newestMessageId = typeof payload.after_id === 'string' ? payload.after_id : null;
+        const listed = new Set(list.map((message) => message.id));
+        if (pageState.hasNewer) {
+          pageState.missed = [...new Set([...pageState.missed, ...request.added.keys()])].filter((id) => !listed.has(id));
+          messages.value[channelId] = list;
+        } else {
+          // Messages that arrived while the server was still preparing this page are newer than it.
+          messages.value[channelId] = upToDate([...request.added.values()]).filter((message) => !listed.has(message.id)).reduce(insertByTime, [...list]);
+          pageState.missed = [];
+        }
       }
 
-      pageState.hasMore = payload.has_more === true;
-      pageState.oldestMessageCreatedAt = typeof payload.before_created_at === 'string' ? payload.before_created_at : null;
-      pageState.oldestMessageId = typeof payload.before_id === 'string' ? payload.before_id : null;
+      if (!isNewerPage) {
+        pageState.hasMore = payload.has_more === true;
+        pageState.oldestMessageCreatedAt = typeof payload.before_created_at === 'string' ? payload.before_created_at : null;
+        pageState.oldestMessageId = typeof payload.before_id === 'string' ? payload.before_id : null;
+      }
       pageState.initialized = true;
       pageState.isLoading = false;
       if (payload.history_hidden === true) channelsWithHiddenHistory.add(channelId);
@@ -288,12 +357,9 @@ export const useMessages = ({
         messages.value[msg.channel_id] = [];
       }
       if (!alreadyPresent) {
-        // A message whose link preview took longer can arrive after a newer one.
-        const list = messages.value[msg.channel_id]!;
-        let index = list.length;
-        while (index > 0 && list[index - 1]!.created_at > msg.created_at) index--;
-        list.splice(index, 0, msg);
-        changedWhileLoading.get(msg.channel_id)?.set(msg.id, true);
+        if (pageState.hasNewer) pageState.missed.push(msg.id);
+        else insertByTime(messages.value[msg.channel_id]!, msg);
+        openRequests.get(msg.channel_id)?.added.set(msg.id, msg);
         if (msg.user_id !== currentUser.value?.id) {
           playNewMessageNotificationSound();
         }
@@ -302,29 +368,40 @@ export const useMessages = ({
         pageState.initialized = true;
       }
       if (!isInboxOpen() && activeMainPanel.value.type === 'text' && activeMainPanel.value.channelId === msg.channel_id) {
+        if (pageState.hasNewer) return;
         markChannelReadOnServer(msg.channel_id, msg);
         clearChannelUnread(msg.channel_id);
       } else {
         markChannelUnread(msg.channel_id);
       }
     },
-    message_deleted: (payload: any) => {
-      const channelId = payload.channel_id as string;
-      const messageId = payload.message_id as string;
-      removeMessageFromChannel(channelId, messageId);
+    message_deleted: (payload: any) => removeMessages(payload.channel_id, [payload.message_id]),
+    messages_deleted: (payload: any) => removeMessages(payload.channel_id, Array.isArray(payload.message_ids) ? payload.message_ids : []),
+    message_updated: (payload: any, normalized: boolean) => {
+      const { id, channel_id, reactions, pinned_at, pinned_by, reply_to_message, ...updated } = normalized
+        ? payload.message as Message
+        : normalizeIncomingMessage(payload.message as Message);
+      changeMessages(channel_id, (message) => {
+        if (message.id === id) return { ...message, ...updated };
+        const quoted = message.reply_to_message;
+        return quoted?.id === id ? { ...message, reply_to_message: { ...quoted, content: updated.content } } : message;
+      });
+    },
+    message_pin_updated: ({ channel_id, message_id, pinned_at, pinned_by }: any) => {
+      changeMessages(channel_id, (message) => message.id === message_id ? { ...message, pinned_at, pinned_by } : message);
     },
     message_reactions_updated: (payload: any, normalized: boolean) => {
-      const channelId = payload.channel_id as string;
-      const messageId = payload.message_id as string;
       const reactions = normalized && Array.isArray(payload.reactions)
         ? payload.reactions as MessageReaction[]
         : normalizeMessageReactions(payload.reactions);
-      updateMessageInChannel(channelId, messageId, (existingMessage) => ({
-        ...existingMessage,
-        reactions
-      }));
+      changeMessages(payload.channel_id, (message) => message.id === payload.message_id ? { ...message, reactions } : message);
     }
   };
+
+  // Whoever leaves while reading old messages has not seen the new ones.
+  watch(() => activeMainPanel.value.type === 'text' ? activeMainPanel.value.channelId : null, (_, previous) => {
+    if (previous && missedMessagesOfChannel(previous) > 0) markChannelUnread(previous);
+  });
 
   // The older messages of the open channel appear as soon as the member may read them.
   const showHistoryWhenAllowed = () => {
@@ -335,6 +412,7 @@ export const useMessages = ({
   const forgetChannelMessages = (channelId: string) => {
     delete messages.value[channelId];
     delete messagePageState.value[channelId];
+    openRequests.delete(channelId);
     clearChannelUnread(channelId);
   };
 
@@ -344,6 +422,8 @@ export const useMessages = ({
     unreadChannelIds.value = new Set();
     lastMarkedReadMessageByChannel.value = {};
     channelsWithHiddenHistory.clear();
+    openRequests.clear();
+    hasMessageTools.value = false;
   };
 
   return {
@@ -351,15 +431,21 @@ export const useMessages = ({
     unreadChannelIds,
     activeChannelMessages: activeChannelMessages as ComputedRef<Message[]>,
     clearChannelUnread,
-    removeMessageFromChannel,
-    updateMessageInChannel,
     markActiveChannelReadFromMessages,
     applyUnreadStatesFromServer,
     pruneUnreadChannels,
     getMessages,
+    hasMessageTools,
+    forgetMessageRequests,
+    loadNewestMessages: getMessages,
     loadOlderMessages,
+    loadNewerMessages,
+    expectMessagesAround,
+    giveUpMessagesAround,
     isLoadingMessagesForChannel,
     hasOlderMessagesForChannel,
+    hasNewerMessagesForChannel,
+    missedMessagesOfChannel,
     sendMessage,
     deleteMessage,
     toggleMessageReaction,
