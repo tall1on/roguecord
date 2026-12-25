@@ -32,6 +32,14 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     sharedForm: true
   },
   {
+    id: 'join-settings',
+    label: 'Who May Join',
+    title: 'Who May Join',
+    group: 'server',
+    allowed: (chat) => chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/JoinSection.vue'))
+  },
+  {
     id: 'role-settings',
     label: 'Roles',
     title: 'Role Management',
@@ -48,6 +56,22 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     allowed: (chat) => chat.currentUserHasPermission('manage_storage_settings'),
     component: defineAsyncComponent(() => import('./server/StorageSection.vue')),
     sharedForm: true
+  },
+  {
+    id: 'invites',
+    label: 'Invites',
+    title: 'Invites',
+    group: 'members',
+    allowed: (chat) => chat.currentUserHasPermission('manage_invites'),
+    component: defineAsyncComponent(() => import('./server/InvitesSection.vue'))
+  },
+  {
+    id: 'privilege-keys',
+    label: 'Privilege Keys',
+    title: 'Privilege Keys',
+    group: 'members',
+    allowed: (chat) => chat.currentUserHasPermission('manage_roles'),
+    component: defineAsyncComponent(() => import('./server/PrivilegeKeysSection.vue'))
   }
 ]
 

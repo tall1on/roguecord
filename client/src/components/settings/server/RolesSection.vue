@@ -123,7 +123,7 @@ const moveRole = (roleId: string, direction: 'up' | 'down') => {
           <div class="flex items-center gap-3 min-w-0">
             <span class="w-3 h-3 rounded-full border border-white/10 shrink-0" :style="rolePreviewStyle(role.color)" />
             <div class="min-w-0">
-              <p class="text-sm font-semibold truncate" :style="{ color: role.color || '#e4e4e7' }">{{ role.name || role.key }}</p>
+              <p class="role-color text-sm font-semibold truncate" :style="{ color: role.color || 'var(--color-zinc-200)' }">{{ role.name || role.key }}</p>
               <p class="text-xs text-zinc-500">{{ isAdminRole(role) ? 'Protected administrator role' : isAllUsersRole(role) ? 'Base role for everyone' : `Position ${role.position}` }}</p>
             </div>
           </div>

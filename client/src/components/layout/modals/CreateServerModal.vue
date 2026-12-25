@@ -18,7 +18,7 @@ const emit = defineEmits<{
       <p class="text-zinc-400 mb-6 text-center text-sm">Connect to a new server.</p>
 
       <div class="mb-6">
-        <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Server Address</label>
+        <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Server Address or Invite Link</label>
         <div class="flex bg-zinc-900 border border-white/5 rounded-lg p-1 focus-within:ring-1 focus-within:ring-indigo-500 transition-all">
           <input
             v-model="serverAddress"

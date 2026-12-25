@@ -1,3 +1,5 @@
+import { isBinding } from '../utils/keybinds.ts';
+
 export const profiles = {
   Natural: { echo: false, engine: 'Off', leveling: false, gate: true, highPass: 50, margin: 6, floor: 0.25 },
   Balanced: { echo: true, engine: 'RNNoise', leveling: true, gate: true, highPass: 60, margin: 10, floor: 0.08 },
@@ -51,7 +53,7 @@ export function loadSettings() {
     if (typeof v.profile === 'string' && Object.hasOwn(profiles, v.profile)) Object.assign(voice, preset(v.profile));
     if (['RNNoise', 'DeepFilterNet', 'Off'].includes(v.engine)) voice.engine = v.engine;
     if (['Open', 'Voice activity', 'Push to talk'].includes(v.mode)) voice.mode = v.mode;
-    if (typeof v.key === 'string' && /^(Key[A-Z]|Digit\d|Space|AltRight|ControlRight)$/.test(v.key)) voice.key = v.key;
+    if (isBinding(v.key)) voice.key = v.key;
     if (Number.isFinite(v.threshold)) voice.threshold = Math.max(-60, Math.min(-18, v.threshold));
     for (const field of ['echo', 'leveling', 'gate', 'adaptive', 'fallback'] as const) {
       if (typeof v[field] === 'boolean') voice[field] = v[field];

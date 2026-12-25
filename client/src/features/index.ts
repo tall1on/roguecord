@@ -1,6 +1,9 @@
 import { startChannels } from './channels'
+import { startJoining } from './joining'
+import { startKeybinds } from './keybinds'
 import { startMembers } from './members'
 import { startMessages } from './messages'
+import { startNotifications } from './notifications'
 import { startVoice } from './voice'
 
 let started = false
@@ -16,4 +19,7 @@ export const startFeatures = () => {
   startVoice()
   startChannels()
   startMessages()
+  startNotifications()
+  startJoining()
+  startKeybinds()
 }

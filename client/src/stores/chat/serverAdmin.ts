@@ -345,10 +345,6 @@ export const useServerAdmin = ({ server, serverRoles, users, onlineUserIds, last
     return changedRoles.length;
   };
 
-  const submitAdminKey = (key: string) => {
-    send('submit_admin_key', { key });
-  };
-
   const kickMember = (targetUserId: string, options: { reason?: string; deleteMode?: ModerationDeleteMode; deleteHours?: number }) => {
     const reason = (options.reason || '').trim();
     const deleteMode = options.deleteMode || 'none';
@@ -464,7 +460,6 @@ export const useServerAdmin = ({ server, serverRoles, users, onlineUserIds, last
     reorderServerRoles,
     assignMemberRoles,
     updateServerRoles,
-    submitAdminKey,
     kickMember,
     banMember,
     resetServerAdmin,

@@ -45,6 +45,7 @@ export type ChannelListViewInput = {
   collapsedCategoryIds: string[]
   unreadChannelIds: string[]
   mentionedChannelIds: string[]
+  mutedChannelIds?: string[]
   activeMainPanel: ChannelListActiveMainPanelInput
   activeVoiceChannelId: string | null
   voiceParticipantChannelIds: string[]
@@ -89,6 +90,7 @@ export type ChannelListView = {
 const ACTIVE_CHANNEL_ROW_CLASS = 'bg-zinc-800/80 text-white shadow-xs'
 const UNREAD_CHANNEL_ROW_CLASS = 'text-white hover:bg-zinc-900/80'
 const DEFAULT_CHANNEL_ROW_CLASS = 'hover:bg-zinc-900/60 text-zinc-400 hover:text-zinc-300'
+const MUTED_CHANNEL_CLASS = 'opacity-50 hover:opacity-100'
 const ACTIVE_CHANNEL_ICON_CLASS = 'text-white'
 const DEFAULT_CHANNEL_ICON_CLASS = 'text-zinc-400 group-hover:text-zinc-300'
 
@@ -141,6 +143,7 @@ const resolveChannelIconClass = (
 export const buildChannelListView = (input: ChannelListViewInput): ChannelListView => {
   const collapsedCategoryIdSet = new Set(input.collapsedCategoryIds)
   const unreadChannelIdSet = new Set(input.unreadChannelIds)
+  const mutedChannelIdSet = new Set(input.mutedChannelIds)
   const mentionedChannelIdSet = new Set(input.mentionedChannelIds)
   const voiceParticipantChannelIdSet = new Set(input.voiceParticipantChannelIds)
   const userPermissionSet = new Set(input.userPermissions)
@@ -256,7 +259,9 @@ export const buildChannelListView = (input: ChannelListViewInput): ChannelListVi
         ? ACTIVE_CHANNEL_ROW_CLASS
         : isHighlighted
           ? UNREAD_CHANNEL_ROW_CLASS
-          : DEFAULT_CHANNEL_ROW_CLASS,
+          : mutedChannelIdSet.has(channel.id)
+            ? `${DEFAULT_CHANNEL_ROW_CLASS} ${MUTED_CHANNEL_CLASS}`
+            : DEFAULT_CHANNEL_ROW_CLASS,
       iconClass: isJoined ? 'text-indigo-400' : resolveChannelIconClass(channel, isActive, isHighlighted),
       showVoiceParticipants
     }

@@ -42,6 +42,7 @@ import {
 import { useWakeLock } from '../composables/useWakeLock';
 import type { Meter, Microphone } from '../audio/AudioProcessingPipeline';
 import { loadSettings, settingsKey } from '../audio/voiceSettings';
+import { playSound } from '../utils/sounds';
 import { applyElementVolume } from '../utils/audioVolume';
 import speakingDetectorProcessorSource from '../audio/speakingDetectorProcessor.js?raw';
 import {
@@ -134,7 +135,6 @@ const DEFAULT_VOICE_PARTICIPANT_VOLUME_PREFERENCE: VoiceParticipantVolumePrefere
   lastNonZeroVolume: 1
 };
 
-const SCREENSHARE_NOTIFICATION_SOUND_DEBOUNCE_MS = 1000;
 const VOICE_RECOVERY_COOLDOWN_MS = 15000;
 
 const scheduleVoiceTimer = (callback: () => void, delay: number): ReturnType<typeof setTimeout> =>
@@ -205,7 +205,6 @@ type SpeakingDetectorEntry = {
 
 export const useWebRtcStore = defineStore('webrtc', () => {
   const chatStore = useChatStore();
-  let lastScreenshareNotificationSoundAt = 0;
 
   const mergeParticipantWithKnownUser = (participant: any) => {
     if (!participant?.id) {
@@ -357,19 +356,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   };
 
   const playScreenShareNotificationSound = () => {
-    if (isDeafened.value) {
-      return;
-    }
-
-    const now = Date.now();
-    if (now - lastScreenshareNotificationSoundAt < SCREENSHARE_NOTIFICATION_SOUND_DEBOUNCE_MS) {
-      return;
-    }
-    lastScreenshareNotificationSoundAt = now;
-
-    const audio = new Audio('/wav/screenshare.mp3');
-    audio.volume = 0.7;
-    void audio.play().catch(() => {});
+    if (!isDeafened.value) playSound('screenShare');
   };
 
   const getScreenStreamPreference = (userId: string): ScreenStreamPreference => {
@@ -1383,7 +1370,8 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   const micMeter = shallowRef<Meter | null>(null);
   const micWarning = ref('');
   const talking = ref(false);
-  const canTransmit = () => !isMuted.value && !isDeafened.value && (voiceSettings.value.mode !== 'Push to talk' || talking.value);
+  const muteHeld = ref(false);
+  const canTransmit = () => !isMuted.value && !isDeafened.value && !muteHeld.value && (voiceSettings.value.mode !== 'Push to talk' || talking.value);
   function syncTransmission() {
     const enabled = canTransmit();
     if (producer.value && !producer.value.closed) {
@@ -1393,15 +1381,16 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     for (const track of localStream.value?.getAudioTracks() ?? []) track.enabled = enabled;
   }
   function releaseKey() { talking.value = false; syncTransmission(); }
-  function handleTalk(event: KeyboardEvent) {
-    if (voiceSettings.value.mode !== 'Push to talk' || event.code !== voiceSettings.value.key) return;
-    if (event.type === 'keyup') return releaseKey();
-    if (!activeVoiceChannelId.value || event.repeat || isMicSuppressed() || event.defaultPrevented ||
-      (event.target instanceof HTMLElement && (event.target.isContentEditable || event.target.closest('input,textarea,select') ||
-        (event.code === 'Space' && event.target.closest('button'))))) return;
-    event.preventDefault();
-    talking.value = true;
-    syncTransmission();
+  /** The keys come from `features/keybinds.ts`. Returns whether the key means something right now. */
+  function holdTalk(held: boolean) {
+    if (held && (voiceSettings.value.mode !== 'Push to talk' || !activeVoiceChannelId.value || isMicSuppressed())) return false;
+    if (talking.value !== held) { talking.value = held; syncTransmission(); }
+    return true;
+  }
+  function holdMute(held: boolean) {
+    if (held && !activeVoiceChannelId.value) return false;
+    if (muteHeld.value !== held) { muteHeld.value = held; syncTransmission(); }
+    return true;
   }
   const canSelectOutputDevice = ref<boolean>(
     typeof HTMLMediaElement !== 'undefined' &&
@@ -1478,9 +1467,6 @@ export const useWebRtcStore = defineStore('webrtc', () => {
 
     if (!deviceChangeBound) {
       navigator.mediaDevices.addEventListener('devicechange', refreshAudioDevices);
-      window.addEventListener('keydown', handleTalk);
-      window.addEventListener('keyup', handleTalk, true);
-      window.addEventListener('blur', () => { if (talking.value) releaseKey(); });
       deviceChangeBound = true;
     }
   };
@@ -3710,6 +3696,9 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     micMeter,
     micWarning,
     talking,
+    muteHeld,
+    holdTalk,
+    holdMute,
     canSelectOutputDevice,
     joinVoiceChannel,
     leaveVoiceChannel,

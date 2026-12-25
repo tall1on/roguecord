@@ -2,6 +2,7 @@
 import { AtSign, Check, CheckCheck, Clock3, ImagePlus, LockKeyhole, MessageSquare, Plus, Search, Send, Smile, Trash2, Users, X } from 'lucide-vue-next'
 import EmojiPickerPanel from '../common/EmojiPickerPanel.vue'
 import { prepareInboxImage } from '../../utils/imageWorkerClient'
+import { getHour12 } from '../../utils/timeFormat'
 import { MAX_CAPTION, MAX_TEXT, validContent } from '../../utils/inboxContent'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useChatStore } from '../../stores/chat'
@@ -66,7 +67,7 @@ const conversations = computed(() => {
   }
   return rows.reverse()
 })
-const time = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit' })
+const time = computed(() => new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', hour12: getHour12() }))
 const date = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium' })
 const waiting = (state: string) => state === 'Pending' || state === 'Waiting for a secure device'
 const failed = (state: string) => !waiting(state) && !['Accepted', 'Delivered', 'Read'].includes(state)

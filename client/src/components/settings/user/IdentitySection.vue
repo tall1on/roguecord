@@ -148,7 +148,7 @@ const applyIdentityImport = async (file: File, input: HTMLInputElement) => {
         <input ref="identityImportInput" type="file" accept="application/json,.json" class="hidden" @change="handleIdentityFileSelected" />
       </div>
 
-      <p class="text-xs text-amber-300/80 bg-amber-500/10 border border-amber-500/20 rounded-lg px-4 py-3">
+      <p class="text-xs text-amber-300 bg-amber-500/10 border border-amber-500/20 rounded-lg px-4 py-3">
         Exports contain all private keys in plain text. Keep them secret. Importing replaces the entire vault.
       </p>
     </div>

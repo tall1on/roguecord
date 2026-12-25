@@ -2,6 +2,7 @@
 import { computed, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ChevronDown, ChevronRight, Link, Plus, Settings, Trash2 } from 'lucide-vue-next'
 import { useChatStore, type Channel, type ServerRole } from '../../stores/chat'
+import { useNotificationsStore } from '../../stores/notifications'
 import { useWebRtcStore } from '../../stores/webrtc'
 import { openMenu } from '../../ui/menus'
 import {
@@ -36,6 +37,7 @@ const emit = defineEmits<{
 
 const chatStore = useChatStore()
 const webrtcStore = useWebRtcStore()
+const notificationsStore = useNotificationsStore()
 
 const canManageChannel = (channelId: string) => chatStore.canInChannel(channelId, 'manage_channels')
 const canCreateIn = (categoryId: string | null) => chatStore.canInCategory(categoryId, 'manage_channels')
@@ -158,7 +160,8 @@ const channelListViewInput = computed<ChannelListViewInput>(() => {
     isAdmin: chatStore.currentUserIsAdmin,
     canManageChannels: props.canManageChannels,
     collapsedCategoryIds: [...collapsedCategoryIds.value],
-    unreadChannelIds: Array.from(chatStore.unreadChannelIds),
+    unreadChannelIds: notificationsStore.unreadChannelIds,
+    mutedChannelIds: [...notificationsStore.mutedChannelIds],
     mentionedChannelIds: [],
     activeMainPanel: {
       type: chatStore.activeMainPanel.type,

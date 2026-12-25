@@ -150,7 +150,7 @@ const visibleMembers = computed(() => {
     groups.push({
       roleId: group.roleId,
       heading: firstView?.roleHeading || group.heading,
-      color: firstView?.roleColor || '#71717a',
+      color: firstView?.roleColor || 'var(--color-zinc-500)',
       total: group.memberIds.length,
       members
     })
@@ -172,7 +172,7 @@ onUnmounted(() => {
   <aside v-if="chatStore.isConnected && chatStore.activeChannelId" class="long-press-menu w-70 bg-zinc-950 flex flex-col shrink-0 border-l border-white/5">
     <div ref="memberScroller" class="flex-1 overflow-y-auto p-4 space-y-6 custom-scrollbar">
       <div v-for="group in visibleMembers.groups" :key="group.roleId">
-        <h3 class="text-xs font-bold uppercase tracking-widest mb-3 px-2" :style="{ color: group.color }">
+        <h3 class="role-color text-xs font-bold uppercase tracking-widest mb-3 px-2" :style="{ color: group.color }">
           {{ group.heading }} — {{ group.total }}
         </h3>
         <div class="space-y-0.5">

@@ -20,4 +20,6 @@ export const storedRef = <T>(key: string, fallback: T): Ref<T> => {
   return value
 }
 
+export type HourFormat = 'system' | '12' | '24'
+export const hourFormat = storedRef<HourFormat>('settings:hourFormat', 'system')
 export const autoConnectLastServer = storedRef('settings:autoConnectLastServer', true)

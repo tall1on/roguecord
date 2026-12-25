@@ -1,0 +1,172 @@
+/*
+ * Themes. The whole app is written with Tailwind's zinc, indigo and white, as they look in the dark theme. Everything
+ * else changes the variables behind these classes, see `utils/appearance.ts` for the attributes of <html>.
+ */
+:root {
+  color-scheme: dark;
+}
+
+/* An accent colour keeps the lightness of indigo, so that white text on it stays readable. */
+:root[data-accent] {
+  --color-indigo-50: oklch(96.2% calc(0.018 * var(--accent-chroma)) var(--accent-hue));
+  --color-indigo-100: oklch(93% calc(0.034 * var(--accent-chroma)) var(--accent-hue));
+  --color-indigo-200: oklch(87% calc(0.065 * var(--accent-chroma)) var(--accent-hue));
+  --color-indigo-300: oklch(78.5% calc(0.115 * var(--accent-chroma)) var(--accent-hue));
+  --color-indigo-400: oklch(67.3% calc(0.182 * var(--accent-chroma)) var(--accent-hue));
+  --color-indigo-500: oklch(56% calc(0.22 * var(--accent-chroma)) var(--accent-hue));
+  --color-indigo-600: oklch(49% calc(0.24 * var(--accent-chroma)) var(--accent-hue));
+  --color-indigo-700: oklch(45% calc(0.22 * var(--accent-chroma)) var(--accent-hue));
+}
+
+/* Light: the greys swap ends, and coloured text gets dark enough for white. */
+:root[data-theme="light"] {
+  color-scheme: light;
+  --color-white: #09090b;
+  --color-zinc-50: #18181b;
+  --color-zinc-100: #1c1c20;
+  --color-zinc-200: #27272a;
+  --color-zinc-300: #3a3a42;
+  --color-zinc-400: #4e4e57;
+  --color-zinc-500: #62626c;
+  --color-zinc-600: #7a7a85;
+  --color-zinc-700: #cfcfd6;
+  --color-zinc-800: #e2e2e8;
+  --color-zinc-900: #ffffff;
+  --color-zinc-950: #f3f3f6;
+
+  --color-indigo-100: oklch(38% calc(0.17 * var(--accent-chroma, 1)) var(--accent-hue, 277));
+  --color-indigo-200: oklch(42% calc(0.19 * var(--accent-chroma, 1)) var(--accent-hue, 277));
+  --color-indigo-300: oklch(46% calc(0.21 * var(--accent-chroma, 1)) var(--accent-hue, 277));
+  --color-indigo-400: oklch(50% calc(0.23 * var(--accent-chroma, 1)) var(--accent-hue, 277));
+
+  --color-red-200: oklch(39% 0.15 27);
+  --color-red-300: oklch(44% 0.18 27);
+  --color-red-400: oklch(50% 0.2 27);
+  --color-rose-300: oklch(44% 0.18 17);
+  --color-rose-400: oklch(50% 0.2 17);
+  --color-orange-300: oklch(47% 0.13 45);
+  --color-orange-400: oklch(52% 0.15 45);
+  --color-amber-200: oklch(42% 0.1 60);
+  --color-amber-300: oklch(46% 0.11 60);
+  --color-amber-400: oklch(55% 0.14 65);
+  --color-amber-950: oklch(87% 0.12 90);
+  --color-yellow-400: oklch(50% 0.11 80);
+  --color-green-300: oklch(43% 0.12 150);
+  --color-green-400: oklch(48% 0.14 150);
+  --color-green-500: oklch(56% 0.17 150);
+  --color-emerald-300: oklch(43% 0.1 165);
+  --color-emerald-400: oklch(48% 0.12 165);
+  --color-emerald-500: oklch(55% 0.13 163);
+  --color-cyan-300: oklch(45% 0.09 215);
+  --color-cyan-400: oklch(49% 0.1 215);
+  --color-sky-400: oklch(50% 0.13 238);
+  --color-blue-300: oklch(44% 0.19 262);
+  --color-blue-400: oklch(49% 0.21 262);
+  --color-violet-300: oklch(47% 0.2 293);
+  --color-purple-400: oklch(50% 0.22 305);
+  --color-pink-400: oklch(52% 0.2 355);
+  --color-slate-200: #334155;
+  --color-slate-300: #94a3b8;
+  --color-gray-300: #374151;
+  --color-gray-400: #4b5563;
+}
+
+/* Text on something coloured stays white, in both themes. */
+[data-theme="light"] :is(
+  .bg-indigo-600, .bg-indigo-500, .bg-red-600, .bg-red-500, .bg-red-500\/90, .bg-green-500, .bg-orange-500,
+  .hover\:bg-indigo-600:hover, .hover\:bg-indigo-500:hover, .aria-pressed\:bg-indigo-600[aria-pressed="true"]
+):not([class*="disabled:bg-zinc"]:disabled) {
+  --color-white: #fff;
+  --color-zinc-100: #fff;
+  --color-zinc-200: #f4f4f5;
+  --color-zinc-300: #e4e4e7;
+  --color-indigo-100: #fff;
+  --color-indigo-200: #fff;
+}
+
+/* The knob of a switch. */
+[data-theme="light"] [class*="after:bg-white"] {
+  --color-white: #fff;
+}
+
+/* Black text belongs to white and yellow buttons. The white ones became dark. */
+[data-theme="light"] .bg-white {
+  --color-black: #fff;
+}
+
+/* Pictures and films stay on black, with the controls of the dark theme. */
+[data-theme="light"] :is(.bg-black, .bg-black\/70, .bg-black\/95, .video-player) {
+  color-scheme: dark;
+  --color-white: #fff;
+  --color-zinc-50: #fafafa;
+  --color-zinc-100: #f4f4f5;
+  --color-zinc-200: #e4e4e7;
+  --color-zinc-300: #d4d4d8;
+  --color-zinc-400: #9f9fa9;
+  --color-zinc-500: #71717b;
+  --color-zinc-600: #52525c;
+  --color-zinc-700: #3f3f46;
+  --color-zinc-800: #27272a;
+  --color-zinc-900: #18181b;
+  --color-zinc-950: #09090b;
+  --color-indigo-200: oklch(87% calc(0.065 * var(--accent-chroma, 1)) var(--accent-hue, 277));
+  --color-indigo-300: oklch(78.5% calc(0.115 * var(--accent-chroma, 1)) var(--accent-hue, 277));
+  --color-indigo-400: oklch(67.3% calc(0.182 * var(--accent-chroma, 1)) var(--accent-hue, 277));
+  --color-red-300: oklch(80.8% 0.114 19.6);
+  --color-red-400: oklch(70.4% 0.191 22.2);
+  --color-amber-200: oklch(92.4% 0.12 95.7);
+  --color-amber-300: oklch(87.9% 0.169 91.6);
+  --color-green-400: oklch(79.2% 0.209 151.7);
+  --color-emerald-300: oklch(84.5% 0.143 165);
+}
+
+/* Colours that are not from the palette: link previews, maps and the emoji picker. */
+[data-theme="light"] {
+  .bg-\[\#2b2d31\], .bg-\[\#111214\] { background-color: var(--color-zinc-950); }
+  .hover\:bg-\[\#30343b\]:hover, .hover\:bg-\[\#17181c\]:hover { background-color: var(--color-zinc-800); }
+  .border-\[\#3f4147\], .border-\[\#4a4d55\] { border-color: var(--color-zinc-700); }
+
+  /* The map is drawn light, and only turned dark for the dark theme. */
+  .leaflet-container { background: #e5e3df; }
+  .leaflet-container .leaflet-tile-pane { filter: none !important; }
+  .leaflet-container :is(.leaflet-tooltip, .leaflet-popup-content-wrapper, .leaflet-popup-tip, .leaflet-bar a) {
+    border-color: var(--color-zinc-700) !important;
+    background: #fff !important;
+    color: var(--color-zinc-200) !important;
+  }
+  .leaflet-container .leaflet-bar a:hover { background: var(--color-zinc-800) !important; }
+  .leaflet-container .leaflet-tooltip-top::before { border-top-color: #fff !important; }
+  .leaflet-container .leaflet-tooltip-bottom::before { border-bottom-color: #fff !important; }
+
+  .emoji-picker .emoji-footer { background: var(--color-zinc-950) !important; border-color: var(--color-zinc-800) !important; }
+  .emoji-picker .emoji-footer .emoji-desc { color: var(--color-zinc-300) !important; }
+  .emoji-picker :is(.emoji-block, .emoji-group):hover { background: var(--color-zinc-800) !important; }
+
+  /* Roles have the colours of the dark theme. */
+  .role-color { filter: brightness(0.5) saturate(1.5); }
+}
+
+/* Messages are in pixels, so the text size of the root element does not reach them. */
+:root[data-text-size] .message-text,
+:root[data-text-size] .message-author {
+  font-size: calc(14px * var(--text-scale));
+}
+
+/* Compact: no pictures, and name and text in one line. */
+[data-density="compact"] {
+  .message-row { padding-block: 1px; }
+  .message-avatar { display: none; }
+  .message-head { display: inline-flex; max-width: 60%; margin: 0 0.5rem 0 0; vertical-align: bottom; }
+  .message-time { order: -1; min-width: 2.75rem; }
+  .message-text { display: inline; }
+}
+
+/* `reduced` comes from the setting, or from the system. Loading indicators keep turning. */
+:root[data-motion="reduced"] *:not(.animate-spin),
+:root[data-motion="reduced"] *:not(.animate-spin)::before,
+:root[data-motion="reduced"] *:not(.animate-spin)::after {
+  scroll-behavior: auto !important;
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}

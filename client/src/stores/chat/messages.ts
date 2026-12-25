@@ -16,7 +16,7 @@ type MessagesContext = {
   normalizeMessageReactions: (reactions: unknown) => MessageReaction[];
   normalizeIncomingMessage: (message: Message) => Message;
   normalizeIncomingMessages: (messages: Message[]) => Message[];
-  playNewMessageNotificationSound: () => void;
+  playNewMessageNotificationSound: (message: Message) => void;
 };
 
 /** The messages of the channels that were opened, and which channels have unread ones. */
@@ -295,7 +295,7 @@ export const useMessages = ({
         list.splice(index, 0, msg);
         changedWhileLoading.get(msg.channel_id)?.set(msg.id, true);
         if (msg.user_id !== currentUser.value?.id) {
-          playNewMessageNotificationSound();
+          playNewMessageNotificationSound(msg);
         }
       }
       if (!pageState.initialized) {

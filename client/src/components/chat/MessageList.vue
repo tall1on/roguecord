@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
+import { getHour12 } from '../../utils/timeFormat'
 import { useChatStore, type Channel } from '../../stores/chat'
 import {
   buildMessageViewEntries,
@@ -48,6 +49,7 @@ const messageViewInput = computed<ChatViewMessagesInput>(() => ({
   channelId: props.channel.id,
   messages: chatStore.activeChannelMessages.map((message) => toChatViewMessage(message)),
   now: currentTimeMs.value,
+  hour12: getHour12(),
   embedParentHost: typeof window !== 'undefined' ? window.location.hostname : '',
   currentUserId: chatStore.currentUser?.id || null,
   roleContext: createChatViewRoleContext(chatStore.serverRoles)

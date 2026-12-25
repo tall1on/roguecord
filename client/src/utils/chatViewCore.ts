@@ -74,9 +74,9 @@ const normalizeDisplayDate = (dateString: string): Date => {
   return new Date(normalizedDateString)
 }
 
-export const formatTime = (dateString: string): string => {
+export const formatTime = (dateString: string, hour12?: boolean): string => {
   const date = normalizeDisplayDate(dateString)
-  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+  return date.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12 })
 }
 
 export const getMessageDayKey = (dateString: string): string => {
@@ -791,6 +791,8 @@ export type ChatViewMessagesInput = {
   channelId: string
   messages: ChatViewMessageInput[]
   now: number
+  /** The setting for times. Undefined is like the system. */
+  hour12?: boolean
   embedParentHost: string
   currentUserId: string | null
   roleContext: ChatViewRoleContext
@@ -810,7 +812,7 @@ const createMessageViewEntry = (message: ChatViewMessageInput, input: ChatViewMe
     authorUsername: user?.username || 'Unknown User',
     authorAvatarUrl: user?.avatar_url || null,
     roleColor: getMessageRoleColor(message, input.roleContext),
-    timeLabel: formatTime(message.created_at),
+    timeLabel: formatTime(message.created_at, input.hour12),
     reply: createReplyPreview(message.reply_to_message),
     contentHtml,
     attachments: message.attachments.map(createAttachmentView),
@@ -933,8 +935,8 @@ export const buildMemberListView = (input: ChatViewMembersInput): ChatViewMember
     membersById[user.id] = {
       id: user.id,
       roleColor,
-      onlineColor: roleColor || '#d4d4d8',
-      offlineColor: roleColor ? `${roleColor}b3` : '#71717a',
+      onlineColor: roleColor || 'var(--color-zinc-300)',
+      offlineColor: roleColor ? `${roleColor}b3` : 'var(--color-zinc-500)',
       statusLine: getUserStatusLine(user),
       presenceStatus,
       presenceColorClass: getPresenceStatusColorClass(presenceStatus),
@@ -949,7 +951,7 @@ export const buildMemberListView = (input: ChatViewMembersInput): ChatViewMember
     return {
       roleId,
       heading: firstView?.roleHeading || (firstMember ? getRoleHeading(firstMember) : 'Members'),
-      color: firstView?.roleColor || '#71717a',
+      color: firstView?.roleColor || 'var(--color-zinc-500)',
       memberIds: sortedMembers.map((user) => user.id)
     }
   })
