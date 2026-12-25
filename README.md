@@ -139,7 +139,7 @@ For a deeper component-level breakdown, see [`ARCHITECTURE.md`](ARCHITECTURE.md)
 | Layer | Technologies |
 |-------|--------------|
 | **Desktop client** | Tauri 2 (Rust shell); bundles for Linux (deb/rpm/AppImage), Windows (NSIS), and macOS (app/dmg) |
-| **Client UI** | Vue 3 (`<script setup>` Composition API), Vue Router 5, Pinia 4, Tailwind CSS 4, `lucide-vue-next` icons, Twemoji (`twemoji` + `vue3-twemoji-picker-final`) |
+| **Client UI** | Vue 3 (`<script setup>` Composition API), Vue Router 5, Pinia 4, Tailwind CSS 4, `lucide-vue-next` icons, Twemoji (a font for all text, `twemoji` for pictures, `vue3-twemoji-picker-final`) |
 | **Client build** | Vite 8, TypeScript 7 (tsgo via `typescript-native-bridge`), `vue-tsc`, `mediasoup-client` |
 | **Server** | Node.js + TypeScript (run via `tsx`), `ws`, Mediasoup (SFU), SQLite (Prisma Client and Prisma Migrate), `dotenv` |
 | **Object storage** | AWS SDK v3 (`@aws-sdk/client-s3` + `@aws-sdk/s3-request-presigner`) for S3-compatible backends with pre-signed URLs |
