@@ -68,6 +68,11 @@ model channels {
   type                 String
   position             Int                    @default(0)
   feed_url             String?
+  user_limit           Int                    @default(0)
+  audio_bitrate        Int?
+  has_password         Int                    @default(0)
+  temporary_owner_id   String?
+  afk_minutes          Int?
   channel_read_states  channel_read_states[]
   categories           categories?            @relation(fields: [category_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   folder_channel_files folder_channel_files[]
@@ -368,4 +373,27 @@ model users {
 
   @@index([username], map: "idx_users_username")
   @@index([public_key], map: "idx_users_public_key")
+}
+
+model voice_channel_passwords {
+  channel_id String @id
+  salt       String
+  hash       String
+}
+
+model voice_restrictions {
+  user_id    String
+  channel_id String    @default("")
+  kind       String
+  actor_id   String
+  created_at DateTime? @default(now())
+
+  @@id([user_id, channel_id, kind])
+}
+
+model voice_whisper_blocks {
+  user_id         String
+  blocked_user_id String
+
+  @@id([user_id, blocked_user_id])
 }

@@ -8,6 +8,7 @@ import {
 } from '../../videoLayers';
 import { ClientConnection, connectionManager } from '../connectionManager';
 import { isRoomPeerOwned, type MediaSource, normalizeMediaSource } from '../shared/voiceRooms';
+import { setConsumerActive } from '../shared/voiceState';
 import { setViewer } from './voiceProducers';
 
 const handleConsume = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, producer_id: string, rtpCapabilities: any, request_id?: string }) => {
@@ -40,7 +41,9 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     return;
   }
 
-  const canConsume = room.router.canConsume({ producerId: producer_id, rtpCapabilities });
+  // The router also knows whispers, which are only for those they are meant for.
+  const producer = findRoomProducer(room, producer_id);
+  const canConsume = !!producer && room.router.canConsume({ producerId: producer_id, rtpCapabilities });
   if (!canConsume) {
     console.error('[WebRTC][server][consumer] Cannot consume', {
       userId: client.userId,
@@ -63,11 +66,6 @@ const handleConsume = async (client: ClientConnection, payload: { channel_id: st
     }));
     return;
   }
-
-  const producer = Array.from(room.peers.values())
-    .map((roomPeer) => roomPeer.producers.get(producer_id))
-    .find((roomProducer): roomProducer is NonNullable<typeof roomProducer> => roomProducer !== undefined);
-
 
   let consumer;
   try {
@@ -213,7 +211,7 @@ const handleResumeConsumer = async (client: ClientConnection, payload: { channel
   if (typeof consumer.resume !== 'function') return;
 
   try {
-    await consumer.resume();
+    await setConsumerActive(peer, consumer, true);
   } catch (error) {
     console.error('[WebRTC][server][consumer] consumer.resume failed', {
       userId: client.userId,
@@ -257,7 +255,7 @@ const handlePauseConsumer = async (client: ClientConnection, payload: { channel_
   if (typeof consumer.pause !== 'function') return;
 
   try {
-    await consumer.pause();
+    await setConsumerActive(peer, consumer, false);
   } catch (error) {
     console.error('[WebRTC][server][consumer] consumer.pause failed', {
       userId: client.userId,

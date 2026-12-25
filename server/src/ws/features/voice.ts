@@ -1,7 +1,7 @@
 import type { HandlerMap } from '../registry';
-import type { AccessSnapshot } from '../../access';
+import { getAccess, type AccessSnapshot } from '../../access';
 import { getOrCreateRoom, getPeer, type Peer, type Room, rooms } from '../../mediasoup';
-import { getChannelById, getUserById } from '../../models';
+import { getUserById } from '../../models';
 import {
   buildVoiceRoomAnalytics,
   clearVoiceChannelStats,
@@ -12,23 +12,27 @@ import { ClientConnection, connectionManager } from '../connectionManager';
 import { driveParticipants } from '../drive';
 import { trackRecordings } from '../driveTrackRecordingsRuntime';
 import { broadcastActiveRuns, driveTracksStore, endDriveTrackRun } from '../driveTracks';
-import { broadcastToChannel, canInChannel, requireChannelPermission } from '../shared/channelAccess';
+import { broadcastToChannel } from '../shared/channelAccess';
 import { getResolvedUser } from '../shared/members';
+import { allowMove, checkJoinPassword, endMove, hasPlaceIn, joinProblem, type JoinRefusal, refuseJoin, wasMovedTo } from '../shared/voiceAdmission';
 import {
   beginPendingRoomJoin,
   cleanupRoomIfEmpty,
   endPendingRoomJoin,
   getPendingRoomJoinCount,
   isRoomPeerOwned,
-  mediaPermission,
-  normalizeMediaSource
+  mediaPermission
 } from '../shared/voiceRooms';
+import {
+  applyRestrictions, broadcastVoiceState, loadVoiceRestrictions, refreshPriority, updateMicrophone, VOICE_VERSION, voiceState
+} from '../shared/voiceState';
 import { reconcileAllProducerActiveLayers } from './voiceConsumers';
 import { withdrawMedia } from './voiceProducers';
+import { refreshWhispers, stopWhisper } from './voiceWhisper';
 
 const handleJoinVoiceChannel = async (
   client: ClientConnection,
-  payload: { channel_id: string, isMuted?: boolean, isDeafened?: boolean, takeover?: boolean, session_id?: string }
+  payload: { channel_id: string, isMuted?: boolean, isDeafened?: boolean, takeover?: boolean, session_id?: string, voice_version?: unknown, password?: unknown }
 ) => {
   const userId = client.userId;
   if (!userId) return;
@@ -39,9 +43,11 @@ const handleJoinVoiceChannel = async (
   client.pendingVoiceJoin = pendingJoin;
   if (typeof payload.session_id === 'string' && payload.session_id.length <= 64) client.voiceSessionId = payload.session_id;
   const isWanted = () => client.ws.readyState === 1 && client.userId === userId && client.pendingVoiceJoin === pendingJoin;
-  const isMuted = payload?.isMuted ?? false;
-  const isDeafened = payload?.isDeafened ?? false;
-  const takeover = payload?.takeover ?? false;
+  const isMuted = payload.isMuted === true;
+  const isDeafened = payload.isDeafened === true;
+  const takeover = payload.takeover ?? false;
+  const voiceVersion = typeof payload.voice_version === 'number' && payload.voice_version >= VOICE_VERSION ? VOICE_VERSION : undefined;
+  const refuse = (refusal: JoinRefusal) => refuseJoin(client, channel_id, refusal, voiceVersion);
 
   try {
     const user = await getUserById(userId);
@@ -50,14 +56,16 @@ const handleJoinVoiceChannel = async (
     const avatarUrl = resolvedJoiner?.avatar_url || user.avatar_url;
     const driverAvatarUrl = resolvedJoiner?.driver_avatar_url || user.driver_avatar_url;
     // Validate immediately before admission so deletion or identity changes during lookups cannot create a stale room.
-    const channel = await getChannelById(channel_id);
+    await loadVoiceRestrictions();
+    const access = await getAccess();
     if (!isWanted()) return;
-    if (!channel || (channel.type !== 'voice' && channel.type !== 'drive')) {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Voice or drive channel not found' } }));
-      return;
-    }
-    if (!(await requireChannelPermission(client, channel_id, 'connect', 'You cannot join this channel', 'Voice or drive channel not found'))) return;
+    const problem = joinProblem(access, userId, channel_id);
+    if (problem) return refuse(problem);
+    const channel = access.channel(channel_id)!;
+    // Whoever is in the call already gets back in with another connection.
+    const wrongPassword = rooms.get(channel_id)?.peers.has(userId) ? null : await checkJoinPassword(client, access, channel, payload.password);
     if (!isWanted()) return;
+    if (wrongPassword) return refuse(wrongPassword);
 
     // Keep the room alive while a join is still acquiring it, so a concurrent leave/abort
     // cannot close the router out from under this join.
@@ -102,26 +110,23 @@ const handleJoinVoiceChannel = async (
 
     try {
       room = await getOrCreateRoom(channel_id);
-      room.type = channel.type;
+      room.type = channel.type as Room['type'];
 
       // Re-validate after room acquisition in case the channel was deleted or changed while creating the router.
-      const currentChannel = await getChannelById(channel_id);
-      const mayConnect = await canInChannel(userId, channel_id, 'connect');
+      const currentAccess = await getAccess();
       if (!isWanted()) {
         abortJoin();
         return;
       }
-      if (currentChannel && !mayConnect) {
-        client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'You cannot join this channel' } }));
-        abortJoin();
-        return;
-      }
-      if (!currentChannel || (currentChannel.type !== 'voice' && currentChannel.type !== 'drive') || currentChannel.type !== channel.type) {
-        client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Voice or drive channel not found' } }));
+      const currentProblem = joinProblem(currentAccess, userId, channel_id)
+        ?? (hasPlaceIn(currentAccess, room, userId) ? null : { reason: 'full' as const, message: 'This channel is full' });
+      if (currentProblem) {
+        refuse(currentProblem);
         abortJoin();
         return;
       }
 
+      const wasMoved = wasMovedTo(userId, channel_id);
       const oldOwner = room.peers.get(userId)?.ownerClient;
       if (oldOwner && oldOwner !== client) {
         const notice = JSON.stringify({ type: 'voice_session_taken_over', payload: { channel_id } });
@@ -162,6 +167,13 @@ const handleJoinVoiceChannel = async (
       peer.ownerClient = client;
       peer.isMuted = isMuted;
       peer.isDeafened = isDeafened;
+      peer.voiceVersion = voiceVersion;
+      peer.wasMoved = wasMoved;
+      peer.isGuest = !currentAccess.can(userId, channel_id, 'connect');
+      peer.isTalking = false;
+      peer.lastActiveAt = Date.now();
+      applyRestrictions(room, peer);
+      endMove(userId);
 
       const isJoinStillCurrent = () => isWanted()
         && isRoomPeerOwned(room as Room, client, peer)
@@ -174,9 +186,8 @@ const handleJoinVoiceChannel = async (
         username: string;
         avatar_url: string | null | undefined;
         driver_avatar_url?: string | null;
-        isMuted: boolean | undefined;
-        isDeafened: boolean | undefined;
-      };
+        isPriority?: boolean;
+      } & ReturnType<typeof voiceState>;
       // Look up each participant once. When nobody is missing, the list is built without yielding, so it is current.
       const profiles = new Map<string, Awaited<ReturnType<typeof getResolvedUser>>>();
       for (;;) {
@@ -196,8 +207,8 @@ const handleJoinVoiceChannel = async (
           username: profile.username,
           avatar_url: profile.avatar_url,
           driver_avatar_url: profile.driver_avatar_url,
-          isMuted: roomPeer.isMuted,
-          isDeafened: roomPeer.isDeafened
+          ...voiceState(roomPeer),
+          ...(roomPeer.isPriority ? { isPriority: true } : {})
         });
       }
 
@@ -209,11 +220,11 @@ const handleJoinVoiceChannel = async (
         callJustStarted = true;
       }
 
-          void broadcastToChannel(channel_id, {
+      void broadcastToChannel(channel_id, {
         type: 'user_joined_voice',
         payload: {
           channel_id,
-          user: { id: user.id, username: user.username, avatar_url: avatarUrl, driver_avatar_url: driverAvatarUrl, isMuted: peer.isMuted, isDeafened: peer.isDeafened }
+          user: { id: user.id, username: user.username, avatar_url: avatarUrl, driver_avatar_url: driverAvatarUrl, ...voiceState(peer) }
         }
       });
 
@@ -230,7 +241,8 @@ const handleJoinVoiceChannel = async (
           channel_id,
           rtpCapabilities: room.router.rtpCapabilities,
           users,
-          started_at: room.callStartedAt
+          started_at: room.callStartedAt,
+          voice_version: VOICE_VERSION
         }
       }));
       if (channel.type === 'drive') driveParticipants.snapshot(channel_id, client);
@@ -261,7 +273,7 @@ export const handleLeaveVoiceChannel = async (client: ClientConnection, payload:
   leaveVoiceRoom(client, payload, options);
 };
 
-const leaveVoiceRoom = (client: ClientConnection, payload: { channel_id: string }, options: { keepTrackRuns?: boolean } = {}) => {
+export const leaveVoiceRoom = (client: ClientConnection, payload: { channel_id: string }, options: { keepTrackRuns?: boolean } = {}) => {
   if (!client.userId) return;
   const { channel_id } = payload;
   
@@ -293,6 +305,9 @@ const leaveVoiceRoom = (client: ClientConnection, payload: { channel_id: string 
   
   const peer = room.peers.get(client.userId);
   if (peer) {
+    stopWhisper(peer);
+    // After a dropped connection the moved person can come back for a while.
+    if (peer.wasMoved && client.ws.readyState !== 1) allowMove(peer.id, channel_id);
     for (const transport of Array.from(peer.transports.values())) {
       try {
         if (typeof transport.close === 'function') transport.close();
@@ -398,16 +413,12 @@ const handleGetVoiceRoomAnalytics = async (client: ClientConnection, payload: { 
   }
 };
 
-/** Pauses the microphone of somebody who is muted, deafened or may not speak, and resumes it when none of these applies. */
-export const updateMicrophone = async (room: Room, peer: Peer) => {
-  for (const producer of [...peer.producers.values()]) {
-    // Pausing screen/camera producers causes remote video frame freeze/black screen.
-    if (normalizeMediaSource(producer.appData?.source, producer.kind) !== 'mic') continue;
-    const maySpeak = await canInChannel(peer.id, room.id, 'speak');
-    if (peer.isMuted || peer.isDeafened || !maySpeak) {
-      if (producer.paused !== true && typeof producer.pause === 'function') await producer.pause();
-    } else if (producer.paused !== false && typeof producer.resume === 'function') await producer.resume();
-  }
+/** Ends the call of one person, who is told why. Every client leaves its call on this message. */
+export const removeFromCall = (room: Room, peer: Peer, reason: 'no_access' | 'disconnected' | 'moved') => {
+  const client = peer.ownerClient;
+  if (!client) return;
+  leaveVoiceRoom(client, { channel_id: room.id });
+  if (client.ws.readyState === 1) client.ws.send(JSON.stringify({ type: 'voice_session_taken_over', payload: { channel_id: room.id, reason } }));
 };
 
 /** Ends calls and streams of people who may no longer take part in them. */
@@ -415,26 +426,24 @@ export const enforceVoiceAccess = async (access: AccessSnapshot) => {
   for (const [channel_id, room] of [...rooms]) {
     if (!access.channel(channel_id)) continue;
     for (const peer of [...room.peers.values()]) {
-      const client = peer.ownerClient;
-      if (client && !access.can(peer.id, channel_id, 'connect')) {
-        leaveVoiceRoom(client, { channel_id });
-        // Clients leave the call on this message. The reason is for those that can show it.
-        if (client.ws.readyState === 1) client.ws.send(JSON.stringify({ type: 'voice_session_taken_over', payload: { channel_id, reason: 'no_access' } }));
+      if (peer.ownerClient && !access.can(peer.id, channel_id, peer.isGuest ? 'view_channel' : 'connect')) {
+        removeFromCall(room, peer, 'no_access');
         continue;
       }
       for (const source of ['camera', 'screen', 'screen-audio'] as const) {
         if (!access.can(peer.id, channel_id, mediaPermission(source))) await withdrawMedia(room, peer, source);
       }
       await updateMicrophone(room, peer);
+      refreshPriority(access, room, peer);
     }
   }
+  await refreshWhispers();
 };
 
 const handleVoiceStateUpdate = async (client: ClientConnection, payload: { channel_id: string, isMuted: boolean, isDeafened: boolean, request_id?: string }) => {
   if (!client.userId) return;
   const channel_id = typeof payload?.channel_id === 'string' ? payload.channel_id : '';
   if (!channel_id) return;
-  const { isMuted, isDeafened } = payload;
 
   const room = rooms.get(channel_id);
   if (!room) return;
@@ -456,21 +465,16 @@ const handleVoiceStateUpdate = async (client: ClientConnection, payload: { chann
     return;
   }
 
-  peer.isMuted = isMuted;
-  peer.isDeafened = isDeafened;
+  peer.isMuted = payload.isMuted === true;
+  peer.isDeafened = payload.isDeafened === true;
+  peer.lastActiveAt = Date.now();
 
   await updateMicrophone(room, peer);
   if (!isRoomPeerOwned(room, client, peer)) return;
 
-  void broadcastToChannel(channel_id, {
-    type: 'voice_state_updated',
-    payload: {
-      channel_id,
-      user_id: client.userId,
-      isMuted,
-      isDeafened
-    }
-  });
+  void broadcastVoiceState(room, peer);
+  refreshPriority(await getAccess(), room, peer);
+  await refreshWhispers();
 };
 
 export const removeUserFromDriveChannels = async (userId: string) => {

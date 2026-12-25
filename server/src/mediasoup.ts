@@ -250,6 +250,21 @@ export interface Peer {
   consumers: Map<string, Consumer>;
   isMuted?: boolean;
   isDeafened?: boolean;
+  /** Muted or deafened by somebody else. */
+  isServerMuted?: boolean;
+  isServerDeafened?: boolean;
+  /** Undefined for clients that do not know moves, whispering and the like. */
+  voiceVersion?: number;
+  /** Was moved here by somebody, and can come back after a dropped connection. */
+  wasMoved?: boolean;
+  /** Was moved here without the right to connect, and stays anyway. */
+  isGuest?: boolean;
+  /** Holds the push to talk key. Only matters without the right to use voice activity. */
+  isTalking?: boolean;
+  isPriority?: boolean;
+  isWhispering?: boolean;
+  /** Epoch ms of the last sign of life, for the AFK channel. */
+  lastActiveAt?: number;
   ownerClient?: ClientConnection;
 }
 

@@ -9,7 +9,9 @@ import { trackRecordings } from '../driveTrackRecordingsRuntime';
 import { driveTracksStore } from '../driveTracks';
 import { broadcastToChannel, canInChannel } from '../shared/channelAccess';
 import { isRoomPeerOwned, mediaPermission, type MediaSource, normalizeMediaSource } from '../shared/voiceRooms';
+import { updateMicrophone } from '../shared/voiceState';
 import { reconcileProducerActiveLayers } from './voiceConsumers';
+import { refreshWhispers } from './voiceWhisper';
 
 const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { channel_id: string, direction: 'send' | 'recv', rtpCapabilities?: unknown }) => {
   if (!client.userId) return;
@@ -107,6 +109,7 @@ const handleCreateWebRtcTransport = async (client: ClientConnection, payload: { 
       ...iceConfig
     }
   }));
+  if (direction === 'recv') void refreshWhispers();
 };
 
 const handleConnectWebRtcTransport = async (client: ClientConnection, payload: { channel_id: string, transport_id: string, dtlsParameters: any }) => {
@@ -372,10 +375,9 @@ const handleProduce = async (client: ClientConnection, payload: { channel_id: st
     cleanupProduced();
     return sendProduceError(client, payload, normalizedSource, 'You cannot share this in this channel');
   }
-  const maySpeak = normalizedSource !== 'mic' || await canInChannel(peer.id, channel_id, 'speak');
-  if (normalizedSource === 'mic' && (peer.isMuted || peer.isDeafened || !maySpeak) && typeof producer.pause === 'function') {
+  if (normalizedSource === 'mic' || normalizedSource === 'screen-audio') {
     try {
-      await producer.pause();
+      await updateMicrophone(room, peer);
     } catch (error) {
       console.error('[WebRTC][server][producer] producer.pause failed', {
         userId: client.userId,
