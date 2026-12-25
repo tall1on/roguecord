@@ -54,6 +54,7 @@ export type RolesState = {
   serverRoles: ServerRole[];
   channelPermissions: ChannelGrants | null;
   ownTimeout: { until: number; reason: string | null } | null;
+  mustAcceptRules: boolean;
   membersHaveDefaults: boolean;
 };
 
@@ -62,6 +63,8 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
   const serverRoles = ref<ServerRole[]>([]);
   /** Set while the signed-in member is in a timeout. Never for admins. */
   const ownTimeout = ref<{ until: number; reason: string | null } | null>(null);
+  /** Until the signed-in member accepted the rules, they have the same rights as in a timeout. */
+  const mustAcceptRules = ref(false);
 
   /** Older servers let every member do what later became permissions, and do not say so. */
   let membersHaveDefaults = true;
@@ -103,7 +106,7 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
 
     const everyone = getServerRoleByKey(ALL_USERS_ROLE_KEY);
     if (everyone && !resolved.some((role) => role.id === everyone.id)) resolved = [...resolved, everyone];
-    return ownTimeout.value && user.id === currentUser.value?.id ? limitRolesToTimeout(resolved) : resolved;
+    return (ownTimeout.value || mustAcceptRules.value) && user.id === currentUser.value?.id ? limitRolesToTimeout(resolved) : resolved;
   };
 
   /** The roles the signed-in member looks at the server with, instead of their own. */
@@ -261,6 +264,7 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
   const handlers: MessageHandlers = {
     moderation_state: (payload: any) => {
       ownTimeout.value = payload.own_timeout ?? null;
+      mustAcceptRules.value = payload.must_accept_rules === true;
     },
     server_roles_list: (payload: any) => {
       applyServerRoles(payload.roles);
@@ -289,18 +293,21 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     serverRoles.value = [];
     channelPermissions.value = null;
     ownTimeout.value = null;
+    mustAcceptRules.value = false;
     rolePreview.value = null;
     membersHaveDefaults = true;
   };
 
   const exportState = (): RolesState => ({
-    serverRoles: serverRoles.value, channelPermissions: channelPermissions.value, ownTimeout: ownTimeout.value, membersHaveDefaults
+    serverRoles: serverRoles.value, channelPermissions: channelPermissions.value, ownTimeout: ownTimeout.value,
+    mustAcceptRules: mustAcceptRules.value, membersHaveDefaults
   });
   const importState = (state: RolesState) => {
     membersHaveDefaults = state.membersHaveDefaults;
     serverRoles.value = state.serverRoles;
     channelPermissions.value = state.channelPermissions;
     ownTimeout.value = state.ownTimeout;
+    mustAcceptRules.value = state.mustAcceptRules;
   };
 
   return {
@@ -308,6 +315,7 @@ export const useRoles = ({ server, currentUser }: RolesContext) => {
     importState,
     serverRoles,
     ownTimeout,
+    mustAcceptRules,
     getPrimaryServerRole,
     resolveUserServerRoles,
     getUserRoleKeys,

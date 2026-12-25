@@ -1,5 +1,6 @@
 import { defineAsyncComponent, type Component } from 'vue'
 import type { useChatStore } from '../../stores/chat'
+import { useCommunityStore } from '../../stores/community'
 import { useModerationStore } from '../../stores/moderation'
 import { supportsVoiceSettings } from '../../utils/voiceChannels'
 
@@ -84,6 +85,22 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     component: defineAsyncComponent(() => import('./server/BansSection.vue'))
   },
   {
+    id: 'automod',
+    label: 'AutoMod',
+    title: 'AutoMod',
+    group: 'moderation',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_automod'),
+    component: defineAsyncComponent(() => import('./server/AutomodSection.vue'))
+  },
+  {
+    id: 'raids',
+    label: 'Raid Protection',
+    title: 'Raid Protection',
+    group: 'moderation',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_automod'),
+    component: defineAsyncComponent(() => import('./server/RaidSection.vue'))
+  },
+  {
     id: 'audit-log',
     label: 'Audit Log',
     title: 'Audit Log',
@@ -106,6 +123,30 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     group: 'members',
     allowed: (chat) => chat.currentUserHasPermission('manage_roles'),
     component: defineAsyncComponent(() => import('./server/PrivilegeKeysSection.vue'))
+  },
+  {
+    id: 'welcome',
+    label: 'Welcome',
+    title: 'Welcome',
+    group: 'members',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/WelcomeSection.vue'))
+  },
+  {
+    id: 'member-rules',
+    label: 'Rules',
+    title: 'Rules for New Members',
+    group: 'members',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/MemberRulesSection.vue'))
+  },
+  {
+    id: 'questions',
+    label: 'Questions',
+    title: 'Questions for New Members',
+    group: 'members',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/QuestionsSection.vue'))
   }
 ]
 
