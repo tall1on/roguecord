@@ -2,6 +2,8 @@ import fs from 'node:fs';
 import {
   getAllFolderChannelFiles,
   getAllMessageAttachments,
+  getEvents,
+  setEventImageStorage,
   updateFolderChannelFileStorage,
   updateMessageAttachmentStorage
 } from '../models';
@@ -24,7 +26,7 @@ export type StorageMigrationProgressState = {
 };
 
 type StoredRecord = {
-  kind: 'folder_file' | 'message_attachment';
+  kind: 'folder_file' | 'message_attachment' | 'event_image';
   id: string;
   channelId: string;
   storageName: string;
@@ -58,7 +60,11 @@ const isSameS3Config = (left: S3StorageConfig, right: S3StorageConfig) => (
 const listStoredRecords = async (): Promise<StoredRecord[]> => {
   const folderFiles = await getAllFolderChannelFiles();
   const attachments = await getAllMessageAttachments();
-  return [
+  const eventImages: StoredRecord[] = (await getEvents()).flatMap((event) => event.image_storage_provider && event.image_storage_name ? [{
+    kind: 'event_image', id: event.id, channelId: 'event-images', storageName: event.image_storage_name, mimeType: event.image_mime_type,
+    storageProvider: event.image_storage_provider, storageKey: event.image_storage_key, migratedToS3At: null
+  }] : []);
+  const files: StoredRecord[] = [
     ...folderFiles.map((file) => ({ file, kind: 'folder_file' as const, migratedToS3At: file.migrated_to_s3_at || null })),
     ...attachments.map((file) => ({ file, kind: 'message_attachment' as const, migratedToS3At: null }))
   ].map(({ file, kind, migratedToS3At }) => ({
@@ -71,12 +77,15 @@ const listStoredRecords = async (): Promise<StoredRecord[]> => {
     storageKey: file.storage_key,
     migratedToS3At
   }));
+  return [...files, ...eventImages];
 };
 
 const updateStoredRecord = async (record: StoredRecord) => {
   const { storageProvider, storageKey, migratedToS3At } = record;
   if (record.kind === 'folder_file') {
     await updateFolderChannelFileStorage({ fileId: record.id, storageProvider, storageKey, migratedToS3At });
+  } else if (record.kind === 'event_image') {
+    await setEventImageStorage(record.id, storageProvider, storageKey);
   } else {
     await updateMessageAttachmentStorage({ attachmentId: record.id, storageProvider, storageKey });
   }

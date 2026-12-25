@@ -12,6 +12,9 @@ const MAX_LIST_DEPTH = 5;
 
 export type TextStyle = 'bold' | 'italic' | 'underline' | 'strike' | 'spoiler';
 
+/** Like in Discord: time, with seconds, date, long date, both, with the weekday, and relative to now. */
+export type TimeFormat = 't' | 'T' | 'd' | 'D' | 'f' | 'F' | 'R';
+
 export type TextNode =
   | { type: 'text'; text: string }
   | { type: TextStyle; children: TextNode[] }
@@ -21,6 +24,8 @@ export type TextNode =
   | { type: 'link'; url: string; label: TextNode[] | null; preview: boolean }
   | { type: 'user' | 'role' | 'channel'; id: string }
   | { type: 'everyone'; name: 'everyone' | 'here' }
+  /** A moment in milliseconds, for every reader in their own time zone. */
+  | { type: 'time'; at: number; format: TimeFormat }
   | { type: 'heading'; level: number; children: TextNode[] }
   | { type: 'quote'; children: TextNode[] }
   | { type: 'list'; ordered: boolean; start: number; items: TextNode[][] };
@@ -36,6 +41,8 @@ const LIST_ITEM = /( *)(?:[-*]|(\d{1,9})\.) +(?=\S)/y;
 const SCHEME = /https?:\/\//iy;
 const HIDDEN_PREVIEW = /<(https?:\/\/[^\s<>]+)>/iy;
 const MENTION = /<(@[&!]?|#)([\w-]{1,64})>/y;
+const TIME = /<t:(-?\d{1,13})(?::([tTdDfFR]))?>/y;
+const MAX_TIME_MS = 8.64e15;
 const EVERYONE = /@(everyone|here)(?![\p{L}\p{N}_])/uy;
 const LANGUAGE = /^([\w+\-.#]{1,20})\n/;
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
@@ -299,6 +306,11 @@ const createInlineReader = (text: string, inQuote: boolean) => {
         add({ type: 'link', url: address[1]!, label: null, preview: false }, pos + address[0].length);
         return;
       }
+      const time = matchAt(TIME, text, pos);
+      if (time && Math.abs(Number(time[1]) * 1000) <= MAX_TIME_MS) {
+        add({ type: 'time', at: Number(time[1]) * 1000, format: (time[2] ?? 'f') as TimeFormat }, pos + time[0].length);
+        return;
+      }
       const mention = matchAt(MENTION, text, pos);
       if (!mention) {
         pos++;
@@ -417,6 +429,9 @@ const parseBlocks = (text: string, inQuote: boolean): TextNode[] => {
 };
 
 export const parseMessageText = (content: string): TextNode[] => parseBlocks(content.replace(/\r\n?/g, '\n'), false);
+
+/** Text that shows up exactly as it is, without formatting, links or mentions. */
+export const escapeMessageText = (text: string): string => text.replace(/[\\*_~|<>[\]@:`#-]/g, '\\$&');
 
 /** Calls `visit` for every node, from the outside to the inside. */
 export const visitTextNodes = (nodes: readonly TextNode[], visit: (node: TextNode) => void): void => {

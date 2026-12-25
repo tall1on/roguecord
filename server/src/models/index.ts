@@ -1,6 +1,7 @@
 export * from './auditLog';
 export * from './channels';
 export * from './complaints';
+export * from './events';
 export * from './messagePins';
 export * from './mentions';
 export * from './invites';
@@ -10,6 +11,7 @@ export * from './messageSearch';
 export * from './moderation';
 export * from './notificationSettings';
 export * from './overrides';
+export * from './polls';
 export * from './privilegeKeys';
 export * from './readStates';
 export * from './roles';
