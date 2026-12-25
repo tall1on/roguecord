@@ -1,6 +1,7 @@
 import { defineStore } from 'pinia'
 import { reactive } from 'vue'
 import { useChatStore } from './chat'
+import { useEventNoticesStore } from './eventNotices'
 import { useNotificationsStore } from './notifications'
 
 type WatchState = { unread: boolean; mentions: number }
@@ -37,6 +38,11 @@ export const useOtherServersStore = defineStore('otherServers', () => {
       if (connection.id === chat.activeConnectionId || !payload.server || looks.get(url) === look) return
       looks.set(url, look)
       chat.applyServerLook(connection.id, payload.server)
+    } else if (type === 'event' && connection.id !== chat.activeConnectionId && ['start', 'reminder', 'cancelled'].includes(payload.kind)) {
+      useEventNoticesStore().show({
+        kind: payload.kind, id: toText(payload.id, MAX_NAME), name: toText(payload.name, MAX_NAME), starts_at: Number(payload.starts_at) || 0,
+        channel_id: toText(payload.channel_id, MAX_NAME) || null
+      }, connection.address, connection.name)
     } else if (type === 'message' && connection.id !== chat.activeConnectionId) {
       const message = payload as WatchMessage
       useNotificationsStore().notifyElsewhere(connection.address, connection.name, {

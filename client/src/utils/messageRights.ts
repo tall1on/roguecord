@@ -19,7 +19,7 @@ export const canReactInChannel = (channelId: string) => useChatStore().canInChan
 export const canEditMessage = (message: Message) => {
   const chat = useChatStore()
   const channel = chat.channels.find((entry) => entry.id === message.channel_id)
-  return chat.hasMessageTools && message.user_id === chat.currentUser?.id && !!channel && !getPostingProblem(channel)
+  return chat.hasMessageTools && !message.poll && message.user_id === chat.currentUser?.id && !!channel && !getPostingProblem(channel)
 }
 
 /** Pinning, and deleting several messages at once. */

@@ -1,5 +1,6 @@
 import { parseMessageText, type TextNode } from '../../../server/src/messageText'
 import { plainTextOf, type MentionNames } from '../../../server/src/plainText'
+import { formatTimestamp } from './timestamps'
 
 // The server's own rules, so that both sides always see the same mentions and links.
 export * from '../../../server/src/messageText'
@@ -19,4 +20,5 @@ export const readMessageText = (content: string): readonly TextNode[] => {
 }
 
 /** The text of a message without markup and with names instead of ids. */
-export const toPlainText = (content: string, names: MentionNames, options?: { preview?: boolean }): string => plainTextOf(readMessageText(content), names, options)
+export const toPlainText = (content: string, names: MentionNames, options?: { preview?: boolean }): string =>
+  plainTextOf(readMessageText(content), names, { ...options, timeLabel: formatTimestamp })

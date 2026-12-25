@@ -20,6 +20,12 @@
   color: var(--color-blue-300);
 }
 
+.msg-time {
+  padding: 0 0.2em;
+  border-radius: 0.25em;
+  background: var(--color-zinc-800);
+}
+
 .msg-h1,
 .msg-h2,
 .msg-h3 {

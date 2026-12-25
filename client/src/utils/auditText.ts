@@ -36,6 +36,11 @@ const SENTENCES: Record<string, string> = {
   'voice.deafen': 'deafened {target} for everybody',
   'voice.undeafen': 'undeafened {target}',
   'voice.disconnect': 'disconnected {target} from voice',
+  'poll.end': 'ended a poll of {target}',
+  'event.start': 'started the event {target}',
+  'event.end': 'ended the event {target}',
+  'event.skip': 'left out the next time of the event {target}',
+  'event.cancel': 'cancelled the event {target}',
   'server.update': 'changed the server settings',
   'server.storage': 'changed the storage settings',
   'server.join_settings': 'changed who can join',
@@ -49,7 +54,7 @@ const SENTENCES: Record<string, string> = {
 
 const NOUNS: Record<string, string> = {
   channel: 'channel', category: 'category', role: 'role', override: 'channel permissions', message: 'message', voice: 'voice', invite: 'invite',
-  key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint'
+  key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint', event: 'event', poll: 'poll'
 }
 const VERBS: Record<string, string> = { create: 'created', update: 'changed', delete: 'deleted', reorder: 'reordered', use: 'used' }
 

@@ -2,7 +2,14 @@ import { shallowReactive, type Component } from 'vue'
 import type { Channel, Message } from '../stores/chat'
 
 /** Something a feature shows in a message under its text, such as a poll. The component gets the message as `message`. */
-type MessageBlock = { id: string; order: number; shows: (message: Message) => boolean; component: Component }
+type MessageBlock = {
+  id: string
+  order: number
+  shows: (message: Message) => boolean
+  component: Component
+  /** Whether it says everything that is in the text, so that the text does not have to be shown as well. */
+  replacesText?: (message: Message) => boolean
+}
 /** A button in the header of a text channel. The component gets the channel as `channel`. */
 type HeaderAction = { id: string; order: number; shows?: (channel: Channel) => boolean; component: Component }
 

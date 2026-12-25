@@ -57,14 +57,14 @@ export const getMenuSections = <K extends MenuKind>(kind: K, target: MenuTargets
     .map(({ id, title, order, items }) => ({ id, title, order, items: items(target) }))
     .filter((section) => section.items.length > 0)
 
-export type OpenMenu = { kind: MenuKind; target: MenuTargets[MenuKind]; x: number; y: number }
+export type OpenMenu = { kind: MenuKind; target: MenuTargets[MenuKind]; x: number; y: number; side?: 'above' }
 export const openedMenu = shallowRef<OpenMenu | null>(null)
 
 export const closeMenu = () => { openedMenu.value = null }
 
-/** Opens the menu at the pointer. Without anything to show, a menu that is open closes. */
-export const openMenu = <K extends MenuKind>(event: MouseEvent, kind: K, target: MenuTargets[K]) => {
+/** Opens the menu at the pointer, or above it. Without anything to show, a menu that is open closes. */
+export const openMenu = <K extends MenuKind>(event: MouseEvent, kind: K, target: MenuTargets[K], side?: 'above') => {
   event.preventDefault()
   event.stopPropagation()
-  openedMenu.value = getMenuSections(kind, target).length ? { kind, target, x: event.clientX, y: event.clientY } : null
+  openedMenu.value = getMenuSections(kind, target).length ? { kind, target, x: event.clientX, y: event.clientY, side } : null
 }

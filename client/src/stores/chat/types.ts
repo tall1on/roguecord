@@ -1,3 +1,4 @@
+import type { Poll } from '../../utils/polls';
 import type { ServerPermission } from '../../utils/serverPermissions';
 
 /** What a part of the store does with messages from the server, by message type. */
@@ -107,6 +108,7 @@ export interface Message {
   reactions: MessageReaction[];
   /** Whom the message mentions. The server decides this, so it only names what the author may mention. */
   mentions?: MessageMentions;
+  poll?: Poll;
 }
 
 export interface MessageMentions {

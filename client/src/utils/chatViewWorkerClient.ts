@@ -1,3 +1,4 @@
+import type { CalendarEvent } from './calendarFile'
 import type {
   ChatViewEntry,
   ChatViewMemberListView,
@@ -151,4 +152,10 @@ export const computeMembersViewInWorker = async (input: ChatViewMembersInput): P
 export const highlightCodeInWorker = async (text: string, language: string): Promise<string | null> => {
   const { html } = await requestWorker('highlight', (requestId) => ({ type: 'highlight', requestId, text, language }))
   return html
+}
+
+/** An event as calendar file. */
+export const createCalendarFileInWorker = async (event: CalendarEvent): Promise<string> => {
+  const { text } = await requestWorker('calendar', (requestId) => ({ type: 'calendar', requestId, event }))
+  return text
 }
