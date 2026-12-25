@@ -4,6 +4,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { getAccess } from '../../access';
 import { recordAudit } from '../../audit';
+import { isUnicodeEmoji } from '../../emojiText';
+import { customEmojiText, readCustomEmoji } from '../../expressions/rules';
 import { filterMessage } from '../../messages/filters';
 import {
   createMessage,
@@ -14,8 +16,8 @@ import {
   getChannelMessagesAfter,
   getChannelMessagesAround,
   getMessageAttachments,
-  getMessageById,
   getMessageReactionSummary,
+  getExpression,
   getUserById,
   markChannelReadUpToMessage,
   type MessagePage,
@@ -25,7 +27,7 @@ import {
 import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../../storage/localFiles';
 import { buildS3StorageKey, uploadFileToS3 } from '../../storage/s3Storage';
 import type { ClientConnection } from '../connectionManager';
-import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermission, sendError } from '../shared/channelAccess';
+import { broadcastToChannel, postingProblem, requireChannelPermission, sendError } from '../shared/channelAccess';
 import { claimSlowmode } from '../shared/slowmode';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
@@ -36,7 +38,7 @@ import {
   sanitizeFileName,
   storeFile
 } from '../shared/files';
-import { isId, messageTextProblem, moderatableAuthors, requireMessage } from '../shared/messageTargets';
+import { isId, messageTextProblem, moderatableAuthors, replyProblem, requireMessage } from '../shared/messageTargets';
 import { publishMessage } from '../shared/publish';
 import { getStorageRuntimeConfig } from '../shared/storageConfig';
 
@@ -118,13 +120,8 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     return;
   }
 
-  if (replyToMessageId) {
-    const replyToMessage = await getMessageById(replyToMessageId);
-    if (!replyToMessage || replyToMessage.channel_id !== channel_id || !(await canInChannel(client.userId, channel_id, 'read_message_history'))) {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Reply target not found' } }));
-      return;
-    }
-  }
+  const replyError = await replyProblem(client.userId, channel_id, replyToMessageId);
+  if (replyError) return sendError(client, replyError);
 
   const fileNames = attachments.map((attachment) => sanitizeFileName(typeof attachment?.file_name === 'string' ? attachment.file_name : 'attachment'));
   const refusal = await filterMessage({ userId: client.userId, channelId: channel_id, content, fileNames, isEdit: false });
@@ -207,29 +204,32 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
   await publishMessage(message);
 };
 
-// Emoji only: other clients render this text.
-const isReactionEmoji = (value: string) => value.length <= 64
-  && /^[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(value)
-  && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value);
-
 const handleToggleMessageReaction = async (
   client: ClientConnection,
   payload: { channel_id?: string; message_id?: string; emoji?: string }
 ) => {
   if (!client.userId) return;
 
-  const emoji = typeof payload?.emoji === 'string' ? payload.emoji.trim() : '';
-  if (!isReactionEmoji(emoji)) return sendError(client, 'Invalid reaction payload');
+  const wanted = typeof payload?.emoji === 'string' && payload.emoji.length <= 128 ? payload.emoji.trim() : '';
+  const custom = readCustomEmoji(wanted);
+  // Clients show this text, so it cannot be anything.
+  if (!custom && !isUnicodeEmoji(wanted)) return sendError(client, 'Invalid reaction payload');
   const target = await requireMessage(client, payload);
   if (!target) return;
   const channelId = target.channel.id;
   const messageId = target.message.id;
 
+  // The name of an emoji can change, so its first reaction decides how all of them are stored.
+  const existing = (await getMessageReactionSummary(messageId)).find((reaction) =>
+    custom ? readCustomEmoji(reaction.emoji)?.id === custom.id : reaction.emoji === wanted);
   // Taking back an own reaction is always possible.
   const { userId } = client;
-  const isOwn = (await getMessageReactionSummary(messageId)).some((reaction) => reaction.emoji === emoji && reaction.user_ids.includes(userId));
+  const isOwn = existing?.user_ids.includes(userId) === true;
   if (!(await requireChannelPermission(client, channelId, isOwn ? 'view_channel' : 'add_reactions', 'You cannot add reactions in this channel', 'Message channel not found'))) return;
 
+  const known = custom && !isOwn ? await getExpression(custom.id) : undefined;
+  if (custom && !isOwn && known?.kind !== 'emoji') return sendError(client, 'This emoji does not exist any more');
+  const emoji = existing?.emoji ?? (known ? customEmojiText({ ...known, animated: known.animated === 1 }) : wanted);
   await toggleMessageReaction(messageId, userId, emoji);
   const reactions = await getMessageReactionSummary(messageId);
 

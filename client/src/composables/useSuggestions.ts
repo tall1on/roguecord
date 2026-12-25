@@ -1,5 +1,6 @@
 import { computed, ref, watch } from 'vue'
 import { useChatStore } from '../stores/chat'
+import { useExpressionsStore } from '../stores/expressions'
 import { useMessageTextStore } from '../stores/messageText'
 import { findSuggestionTrigger, rankSuggestions, type SuggestionCandidate, type SuggestionTrigger } from '../utils/composerSuggestions'
 import { searchEmojis } from '../utils/emojiWorkerClient'
@@ -11,6 +12,7 @@ const MAX_SUGGESTIONS = 8
 export const useSuggestions = (channelId: () => string) => {
   const chat = useChatStore()
   const messageText = useMessageTextStore()
+  const expressions = useExpressionsStore()
   const trigger = ref<SuggestionTrigger | null>(null)
   const emojis = ref<SuggestionCandidate[]>([])
   const activeIndex = ref(0)
@@ -40,10 +42,17 @@ export const useSuggestions = (channelId: () => string) => {
     return insert ? [{ key: channel.id, name: channel.name, insert, detail: category?.name, kind: 'channel' as const }] : []
   }))
 
+  const customEmojis = computed((): SuggestionCandidate[] => expressions.emojis.map(({ id, name, url }) =>
+    ({ key: id, name, insert: `:${name}:`, detail: 'This server', imageUrl: url, kind: 'emoji' })))
+
   const suggestions = computed((): SuggestionCandidate[] => {
     if (!trigger.value) return []
     const { sign, query } = trigger.value
-    return sign === ':' ? emojis.value : rankSuggestions(sign === '@' ? people.value : channels.value, query, MAX_SUGGESTIONS)
+    if (sign === ':') {
+      const custom = rankSuggestions(customEmojis.value, query, MAX_SUGGESTIONS).map((entry) => ({ ...entry, name: entry.insert }))
+      return [...custom, ...emojis.value].slice(0, MAX_SUGGESTIONS)
+    }
+    return rankSuggestions(sign === '@' ? people.value : channels.value, query, MAX_SUGGESTIONS)
   })
   watch(() => suggestions.value.map(({ key }) => key).join(' '), () => { activeIndex.value = 0 })
 

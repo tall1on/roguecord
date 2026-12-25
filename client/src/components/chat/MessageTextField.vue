@@ -2,6 +2,7 @@
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useId, watch } from 'vue'
 import { useTouchPhone } from '../../composables/usePhoneLayout'
 import { useSuggestions } from '../../composables/useSuggestions'
+import { useExpressionsStore } from '../../stores/expressions'
 import type { SuggestionCandidate } from '../../utils/composerSuggestions'
 import { searchEmojis } from '../../utils/emojiWorkerClient'
 import { toggleMark, type TextChange } from '../../utils/textFormatting'
@@ -18,6 +19,7 @@ const props = defineProps<{ channelId: string; label: string; placeholder?: stri
 const emit = defineEmits<{ submit: []; cancel: [] }>()
 
 const isTouchPhone = useTouchPhone()
+const expressions = useExpressionsStore()
 const field = ref<HTMLTextAreaElement | null>(null)
 const listId = useId()
 const opensDown = ref(false)
@@ -79,6 +81,8 @@ const completeEmoji = async (value: string, cursor: number) => {
   const match = /(?:^|[\s([{"'*_~|>]):([\w+-]{2,40}):$/.exec(value.slice(Math.max(0, cursor - 50), cursor))
   if (!match) return
   const name = match[1]!
+  // Those of the server keep their name in the text.
+  if (expressions.emojisByName.has(name.toLowerCase())) return
   const [found] = await searchEmojis(name, 1).catch(() => [])
   const start = cursor - name.length - 2
   if (found?.names[0] !== name.toLowerCase() || field.value?.value !== value || field.value.selectionStart !== cursor) return

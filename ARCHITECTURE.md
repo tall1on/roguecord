@@ -56,6 +56,15 @@ The app shows one server at a time, but is connected to more:
 - **Background status.** The worker for private messages (`workers/inboxWorker.ts`) keeps a connection to every saved server. With `dm:watch` the server also reports there what is unread and which messages the member wants to be notified of (`ws/watch.ts`). `stores/otherServers.ts` keeps the result for the server list. The rules for notifications are shared: `server/src/notificationRules.ts`, `server/src/plainText.ts`. Whatever changes them for a member emits `memberStateChanged` from `signals.ts`.
 - **Calls.** A call survives opening another server. Its connection is then handed from the chat store to `stores/chat/callLink.ts`. Everything about a call uses `stores/callHost.ts` instead of the chat store (users, channels, rights, `send`), and `onCallEvent` instead of `onServerEvent`, because the server of the call may not be the one on the screen.
 
+### Custom emoji, stickers and sounds
+
+All three are rows of the table `expressions`. Their rules (sizes, counts, names) are in `server/src/expressions/rules.ts` and the check of the files in `media.ts`; both have no Node imports, because the client uses them too.
+
+- **Emoji** are stored by id in texts and reactions: `<:name:id>`, or `<a:name:id>` if animated. The name in there is only shown when the emoji is gone. People type and edit `:name:`, which `utils/mentions.ts` converts like a mention.
+- **Stickers** are messages with the text `Sticker: name` and a row in `message_stickers`. Old clients, previews, notifications and the search need nothing else.
+- **Sounds** are always stored as 16 bit WAV. The client converts what is uploaded, so the server can check the length exactly and every system can play them. `play_sound` only tells the clients of the call what to play.
+- **Files** are served under `/expressions/<id>-<hash>` by `storage/expressionFiles.ts` and never change under one address.
+
 ### Permissions
 
 A role allows a set of rights. Rights marked with `channel: true` in `SERVER_PERMISSION_METADATA` can be allowed or denied again for a category and for a single channel, for a role or for one member. They apply in this order, and later ones win: all roles together, the category, the channel. Within a category or channel: `all_users`, then the other roles (an allow beats a deny), then the member. Admins can do everything. Without `view_channel` nothing else in a channel is allowed, and to that member the channel does not exist.

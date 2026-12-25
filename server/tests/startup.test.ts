@@ -36,6 +36,7 @@ test('startup waits for schema before listening and never logs GPS payloads', as
     './rssPolling': {},
     './models': {},
     './storage/fileSignature': {},
+    './storage/expressionFiles': {},
     './storage/s3Storage': {},
     './storage/userAvatarStorage': {},
     './storage/driverAvatarStorage': {},

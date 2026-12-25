@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from 'vue'
 import { useWebRtcStore } from '../../../stores/webrtc'
+import SoundboardVolume from '../../voice/SoundboardVolume.vue'
 
 const webrtcStore = useWebRtcStore()
 const VoiceControls = defineAsyncComponent(() => import('../../layout/modals/VoiceControls.vue'))
@@ -79,6 +80,8 @@ const handleOutputVolumeChange = (event: Event) => {
 
       <VoiceControls />
     </div>
+
+    <SoundboardVolume class="rounded-xl border border-white/5 bg-zinc-900 p-5 shadow-xs" />
 
     <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
       <label class="flex items-center justify-between cursor-pointer group mb-4 pb-4 border-b border-white/5">

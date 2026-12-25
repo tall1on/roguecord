@@ -527,3 +527,26 @@ model voice_whisper_blocks {
 
   @@id([user_id, blocked_user_id])
 }
+
+model expressions {
+  id               String  @id
+  kind             String
+  name             String
+  emoji            String?
+  volume           Int     @default(100)
+  animated         Int     @default(0)
+  mime_type        String
+  size_bytes       Int
+  storage_provider String
+  storage_key      String?
+  storage_name     String  @unique
+  creator_id       String
+  created_at       BigInt
+
+  @@unique([kind, name], map: "idx_expressions_kind_name")
+}
+
+model message_stickers {
+  message_id String @id
+  sticker_id String
+}

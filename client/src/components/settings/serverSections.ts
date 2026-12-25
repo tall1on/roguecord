@@ -1,5 +1,6 @@
 import { defineAsyncComponent, type Component } from 'vue'
 import type { useChatStore } from '../../stores/chat'
+import { useExpressionsStore } from '../../stores/expressions'
 import { useModerationStore } from '../../stores/moderation'
 import { supportsVoiceSettings } from '../../utils/voiceChannels'
 
@@ -58,6 +59,14 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     allowed: (chat) => chat.currentUserHasPermission('manage_storage_settings'),
     component: defineAsyncComponent(() => import('./server/StorageSection.vue')),
     sharedForm: true
+  },
+  {
+    id: 'expressions',
+    label: 'Emoji & Sounds',
+    title: 'Emoji, Stickers & Sounds',
+    group: 'server',
+    allowed: () => useExpressionsStore().mayManage,
+    component: defineAsyncComponent(() => import('./server/ExpressionsSection.vue'))
   },
   {
     id: 'afk-settings',

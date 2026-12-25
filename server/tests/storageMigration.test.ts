@@ -132,6 +132,26 @@ test('a move to S3 that a restart cut off can be repeated', async () => {
   assert.equal(objects.size, 2);
 });
 
+test('emoji, stickers and sounds move too, and stay readable', async () => {
+  const folder = 'expressions';
+  const name = 'party-0123456789abcdef.png';
+  files.ensureChannelFilesDir(folder);
+  writeFileSync(files.resolveSafeStoredFilePath(folder, name), 'picture');
+  assert.equal(await models.addExpression({
+    id: 'party', kind: 'emoji', name: 'party', emoji: null, volume: 100, animated: 0, mime_type: 'image/png', size_bytes: 7,
+    storage_provider: 'data_dir', storage_key: null, storage_name: name, creator_id: 'uploader'
+  }, 10), true);
+  await move('s3', null, config);
+  assert.equal(objects.get(`/bucket/rc/channels/${folder}/${name}`)?.toString(), 'picture');
+  const stored = await models.getExpression('party');
+  assert.deepEqual([stored?.storage_provider, stored?.storage_key], ['s3', `rc/channels/${folder}/${name}`]);
+  assert.equal(existsSync(files.resolveSafeStoredFilePath(folder, name)), false);
+  await move('data_dir', config, null);
+  assert.equal(readFileSync(files.resolveSafeStoredFilePath(folder, name), 'utf8'), 'picture');
+  assert.equal((await models.getExpression('party'))?.storage_provider, 'data_dir');
+  await models.deleteExpression('party');
+});
+
 test('moves wait for running uploads and refuse new ones', async () => {
   const order: string[] = [];
   let finishUpload!: () => void;

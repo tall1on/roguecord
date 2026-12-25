@@ -14,6 +14,8 @@ export type SuggestionCandidate = {
   /** Members who are here come first among equals. */
   online?: boolean
   avatarUrl?: string | null
+  /** The picture of a custom emoji. */
+  imageUrl?: string
   kind: 'user' | 'role' | 'channel' | 'everyone' | 'emoji'
 }
 

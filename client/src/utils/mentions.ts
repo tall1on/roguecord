@@ -1,33 +1,43 @@
+import { customEmojiText } from '../../../server/src/expressions/rules'
 import { findMentions, parseMessageText } from '../../../server/src/messageText'
 
 export { mentionsUser } from '../../../server/src/notificationRules'
 export type { MentionNames, NamedMention } from '../../../server/src/plainText'
 
 type Mentionable = { id: string; name: string }
+type CustomEmoji = Mentionable & { animated: boolean }
 export type MentionKind = 'user' | 'role' | 'channel'
 
 const SIGN: Record<MentionKind, string> = { user: '@', role: '@&', channel: '#' }
-const TOKEN = /<(?:@[&!]?|#)[\w-]{1,64}>/g
-const TOKEN_HERE = /<(?:@[&!]?|#)[\w-]{1,64}>/y
+const TOKEN = /<(?:@[&!]?|#|a?:\w{2,32}:)[\w-]{1,64}>/g
+const TOKEN_HERE = new RegExp(TOKEN.source, 'y')
 const MARKER = 'mention-marker-'
 const isWord = (char: string | undefined) => char !== undefined && /[\p{L}\p{N}_]/u.test(char)
 
 export const mentionToken = (kind: MentionKind, id: string) => `<${SIGN[kind]}${id}>`
 
+/** The same for every way to write the same thing. Texts keep the name that an emoji had. */
+const toKey = (token: string) => token.replace('<@!', '<@').replace(/^<a?:\w+:/, '<:')
+const toKeys = (text: string) => text.replace(TOKEN, toKey)
+
 /**
- * What can be typed for each member, role and channel, such as `@Anna Smith` or `#general`. Names that more than one
- * of them has get the start of their id: `@Anna#1f3a`.
+ * What can be typed for each member, role, channel and custom emoji, such as `@Anna Smith`, `#general` or `:party:`.
+ * Names that more than one of them has get the start of their id: `@Anna#1f3a`.
  */
 export type MentionDirectory = {
   /** By lower case label. */
   tokens: Map<string, string>
+  /** By token, without the names of emoji. */
   labels: Map<string, string>
   longest: number
 }
 
-export const createMentionDirectory = (users: readonly Mentionable[], roles: readonly Mentionable[], channels: readonly Mentionable[]): MentionDirectory => {
+export const createMentionDirectory = (
+  users: readonly Mentionable[], roles: readonly Mentionable[], channels: readonly Mentionable[], emojis: readonly CustomEmoji[] = []
+): MentionDirectory => {
   const entries = ([['user', users], ['role', roles], ['channel', channels]] as const).flatMap(([kind, list]) =>
     list.filter(({ name }) => name.trim()).map(({ id, name }) => ({ id, label: `${SIGN[kind][0]}${name.trim()}`, token: mentionToken(kind, id) })))
+    .concat(emojis.map((emoji) => ({ id: emoji.id, label: `:${emoji.name}:`, token: customEmojiText(emoji) })))
   const counts = new Map([['@everyone', 1], ['@here', 1]])
   for (const { label } of entries) counts.set(label.toLowerCase(), (counts.get(label.toLowerCase()) ?? 0) + 1)
 
@@ -41,7 +51,7 @@ export const createMentionDirectory = (users: readonly Mentionable[], roles: rea
     }
     if (directory.tokens.has(unique.toLowerCase())) continue
     directory.tokens.set(unique.toLowerCase(), token)
-    directory.labels.set(token, unique)
+    directory.labels.set(toKey(token), unique)
     directory.longest = Math.max(directory.longest, unique.length)
   }
   return directory
@@ -74,13 +84,15 @@ const findLabels = (text: string, { tokens, longest }: MentionDirectory): Piece[
   for (let start = 0; start < text.length; start++) {
     const char = text[start]!
     if (/\s/.test(char)) wordStart = start + 1
-    if (char !== '@' && char !== '#') continue
-    const before = text[start - 1]
-    if (before === '<') {
-      TOKEN_HERE.lastIndex = start - 1
-      if (TOKEN_HERE.test(text)) continue
+    if (char === '<') {
+      TOKEN_HERE.lastIndex = start
+      if (TOKEN_HERE.test(text)) start = TOKEN_HERE.lastIndex - 1
+      continue
     }
-    if (isWord(before) || before === char || /https?:\/\//i.test(text.slice(Math.max(wordStart, start - 2048), start))) continue
+    if (char !== '@' && char !== '#' && char !== ':') continue
+    const before = text[start - 1]
+    // Emoji can follow anything but the digits of a time.
+    if ((char === ':' ? /\d/.test(before ?? '') && /\d/.test(text[start + 1] ?? '') : isWord(before) || before === char) || /https?:\/\//i.test(text.slice(Math.max(wordStart, start - 2048), start))) continue
     for (let end = Math.min(text.length, start + longest); end > start + 1; end--) {
       if (isWord(text[end]) && isWord(text[end - 1])) continue
       const token = tokens.get(text.slice(start, end).toLowerCase())
@@ -99,11 +111,11 @@ export const encodeMentions = (text: string, directory: MentionDirectory): strin
 /** Turns the ids of a stored text into names, for editing it. Sending the result again gives the same text. */
 export const decodeMentions = (content: string, directory: MentionDirectory): string => {
   const pieces = [...content.matchAll(TOKEN)].flatMap((match): Piece[] => {
-    const label = directory.labels.get(match[0].replace('<@!', '<@'))
+    const label = directory.labels.get(toKey(match[0]))
     return label ? [{ start: match.index, end: match.index + match[0].length, replacement: label }] : []
   })
-  const stored = encodeMentions(content, directory).replace(/<@!/g, '<@')
-  const isSame = (text: string) => encodeMentions(text, directory).replace(/<@!/g, '<@') === stored
+  const stored = toKeys(encodeMentions(content, directory))
+  const isSame = (text: string) => toKeys(encodeMentions(text, directory)) === stored
   const all = replaceMentions(content, pieces)
   if (isSame(all)) return all
   // Some name would be read differently together with what is around it. That mention stays an id.

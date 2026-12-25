@@ -27,6 +27,7 @@ const definitions = {
   manage_storage_settings: { category: 'administration', label: 'Manage storage settings', description: 'View, test, and update local or S3-compatible storage configuration.' },
   manage_roles: { category: 'administration', label: 'Manage roles', description: 'Create roles, edit lower roles, reorder lower roles, assign manageable roles to lower members, and create privilege keys for them.' },
   manage_invites: { category: 'administration', label: 'Manage invites', description: 'See and revoke the invites of everybody.' },
+  manage_expressions: { category: 'administration', label: 'Manage emoji, stickers and sounds', description: 'Upload them, and change or delete their own and those of lower members.' },
   view_audit_log: { category: 'administration', label: 'View audit log', description: 'See who changed what on this server.' },
 
   kick_members: { category: 'moderation', label: 'Kick members', description: 'Kick lower members and optionally remove their message history.' },
@@ -56,6 +57,7 @@ const definitions = {
   share_screen: { category: 'voice', channel: true, everyone: true, label: 'Share screen', description: 'Share the screen and its sound in voice channels.' },
   use_voice_activity: { category: 'voice', channel: true, everyone: true, label: 'Use voice activity', description: 'Talk without push to talk.' },
   whisper: { category: 'voice', channel: true, everyone: true, label: 'Whisper', description: 'Talk to chosen people or channels only.' },
+  use_soundboard: { category: 'voice', channel: true, everyone: true, label: 'Use soundboard', description: 'Play sounds of this server for everybody in a voice channel.' },
   priority_speaker: { category: 'voice', channel: true, label: 'Priority speaker', description: 'Others get quieter while they talk.' },
   mute_members: { category: 'voice', channel: true, label: 'Mute members', description: 'Mute other members in voice channels for everybody.' },
   deafen_members: { category: 'voice', channel: true, label: 'Deafen members', description: 'Stop other members from hearing a voice channel.' },

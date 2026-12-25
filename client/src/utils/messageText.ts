@@ -3,7 +3,7 @@ import { plainTextOf, type MentionNames } from '../../../server/src/plainText'
 
 // The server's own rules, so that both sides always see the same mentions and links.
 export * from '../../../server/src/messageText'
-export { mentionLabel } from '../../../server/src/plainText'
+export { emojiLabel, mentionLabel } from '../../../server/src/plainText'
 
 const MAX_CACHED = 400
 const cache = new Map<string, TextNode[]>()
