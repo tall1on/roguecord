@@ -36,6 +36,14 @@ const customEmojis = computed(() => {
     .sort((a, b) => a.rank - b.rank)
     .map(({ emoji }) => emoji)
 })
+// The browser would load the pictures of all of them at once, even with `loading="lazy"`, because the list is so low.
+const PORTION = 48
+const drawn = ref(PORTION)
+const drawMore = ({ currentTarget }: Event) => {
+  const list = currentTarget as HTMLElement
+  if (drawn.value < customEmojis.value.length && list.scrollTop + list.clientHeight > list.scrollHeight - 100) drawn.value += PORTION
+}
+watch([wanted, () => props.open], () => { drawn.value = PORTION })
 const found = shallowRef<{ emoji: string; name: string }[]>([])
 const isSearching = ref(false)
 const MAX_FOUND = 60
@@ -89,16 +97,16 @@ watch(() => props.open, open => {
       <input v-model="query" type="search" placeholder="Search emoji" aria-label="Search emoji" class="w-full rounded-lg border border-white/10 bg-zinc-950 px-3 py-2 text-sm text-white placeholder:text-zinc-500 focus:border-indigo-500/50 focus:outline-hidden focus:ring-1 focus:ring-indigo-500/50" />
       <section v-if="customEmojis.length" aria-label="Emoji of this server">
         <h3 class="px-1 pb-1 text-xs text-zinc-400">This server</h3>
-        <div class="emoji-grid custom-scrollbar max-h-30">
-          <button v-for="emoji in customEmojis" :key="emoji.id" type="button" :title="`:${emoji.name}:`" :aria-label="`:${emoji.name}:`" @click="pickCustom(emoji)">
-            <img :src="emoji.url" alt="" loading="lazy" class="h-7 w-7 object-contain" />
+        <div class="emoji-grid custom-scrollbar max-h-30" @scroll.passive="drawMore">
+          <button v-for="emoji in customEmojis.slice(0, drawn)" :key="emoji.id" type="button" :title="`:${emoji.name}:`" :aria-label="`:${emoji.name}:`" @click="pickCustom(emoji)">
+            <img :src="emoji.url" alt="" loading="lazy" decoding="async" class="h-7 w-7 object-contain" />
           </button>
         </div>
       </section>
       <div v-if="wanted" class="found">
         <div class="emoji-grid custom-scrollbar max-h-full">
           <button v-for="{ emoji, name } in found" :key="emoji" type="button" :title="`:${name}:`" :aria-label="`:${name}:`" @click="emit('select', { i: emoji })">
-            <span v-twemoji="emoji" class="inline-flex text-[1.375rem] leading-none"></span>
+            <span class="text-[1.375rem] leading-none">{{ emoji }}</span>
           </button>
         </div>
         <p v-if="!found.length && !customEmojis.length" class="p-3 text-center text-sm text-zinc-400" role="status">{{ isSearching ? 'Searching…' : 'No emoji has this name.' }}</p>
@@ -133,6 +141,7 @@ watch(() => props.open, open => {
   place-items: center;
   height: 2.375rem;
   border-radius: 0.5rem;
+  content-visibility: auto;
 }
 
 .emoji-grid button:is(:hover, :focus-visible) {

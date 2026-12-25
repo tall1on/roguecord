@@ -100,7 +100,7 @@ onBeforeUnmount(() => document.removeEventListener('pointerdown', closeFromOutsi
           :aria-label="`Send the sticker ${sticker.name}`"
           @click="send(sticker)"
         >
-          <img :src="sticker.url" alt="" loading="lazy" class="h-full w-full object-contain" />
+          <img :src="sticker.url" alt="" loading="lazy" decoding="async" class="h-full w-full object-contain" />
         </button>
         <p v-if="!shown.length" class="col-span-3 p-3 text-center text-sm text-zinc-400" role="status">No sticker has this name.</p>
       </div>
