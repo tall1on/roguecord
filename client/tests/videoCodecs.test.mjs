@@ -6,7 +6,7 @@ let server
 let codecs
 let createMediaPublication
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
+  server = await createServer({ configFile: false, server: { middlewareMode: true, watch: null, hmr: false, ws: false }, appType: 'custom' })
   codecs = await server.ssrLoadModule('/src/utils/videoCodecs.ts')
   ;({ createMediaPublication } = await server.ssrLoadModule('/src/utils/mediaPublication.ts'))
 })

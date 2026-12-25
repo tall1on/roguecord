@@ -5,7 +5,7 @@ import { ref } from 'vue'
 
 let server, audit, dates, useRoles, useMembers
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
+  server = await createServer({ configFile: false, server: { middlewareMode: true, watch: null, hmr: false, ws: false }, appType: 'custom' })
   audit = await server.ssrLoadModule('/src/utils/auditText.ts')
   dates = await server.ssrLoadModule('/src/utils/dateText.ts')
   ;({ useRoles } = await server.ssrLoadModule('/src/stores/chat/roles.ts'))

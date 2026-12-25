@@ -6,7 +6,7 @@ let server
 let computeVoiceGridLayout
 
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
+  server = await createServer({ configFile: false, server: { middlewareMode: true, watch: null, hmr: false, ws: false }, appType: 'custom' })
   ;({ computeVoiceGridLayout } = await server.ssrLoadModule('/src/utils/voiceGridLayout.ts'))
 })
 

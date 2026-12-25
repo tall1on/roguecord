@@ -32,7 +32,7 @@ let markCameraRotationConfigured
 let getScreenOrientation
 let trackRecordingQueue
 before(async () => {
-  server = await createServer({ configFile: false, server: { middlewareMode: true, hmr: false, ws: false }, appType: 'custom' })
+  server = await createServer({ configFile: false, server: { middlewareMode: true, watch: null, hmr: false, ws: false }, appType: 'custom' })
   ;({ useDriveStore, getGpsSpeed } = await server.ssrLoadModule('/src/stores/drive.ts'))
   ;({ getDriveMapCoordinates, searchDriveDestinations, getDriveRoute, setDriveDestination, rankDriveParticipants, pickDriveColor, getRouteHeading, DRIVE_SELF_COLOR, DRIVE_DRIVER_COLORS } = await server.ssrLoadModule('/src/utils/driveNavigation.ts'))
   ;({ getDriveCameraCaptureConstraints, getDriveCameraProducerOptions, getVoiceCameraCaptureConstraints, getVoiceCameraProducerOptions, applyVoiceCameraTrackPreference, CAMERA_STREAM_FPS_OPTIONS, CAMERA_STREAM_RESOLUTION_OPTIONS } = await server.ssrLoadModule('/src/utils/driveCamera.ts'))
