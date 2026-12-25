@@ -3,12 +3,14 @@ import { connectionManager, type ClientConnection } from './connectionManager';
 import { driveParticipants } from './drive';
 import { authHandlers } from './features/auth';
 import { channelHandlers } from './features/channels';
+import { channelDetailHandlers } from './features/channelDetails';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
 import { messageHandlers } from './features/messages';
 import { moderationHandlers } from './features/moderation';
 import { overrideHandlers } from './features/overrides';
+import { permissionInsightHandlers } from './features/permissionInsight';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
@@ -26,12 +28,14 @@ const registry = createRegistry(
   { ping: client => client.ws.send(JSON.stringify({ type: 'pong', payload: {} })) },
   authHandlers,
   channelHandlers,
+  channelDetailHandlers,
   driveHandlers,
   driveRecordingHandlers,
   folderHandlers,
   messageHandlers,
   moderationHandlers,
   overrideHandlers,
+  permissionInsightHandlers,
   profileHandlers,
   roleHandlers,
   serverSettingsHandlers,

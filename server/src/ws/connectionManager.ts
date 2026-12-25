@@ -14,6 +14,8 @@ export interface ClientConnection {
   voiceSessionId?: string;
   /** What this client was told about channels, categories and its permissions in them. */
   view?: { channels: Map<string, string>; categories: string; permissions: string };
+  /** The roles whose view of the server this client looks at, and what it was last told about it. */
+  rolePreview?: { roleIds: string[]; sent: string };
 }
 
 class ConnectionManager {

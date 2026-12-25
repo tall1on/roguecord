@@ -68,6 +68,8 @@ model channels {
   type                 String
   position             Int                    @default(0)
   feed_url             String?
+  topic                String?
+  slowmode_seconds     Int                    @default(0)
   channel_read_states  channel_read_states[]
   categories           categories?            @relation(fields: [category_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   folder_channel_files folder_channel_files[]
@@ -76,6 +78,15 @@ model channels {
 
   @@index([position], map: "idx_channels_position")
   @@index([category_id, position], map: "idx_channels_category_position")
+}
+
+/// When members last posted in channels with slowmode, in milliseconds since 1970.
+model channel_slowmode {
+  channel_id String
+  user_id    String
+  posted_at  BigInt
+
+  @@id([channel_id, user_id])
 }
 
 model dm_members {

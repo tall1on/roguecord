@@ -1,4 +1,5 @@
 import type { HandlerMap } from '../registry';
+import { recordAudit } from '../../audit';
 import {
   createServerRole,
   deleteServerRole,
@@ -141,6 +142,7 @@ const handleCreateServerRole = async (
       payload: { serverId: permissionContext.serverId, role }
     }));
     await broadcastServerRoles(permissionContext.serverId);
+    await recordAudit({ actorId: client.userId, action: 'role.create', targetType: 'role', targetId: role.id, targetName: role.name, details: { color: role.color, permissions } });
   } catch (error) {
     console.error('Failed to create server role:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to create server role' } }));
@@ -187,8 +189,11 @@ const handleUpdateServerRole = async (
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'You can only update roles below your highest role' } }));
       return;
     }
-    if (permissionsProvided && !canGrantPermissions(permissionContext.roles, permissions || [])) {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'You can only grant permissions you already have' } }));
+    // Only what changes counts: a lower role can have permissions that this member does not have.
+    const added = (permissions ?? []).filter((permission) => !roleToUpdate.permissions.includes(permission));
+    const removed = permissions ? roleToUpdate.permissions.filter((permission) => !permissions.includes(permission)) : [];
+    if (!canGrantPermissions(permissionContext.roles, [...added, ...removed])) {
+      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'You can only change permissions you already have' } }));
       return;
     }
 
@@ -196,7 +201,7 @@ const handleUpdateServerRole = async (
       serverId: permissionContext.serverId,
       roleId,
       name: normalizedName,
-      color: normalizedColor,
+      color: colorProvided ? normalizedColor : roleToUpdate.color,
       ...(permissionsProvided ? { permissions } : {})
     });
 
@@ -206,6 +211,15 @@ const handleUpdateServerRole = async (
     }));
 
     await broadcastServerRoles(permissionContext.serverId);
+    const details = {
+      ...(updatedRole.name !== roleToUpdate.name ? { name: { from: roleToUpdate.name, to: updatedRole.name } } : {}),
+      ...(updatedRole.color !== roleToUpdate.color ? { color: { from: roleToUpdate.color, to: updatedRole.color } } : {}),
+      ...(added.length ? { added } : {}),
+      ...(removed.length ? { removed } : {})
+    };
+    if (Object.keys(details).length) {
+      await recordAudit({ actorId: client.userId, action: 'role.update', targetType: 'role', targetId: roleId, targetName: roleToUpdate.name, details });
+    }
   } catch (error) {
     console.error('Failed to update server role:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to update server role' } }));
@@ -249,6 +263,7 @@ const handleDeleteServerRole = async (
       payload: { serverId: permissionContext.serverId, roleId }
     }));
     await broadcastServerRoles(permissionContext.serverId);
+    await recordAudit({ actorId: client.userId, action: 'role.delete', targetType: 'role', targetId: roleId, targetName: role.name });
   } catch (error) {
     console.error('Failed to delete server role:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to delete server role' } }));
@@ -309,6 +324,7 @@ const handleReorderServerRoles = async (
       payload: { serverId: permissionContext.serverId, roles: updatedRoles }
     }));
     await broadcastServerRoles(permissionContext.serverId);
+    await recordAudit({ actorId: client.userId, action: 'role.reorder', details: { roles: [...updatedRoles].reverse().map(({ name }) => name) } });
   } catch (error) {
     console.error('Failed to reorder server roles:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to reorder server roles' } }));
@@ -367,7 +383,8 @@ const handleAssignMemberRoles = async (
       return;
     }
 
-    if (!canGrantRoles(permissionContext.roles, requestedServerRoles)) {
+    const addedRoles = requestedServerRoles.filter((role) => !targetRoles.some(({ id }) => id === role.id));
+    if (!canGrantRoles(permissionContext.roles, addedRoles)) {
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'You can only assign roles below your highest role with permissions you already have' } }));
       return;
     }
@@ -410,6 +427,13 @@ const handleAssignMemberRoles = async (
         roleIds: hydratedUser.role_ids || []
       }
     }));
+    const removedRoles = targetRoles.filter((role) => role.key !== ALL_USERS_ROLE_KEY && !requestedRoleIdSet.has(role.id));
+    if (addedRoles.length || removedRoles.length) {
+      await recordAudit({
+        actorId: client.userId, action: 'member.roles', targetType: 'member', targetId: userId, targetName: targetUser.username,
+        details: { added: addedRoles.map(({ name }) => name), removed: removedRoles.map(({ name }) => name) }
+      });
+    }
   } catch (error) {
     console.error('Failed to assign member roles:', error);
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Failed to assign member roles' } }));

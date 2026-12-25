@@ -1,209 +1,138 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
-import { useChatStore, type ServerPermission } from '../../../stores/chat'
-import { DEFAULT_ROLE_COLOR, useServerSettingsForm } from './serverSettingsForm'
+import { computed, onUnmounted, ref } from 'vue'
+import { ChevronDown, ChevronUp, Plus, X } from 'lucide-vue-next'
+import { useChatStore } from '../../../stores/chat'
+import { onServerEvent } from '../../../stores/serverEvents'
+import { DEFAULT_ROLE_COLOR, isRoleChanged, type RoleForm } from '../../../utils/roleForm'
+import { isAdminRoleKey, isAllUsersRoleKey } from '../../../utils/serverPermissions'
+import SplitPane from '../SplitPane.vue'
+import RoleEditor from './roles/RoleEditor.vue'
+import { useServerSettingsForm } from './serverSettingsForm'
 
-const chatStore = useChatStore()
+const chat = useChatStore()
 const settings = useServerSettingsForm()
-const { form, canManageRoles } = settings
-const newRoleName = ref('')
-const newRoleColor = ref(DEFAULT_ROLE_COLOR)
-const newRoleError = ref<string | null>(null)
-const roleList = computed(() => [...form.value.roles].sort((left, right) => right.position - left.position || left.name.localeCompare(right.name)))
+const { form } = settings
 
-const permissionGroups = computed(() => Object.entries(chatStore.serverPermissionCategoryLabels).map(([category, label]) => ({
-  category,
-  label,
-  permissions: chatStore.serverPermissionMetadata.filter((permission) => permission.category === category)
-})))
+const roles = computed(() => [...form.value.roles].sort((a, b) => b.position - a.position || a.name.localeCompare(b.name)))
+const movable = computed(() => roles.value.filter((role) => !role.isDefault && !isAdminRoleKey(role.key) && !isAllUsersRoleKey(role.key)))
+const saved = (roleId: string) => chat.serverRoles.find((role) => role.id === roleId)
+const mayEdit = (role: RoleForm) => chat.canManageServerRole(saved(role.id))
+const isChanged = (role: RoleForm) => { const before = saved(role.id); return !!before && isRoleChanged(role, before) }
 
-const rolePreviewStyle = (color: string) => ({
-  backgroundColor: color || DEFAULT_ROLE_COLOR
+const selectedId = ref('')
+const detailsOpen = ref(false)
+const selected = computed(() => roles.value.find((role) => role.id === selectedId.value) ?? movable.value.find(mayEdit) ?? roles.value[0])
+const select = (roleId: string) => {
+  selectedId.value = roleId
+  detailsOpen.value = true
+}
+
+const memberCounts = computed(() => {
+  const counts = new Map<string, number>()
+  for (const user of chat.users) for (const { id } of chat.resolveUserServerRoles(user)) counts.set(id, (counts.get(id) ?? 0) + 1)
+  return counts
 })
 
-const getRoleById = (roleId: string) => form.value.roles.find((role) => role.id === roleId) || null
-const getServerRoleById = (roleId: string) => chatStore.serverRoles.find((role) => role.id === roleId) || null
-const isAdminRole = (role: { key: string }) => role.key === 'admin'
-const isAllUsersRole = (role: { key: string }) => role.key === 'all_users'
-const canEditRole = (role: { id: string; key: string }) => canManageRoles.value && chatStore.canManageServerRole(getServerRoleById(role.id))
-const canDeleteRole = (role: { id: string; key: string; isDeletable: boolean }) => role.isDeletable && canEditRole(role)
+const creating = ref(false)
+const newName = ref('')
+const newColor = ref(DEFAULT_ROLE_COLOR)
+const create = () => {
+  const name = newName.value.trim()
+  if (!name) return
+  settings.createRole({ name, color: newColor.value === DEFAULT_ROLE_COLOR ? null : newColor.value, permissions: [] })
+}
+// Only whoever created a role gets this message.
+onUnmounted(onServerEvent('server_role_created', ({ role }) => {
+  if (!creating.value || !role?.id) return
+  creating.value = false
+  newName.value = ''
+  newColor.value = DEFAULT_ROLE_COLOR
+  select(role.id)
+}))
 
-const rolePermissionIsEnabled = (role: { key: string; permissions: ServerPermission[] }, permission: ServerPermission) => {
-  return isAdminRole(role) || role.permissions.includes(permission)
+/** The role that takes the place, if both may be moved. */
+const neighbor = (role: RoleForm, steps: number) => {
+  const index = movable.value.findIndex(({ id }) => id === role.id)
+  const other = index < 0 ? undefined : movable.value[index + steps]
+  return other && mayEdit(role) && mayEdit(other) ? other : undefined
+}
+const move = (role: RoleForm, steps: number) => {
+  for (let step = 0; step < Math.abs(steps); step++) settings.moveRole({ roleId: role.id, direction: steps < 0 ? 'up' : 'down' })
 }
 
-const canToggleRolePermission = (role: { id: string; key: string }, permission: ServerPermission) => {
-  return canEditRole(role) && chatStore.currentUserHasPermission(permission)
+const draggedId = ref('')
+const dragOverId = ref('')
+const stepsTo = (target: RoleForm) => {
+  const ids = movable.value.map(({ id }) => id)
+  return ids.includes(draggedId.value) && ids.includes(target.id) ? ids.indexOf(target.id) - ids.indexOf(draggedId.value) : 0
+}
+const startDrag = (event: DragEvent, role: RoleForm) => {
+  draggedId.value = role.id
+  if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move'
+}
+const dragOver = (event: DragEvent, role: RoleForm) => {
+  if (!stepsTo(role) || !mayEdit(role)) return
+  event.preventDefault()
+  dragOverId.value = role.id
+}
+const endDrag = () => { draggedId.value = dragOverId.value = '' }
+const drop = (role: RoleForm) => {
+  const dragged = roles.value.find(({ id }) => id === draggedId.value)
+  if (dragged) move(dragged, stepsTo(role))
+  endDrag()
 }
 
-const toggleRolePermission = (roleId: string, permission: ServerPermission) => {
-  const role = getRoleById(roleId)
-  if (!role || !canToggleRolePermission(role, permission)) return
-
-  const permissions = new Set(role.permissions)
-  if (permissions.has(permission)) {
-    permissions.delete(permission)
-  } else {
-    permissions.add(permission)
-  }
-  role.permissions = chatStore.serverPermissionKeys.filter((entry) => permissions.has(entry))
-}
-
-const createRole = () => {
-  if (!canManageRoles.value) return
-
-  const name = newRoleName.value.trim()
-  if (!name) {
-    newRoleError.value = 'Role name is required.'
-    return
-  }
-
-  const color = /^#([0-9a-fA-F]{6})$/.test(newRoleColor.value.trim()) ? newRoleColor.value.trim().toLowerCase() : null
-  settings.createRole({ name, color, permissions: [] })
-  newRoleName.value = ''
-  newRoleColor.value = DEFAULT_ROLE_COLOR
-  newRoleError.value = null
-}
-
-const deleteRole = (roleId: string) => {
-  const role = getRoleById(roleId)
-  if (!role || !canDeleteRole(role)) return
-  if (!window.confirm(`Delete role "${role.name}"? Members will lose this role.`)) return
-  settings.deleteRole(roleId)
-}
-
-const canMoveRole = (role: { id: string; key: string; isDefault: boolean }, direction: 'up' | 'down') => {
-  if (!canEditRole(role) || role.isDefault) return false
-  const customRoles = roleList.value.filter((entry) => !entry.isDefault && !isAdminRole(entry) && !isAllUsersRole(entry))
-  const currentIndex = customRoles.findIndex((entry) => entry.id === role.id)
-  const targetIndex = direction === 'up' ? currentIndex - 1 : currentIndex + 1
-  const targetRole = customRoles[targetIndex]
-  return Boolean(targetRole && chatStore.canManageServerRole(getServerRoleById(targetRole.id)))
-}
-
-const moveRole = (roleId: string, direction: 'up' | 'down') => {
-  const role = getRoleById(roleId)
-  if (!role || !canMoveRole(role, direction)) return
-  settings.moveRole({ roleId, direction })
-}
+const iconButton = 'grid h-7 w-7 place-items-center rounded-md text-zinc-400 hover:bg-zinc-700 hover:text-white disabled:opacity-25 touch:h-11 touch:w-9'
 </script>
 
 <template>
-  <div class="space-y-6 max-w-5xl">
-    <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs">
-      <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-        <div>
-          <p class="text-sm font-semibold text-white">Server roles</p>
-          <p class="mt-1 text-xs text-zinc-500">Larger role positions are higher. <span class="font-semibold text-zinc-300">all users</span> is lowest and never manually assigned; <span class="font-semibold text-zinc-300">admin</span> is protected and always has every permission. You can only edit lower roles.</p>
-        </div>
-        <div v-if="canManageRoles" class="grid gap-2 sm:grid-cols-[minmax(0,1fr)_auto_auto] lg:min-w-[28rem]">
-          <input
-            v-model="newRoleName"
-            type="text"
-            maxlength="64"
-            class="bg-zinc-950 text-white p-2 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 text-sm font-medium"
-            placeholder="New role name"
-            @keyup.enter="createRole"
-          />
-          <input v-model="newRoleColor" type="color" class="h-10 w-14 bg-zinc-950 rounded-lg border border-white/10 cursor-pointer" />
-          <button type="button" class="bg-indigo-600 hover:bg-indigo-500 text-white px-3 py-2 rounded-lg text-sm font-medium transition-colors" @click="createRole">Create role</button>
-          <p v-if="newRoleError" class="sm:col-span-3 text-xs text-rose-300">{{ newRoleError }}</p>
-        </div>
+  <SplitPane :open="detailsOpen" back-label="All roles" class="max-w-5xl" @back="detailsOpen = false">
+    <template #list>
+      <div class="mb-2 flex items-center justify-between gap-2">
+        <h4 class="text-xs font-bold uppercase tracking-wider text-zinc-400">Highest first</h4>
+        <button type="button" class="grid h-8 w-8 place-items-center rounded-lg text-zinc-400 hover:bg-zinc-800 hover:text-white touch:h-11 touch:w-11" :aria-label="creating ? 'Do not create a role' : 'Create a role'" :title="creating ? 'Cancel' : 'Create a role'" :aria-expanded="creating" @click="creating = !creating"><component :is="creating ? X : Plus" class="h-4 w-4" /></button>
       </div>
-    </div>
 
-    <div class="space-y-4">
-      <div
-        v-for="role in roleList"
-        :key="role.id"
-        class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-5"
-        :class="!canEditRole(role) ? 'opacity-80' : ''"
-      >
-        <div class="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
-          <div class="flex items-center gap-3 min-w-0">
-            <span class="w-3 h-3 rounded-full border border-white/10 shrink-0" :style="rolePreviewStyle(role.color)" />
-            <div class="min-w-0">
-              <p class="text-sm font-semibold truncate" :style="{ color: role.color || '#e4e4e7' }">{{ role.name || role.key }}</p>
-              <p class="text-xs text-zinc-500">{{ isAdminRole(role) ? 'Protected administrator role' : isAllUsersRole(role) ? 'Base role for everyone' : `Position ${role.position}` }}</p>
-            </div>
-          </div>
+      <form v-if="creating" class="mb-3 flex flex-wrap items-center gap-2 rounded-xl border border-white/5 bg-zinc-900 p-2" @submit.prevent="create">
+        <input v-model="newName" type="text" maxlength="64" required aria-label="Name of the new role" placeholder="Name of the new role" class="min-h-9 min-w-0 flex-1 rounded-lg border border-white/10 bg-zinc-950 px-2.5 text-sm font-medium text-white placeholder:text-zinc-600 focus:border-indigo-500/50 focus:outline-hidden focus:ring-1 focus:ring-indigo-500/50 touch:min-h-11" />
+        <input v-model="newColor" type="color" aria-label="Color of the new role" class="h-9 w-10 shrink-0 cursor-pointer rounded-lg border border-white/10 bg-zinc-950 touch:h-11" />
+        <button type="submit" class="min-h-9 w-full rounded-lg bg-indigo-600 px-3 text-sm font-medium text-white transition-colors hover:bg-indigo-500 touch:min-h-11">Create role</button>
+      </form>
 
-          <div class="flex flex-wrap items-center gap-2">
-            <span v-if="!role.isDeletable" class="rounded-full border border-white/10 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-zinc-300">Protected</span>
-            <span v-if="!canEditRole(role) && !isAdminRole(role) && !isAllUsersRole(role)" class="rounded-full border border-amber-400/20 bg-amber-400/10 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-amber-200">Above your role</span>
-            <button type="button" class="rounded-lg border border-white/10 px-2.5 py-1 text-xs font-semibold text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed" :disabled="!canMoveRole(role, 'up')" @click="moveRole(role.id, 'up')">Move up</button>
-            <button type="button" class="rounded-lg border border-white/10 px-2.5 py-1 text-xs font-semibold text-zinc-300 hover:bg-zinc-800 disabled:opacity-40 disabled:cursor-not-allowed" :disabled="!canMoveRole(role, 'down')" @click="moveRole(role.id, 'down')">Move down</button>
-            <button v-if="role.isDeletable" type="button" class="rounded-lg border border-rose-400/20 px-2.5 py-1 text-xs font-semibold text-rose-300 hover:bg-rose-400/10 disabled:opacity-40 disabled:cursor-not-allowed" :disabled="!canDeleteRole(role)" @click="deleteRole(role.id)">Delete</button>
-          </div>
-        </div>
+      <ul class="space-y-0.5">
+        <li
+          v-for="role in roles"
+          :key="role.id"
+          class="group relative flex items-center rounded-lg transition-colors"
+          :class="[selected?.id === role.id ? 'bg-zinc-800 phone:bg-transparent' : 'hover:bg-zinc-800/50', dragOverId === role.id ? 'ring-1 ring-indigo-400/70' : '', draggedId === role.id ? 'opacity-60' : '']"
+          :draggable="movable.includes(role) && mayEdit(role)"
+          @dragstart="startDrag($event, role)"
+          @dragover="dragOver($event, role)"
+          @dragleave="dragOverId = ''"
+          @drop.prevent="drop(role)"
+          @dragend="endDrag"
+        >
+          <button
+            type="button"
+            class="flex min-h-9 min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1 text-left text-sm font-medium touch:min-h-11"
+            :class="selected?.id === role.id ? 'text-white' : 'text-zinc-300'"
+            :aria-current="selected?.id === role.id ? 'true' : undefined"
+            @click="select(role.id)"
+          >
+            <span class="h-2.5 w-2.5 shrink-0 rounded-full" :style="{ backgroundColor: role.color }"></span>
+            <span class="min-w-0 flex-1 truncate">{{ role.name || role.key }}</span>
+            <span v-if="isChanged(role)" class="text-amber-300" title="Unsaved changes" aria-label="with unsaved changes">•</span>
+            <span class="shrink-0 text-xs tabular-nums text-zinc-500" title="Members with this role">{{ memberCounts.get(role.id) ?? 0 }}</span>
+          </button>
+          <span class="flex shrink-0 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100 touch:opacity-100" :class="neighbor(role, -1) || neighbor(role, 1) ? '' : 'invisible'">
+            <button type="button" :class="iconButton" :disabled="!neighbor(role, -1)" :aria-label="`Move ${role.name} up`" title="Move up" @click="move(role, -1)"><ChevronUp class="h-4 w-4" /></button>
+            <button type="button" :class="iconButton" :disabled="!neighbor(role, 1)" :aria-label="`Move ${role.name} down`" title="Move down" @click="move(role, 1)"><ChevronDown class="h-4 w-4" /></button>
+          </span>
+        </li>
+      </ul>
+      <p class="mt-3 text-xs leading-5 text-zinc-500">You can change roles below your highest one, and only rights you have yourself.</p>
+    </template>
 
-        <div class="grid gap-4 md:grid-cols-[1fr_auto]">
-          <div>
-            <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Display name</label>
-            <input
-              v-model="role.name"
-              type="text"
-              maxlength="64"
-              class="w-full bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-medium disabled:opacity-60 disabled:cursor-not-allowed"
-              :placeholder="role.key"
-              :disabled="!canEditRole(role)"
-            />
-          </div>
-
-          <div>
-            <label class="block text-xs font-bold text-zinc-400 uppercase tracking-wider mb-2">Color</label>
-            <div class="flex items-center gap-3">
-              <input
-                v-model="role.color"
-                type="color"
-                class="h-11 w-14 bg-zinc-950 rounded-lg border border-white/10 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed"
-                :disabled="!canEditRole(role)"
-              />
-              <input
-                v-model="role.color"
-                type="text"
-                maxlength="7"
-                class="w-28 bg-zinc-950 text-white p-2.5 rounded-lg border border-white/10 focus:outline-hidden focus:border-indigo-500/50 focus:ring-1 focus:ring-indigo-500/50 transition-all font-mono text-sm uppercase disabled:opacity-60 disabled:cursor-not-allowed"
-                placeholder="#9CA3AF"
-                :disabled="!canEditRole(role)"
-              />
-            </div>
-          </div>
-        </div>
-
-        <div class="space-y-4">
-          <div class="flex items-center justify-between gap-3">
-            <div>
-              <p class="text-xs font-bold text-zinc-400 uppercase tracking-wider">Permissions</p>
-              <p class="mt-1 text-xs text-zinc-500">{{ isAdminRole(role) ? 'Administrator is locked to all rights.' : 'You can only grant permissions you already have.' }}</p>
-            </div>
-            <span v-if="isAdminRole(role)" class="rounded-full bg-indigo-500/15 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-indigo-200">All rights</span>
-          </div>
-
-          <div class="grid gap-4 xl:grid-cols-3">
-            <div v-for="group in permissionGroups" :key="group.category" class="rounded-xl border border-white/5 bg-zinc-950/50 p-4 space-y-3">
-              <p class="text-xs font-bold uppercase tracking-wider text-zinc-300">{{ group.label }}</p>
-              <button
-                v-for="permission in group.permissions"
-                :key="permission.key"
-                type="button"
-                class="w-full rounded-lg border p-3 text-left transition-colors disabled:cursor-not-allowed"
-                :class="rolePermissionIsEnabled(role, permission.key) ? 'border-indigo-400/30 bg-indigo-500/10' : 'border-white/5 bg-zinc-950/60 hover:bg-zinc-900/80'"
-                :disabled="!canToggleRolePermission(role, permission.key)"
-                @click="toggleRolePermission(role.id, permission.key)"
-              >
-                <div class="flex items-start gap-3">
-                  <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-sm border text-[11px] font-bold" :class="rolePermissionIsEnabled(role, permission.key) ? 'border-indigo-300 bg-indigo-500 text-white' : 'border-white/10 text-zinc-600'">{{ rolePermissionIsEnabled(role, permission.key) ? '✓' : '' }}</span>
-                  <span class="min-w-0">
-                    <span class="block text-sm font-semibold text-zinc-100">{{ permission.label }}</span>
-                    <span class="mt-1 block text-xs leading-5 text-zinc-500">{{ permission.description }}</span>
-                  </span>
-                </div>
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  </div>
+    <RoleEditor v-if="selected" :key="selected.id" :role="selected" :editable="mayEdit(selected)" @deleted="detailsOpen = false" />
+  </SplitPane>
 </template>

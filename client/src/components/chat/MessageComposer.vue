@@ -4,16 +4,19 @@ import { Send, X } from 'lucide-vue-next'
 import { usePhonePane } from '../../composables/usePhonePane'
 import { useChatStore, type Channel } from '../../stores/chat'
 import { useComposerStore } from '../../stores/composer'
+import { useSlowmodeStore } from '../../stores/slowmode'
 import { formatFileSize, getFolderFileIconClass, getReplyAuthorName, getReplyPreviewText } from '../../utils/chatViewCore'
 import { getFileIcon } from '../../utils/fileIcons'
 import { canAttachFiles, getPostingProblem } from '../../utils/messageRights'
 import EmojiPickerPanel, { preloadEmojiPicker } from '../common/EmojiPickerPanel.vue'
+import SlowmodeNotice from './SlowmodeNotice.vue'
 
 const props = defineProps<{ channel: Channel }>()
 
 const { isPhone } = usePhonePane()
 const chatStore = useChatStore()
 const composer = useComposerStore()
+const slowmode = useSlowmodeStore()
 /** Every channel keeps its own. */
 const draft = computed(() => composer.getDraft(props.channel.id))
 const postingProblem = computed(() => getPostingProblem(props.channel))
@@ -144,7 +147,7 @@ const sendMessage = async () => {
   const { id: channelId } = props.channel
   const current = draft.value
   const text = current.text.trim()
-  if (postingProblem.value || composer.isSending || (!text && !current.files.length)) return
+  if (postingProblem.value || composer.isSending || slowmode.remaining(props.channel) || (!text && !current.files.length)) return
 
   composer.isSending = true
   current.error = ''
@@ -274,6 +277,7 @@ const sendMessage = async () => {
         <Send class="w-4 h-4" />
       </button>
     </div>
+    <SlowmodeNotice :channel="channel" />
     <p v-if="draft.error" class="mt-2 text-xs text-red-400" role="alert">{{ draft.error }}</p>
   </div>
 </template>

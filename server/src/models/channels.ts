@@ -21,6 +21,12 @@ export const getCategories = async (): Promise<Category[]> => {
   return prisma.categories.findMany({ orderBy: { position: 'asc' } });
 };
 
+export const renameCategory = async (id: string, name: string): Promise<boolean> => {
+  const { count } = await prisma.categories.updateMany({ where: { id }, data: { name } });
+  invalidateAccess();
+  return count > 0;
+};
+
 export const reorderCategories = async (
   updates: Array<{ id: string; position: number }>
 ): Promise<void> => {
@@ -33,6 +39,7 @@ export const reorderCategories = async (
       await tx.categories.updateMany({ where: { id: update.id }, data: { position: update.position } });
     }
   });
+  invalidateAccess();
 };
 
 export const deleteCategory = async (id: string): Promise<void> => {
@@ -55,7 +62,12 @@ export interface Channel {
   type: 'text' | 'voice' | 'rss' | 'folder' | 'drive';
   position: number;
   feed_url: string | null;
+  topic: string | null;
+  /** How long members wait between two messages. 0 is off. */
+  slowmode_seconds: number;
 }
+
+export type ChannelChanges = Partial<Pick<Channel, 'name' | 'topic' | 'feed_url' | 'slowmode_seconds' | 'category_id' | 'position'>>;
 
 export const createChannel = async (
   category_id: string | null,
@@ -67,6 +79,29 @@ export const createChannel = async (
   const channel = await prisma.channels.create({ data: { id: crypto.randomUUID(), category_id, name, type, position, feed_url: feedUrl } }) as Channel;
   invalidateAccess();
   return channel;
+};
+
+/** False if the channel is gone. */
+export const updateChannel = async (id: string, changes: ChannelChanges): Promise<boolean> => {
+  const { count } = await prisma.channels.updateMany({ where: { id }, data: changes });
+  if (changes.slowmode_seconds === 0) await prisma.channel_slowmode.deleteMany({ where: { channel_id: id } });
+  invalidateAccess();
+  return count > 0;
+};
+
+/** When a member last posted in a channel with slowmode, in milliseconds. */
+export const getLastSlowmodePost = async (channelId: string, userId: string): Promise<number | null> =>
+  (await dbGet<{ posted_at: number }>('SELECT posted_at FROM channel_slowmode WHERE channel_id = ? AND user_id = ?', [channelId, userId]))?.posted_at ?? null;
+
+/**
+ * Notes that a member posts now, unless their last post was less than `intervalMs` ago. One statement does both, so of
+ * several messages at once only one gets through. A time far in the future comes from a clock that was wrong.
+ */
+export const claimSlowmodePost = async (channelId: string, userId: string, intervalMs: number): Promise<boolean> => {
+  const now = Date.now();
+  return (await db.run(`INSERT INTO channel_slowmode (channel_id, user_id, posted_at) VALUES (?, ?, ?)
+    ON CONFLICT (channel_id, user_id) DO UPDATE SET posted_at = excluded.posted_at
+    WHERE channel_slowmode.posted_at <= ? OR channel_slowmode.posted_at > ?`, [channelId, userId, now, now - intervalMs, now + intervalMs])) > 0;
 };
 
 export const getNextChannelPosition = async (categoryId: string | null): Promise<number> => {
@@ -96,6 +131,7 @@ export const deleteChannel = async (id: string) => {
     prisma.rss_channel_items.deleteMany({ where: { channel_id: id } }),
     prisma.folder_channel_files.deleteMany({ where: { channel_id: id } }),
     prisma.channel_read_states.deleteMany({ where: { channel_id: id } }),
+    prisma.channel_slowmode.deleteMany({ where: { channel_id: id } }),
     prisma.channel_permission_overrides.deleteMany({ where: { target_type: 'channel', target_id: id } }),
     prisma.channels.deleteMany({ where: { id } })
   ]);

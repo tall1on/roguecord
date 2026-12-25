@@ -43,7 +43,7 @@ client/src/
 **Client**
 1. `onServerEvent(type, handler)` from `stores/serverEvents.ts` receives server messages in a store of its own; `onServerReset` clears that store when the app leaves the server. `chatStore.request(type, payload, matcher)` waits for an answer and rejects with the error of the server.
 2. `features/<name>.ts` exports a start function, called from `features/index.ts`. It adds menu entries with `addMenuSection(kind, …)`.
-3. Dialogs: a component with `DialogFrame`, opened with `openDialog(component, props)`. Settings pages: one entry in `userSections.ts` or `serverSections.ts`.
+3. Dialogs: a component with `DialogFrame`, opened with `openDialog(component, props)`. Settings pages: one entry in `userSections.ts`, `serverSections.ts` or, for the window that edits a channel or category, `channelSections.ts`.
 4. Show only what is allowed: `chatStore.canInChannel(channelId, permission)`, `chatStore.canInCategory(categoryId, permission)`, `chatStore.currentUserHasPermission(permission)`.
 5. Load pages and dialogs with a dynamic `import()`, and move heavy calculations to a worker.
 

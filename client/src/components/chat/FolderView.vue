@@ -5,6 +5,7 @@ import { useChatStore, type Channel } from '../../stores/chat'
 import { formatFileSize, formatTime, getFolderFileIconClass } from '../../utils/chatViewCore'
 import { getFileIcon } from '../../utils/fileIcons'
 import PhoneBackButton from '../layout/PhoneBackButton.vue'
+import ChannelTopic from './ChannelTopic.vue'
 
 const props = defineProps<{ channel: Channel }>()
 defineEmits<{ 'open-members': [] }>()
@@ -71,10 +72,13 @@ watch(
 <template>
   <header class="h-14 border-b border-white/5 flex items-center justify-between gap-2 px-6 phone:px-4 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
     <PhoneBackButton />
-    <h2 class="font-bold text-white flex items-center text-[15px] min-w-0 phone:mr-auto">
-      <span v-twemoji="'📁'" class="text-zinc-500 text-lg mr-1.5 font-medium inline-flex items-center"></span>
-      <span class="truncate">{{ channel.name }}</span>
-    </h2>
+    <div class="flex min-w-0 flex-1 items-center gap-3 phone:flex-col phone:items-start phone:gap-0">
+      <h2 class="font-bold text-white flex items-center text-[15px] min-w-0 max-w-full">
+        <span v-twemoji="'📁'" class="text-zinc-500 text-lg mr-1.5 font-medium inline-flex items-center"></span>
+        <span class="truncate">{{ channel.name }}</span>
+      </h2>
+      <ChannelTopic :channel="channel" />
+    </div>
     <div class="flex items-center gap-2 shrink-0">
       <div class="flex items-center rounded-lg border border-white/5 bg-zinc-900/50 p-0.5">
         <button

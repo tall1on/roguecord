@@ -229,6 +229,10 @@ export const useChatStore = defineStore('chat', () => {
     channel_permissions: (payload) => {
       applyChannelPermissions(payload);
       showHistoryWhenAllowed();
+    },
+    role_preview: (payload) => {
+      roles.applyRolePreview(payload);
+      showHistoryWhenAllowed();
     }
   };
 
@@ -851,11 +855,11 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const activeServerChannels = computed(() => {
-    return channels.value || [];
+    return (channels.value || []).filter((channel) => roles.isChannelShown(channel.id));
   });
 
   const activeServerCategories = computed(() => {
-    return categories.value || [];
+    return (categories.value || []).filter((category) => roles.isCategoryShown(category.id));
   });
 
   return {

@@ -1,6 +1,7 @@
 import { startChannels } from './channels'
 import { startMembers } from './members'
 import { startMessages } from './messages'
+import { startPermissions } from './permissions'
 import { startVoice } from './voice'
 
 let started = false
@@ -16,4 +17,5 @@ export const startFeatures = () => {
   startVoice()
   startChannels()
   startMessages()
+  startPermissions()
 }

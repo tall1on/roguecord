@@ -34,6 +34,9 @@ export interface Channel {
   type: 'text' | 'voice' | 'drive' | 'rss' | 'folder';
   position: number;
   feed_url?: string | null;
+  topic?: string | null;
+  /** How long members wait between two messages. 0 is off. */
+  slowmode_seconds?: number;
 }
 
 export interface FolderChannelFile {
