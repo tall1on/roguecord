@@ -127,6 +127,28 @@ ol.msg-list {
   text-decoration: underline;
 }
 
+.msg-emoji {
+  display: inline-block;
+  width: auto;
+  max-width: 5em;
+  height: 1.5em;
+  margin: -0.1em 0.05em;
+  object-fit: contain;
+  vertical-align: -0.35em;
+}
+
+/* A message of emoji only. */
+.msg-large {
+  font-size: 40px;
+  line-height: 1.25;
+}
+
+.msg-large .msg-emoji {
+  height: 1.2em;
+  margin: 0 0.05em;
+  vertical-align: -0.2em;
+}
+
 .msg-spoiler {
   border-radius: 0.25rem;
   background-color: color-mix(in srgb, var(--color-white) 8%, transparent);

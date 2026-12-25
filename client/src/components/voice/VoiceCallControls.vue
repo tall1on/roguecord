@@ -1,12 +1,15 @@
 <script setup lang="ts">
 import { ref } from 'vue'
-import { ChevronUp, Headphones, HeadphoneOff, Mic, MicOff, MonitorUp, MonitorX, PhoneOff, Video, VideoOff } from 'lucide-vue-next'
+import { ChevronUp, Headphones, HeadphoneOff, Mic, MicOff, MonitorUp, MonitorX, Music, PhoneOff, Video, VideoOff } from 'lucide-vue-next'
+import { useSoundboardStore } from '../../stores/soundboard'
 import { useVoiceControlStore } from '../../stores/voiceControl'
 import { useWebRtcStore } from '../../stores/webrtc'
+import { openSoundboard } from '../../ui/soundboard'
 import { canShareScreen } from '../../utils/screenShare'
 
 const rtc = useWebRtcStore()
 const control = useVoiceControlStore()
+const soundboard = useSoundboardStore()
 const audioPanel = ref<HTMLElement>()
 const screenPending = ref(false)
 
@@ -50,6 +53,7 @@ function showAudio(event: MouseEvent) {
     <button v-if="canShareScreen && rtc.canShareScreen" :disabled="screenPending" :aria-pressed="!!rtc.screenProducer" :aria-label="rtc.screenProducer ? 'Stop sharing screen' : 'Share screen'" :title="rtc.screenProducer ? 'Stop sharing screen' : 'Share screen'" @click="toggleScreen">
       <MonitorX v-if="rtc.screenProducer" /><MonitorUp v-else />
     </button>
+    <button v-if="soundboard.canPlay" class="phone:hidden!" title="Soundboard" aria-label="Soundboard" aria-haspopup="dialog" @click="openSoundboard()"><Music /></button>
     <button class="leave" title="Disconnect" aria-label="Disconnect" @click="rtc.leaveVoiceChannel()"><PhoneOff /></button>
   </div>
   <div id="voice-audio" ref="audioPanel" popover class="fixed top-auto m-0 w-72 max-w-[calc(100vw-16px)] max-h-[65dvh] space-y-3 rounded-xl border border-white/10 bg-zinc-950 p-4 text-xs text-zinc-300 shadow-2xl">

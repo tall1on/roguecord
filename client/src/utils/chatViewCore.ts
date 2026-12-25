@@ -367,6 +367,7 @@ export type ChatViewMessageSource = {
   reply_to_message?: ChatViewReplyReferenceSource | null
   reactions?: readonly ChatViewReaction[] | null
   mentions?: MessageMentions | null
+  sticker?: unknown
 }
 
 export type ChatViewMessageInput = {
@@ -380,6 +381,8 @@ export type ChatViewMessageInput = {
   reply_to_message: ChatViewReplyReferenceInput | null
   reactions: ChatViewReaction[]
   mentions: MessageMentions | null
+  /** The text only names the sticker, which is shown instead. */
+  isSticker?: boolean
 }
 
 export const toChatViewEmbed = (embed: ChatViewEmbed): ChatViewEmbed => ({
@@ -433,7 +436,8 @@ export const toChatViewMessage = (message: ChatViewMessageSource): ChatViewMessa
   reactions: Array.isArray(message.reactions) ? message.reactions.map(toChatViewReaction) : [],
   mentions: message.mentions
     ? { users: [...message.mentions.users], roles: [...message.mentions.roles], everyone: message.mentions.everyone }
-    : null
+    : null,
+  isSticker: !!message.sticker
 })
 
 export type ChatViewAttachmentInlineKind = 'image' | 'video' | 'audio' | null
@@ -795,7 +799,7 @@ export type ChatViewMessagesInput = {
 
 const createMessageViewEntry = (message: ChatViewMessageInput, input: ChatViewMessagesInput): ChatViewMessageEntry => {
   const hiddenContent = shouldHideMessageContent(message)
-  const contentHtml = message.content && !hiddenContent
+  const contentHtml = message.content && !hiddenContent && !message.isSticker
     ? renderMessageHtml(message.content, input.mentionNames, message.mentions)
     : null
   const user = message.user

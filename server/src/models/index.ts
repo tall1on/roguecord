@@ -1,6 +1,7 @@
 export * from './auditLog';
 export * from './channels';
 export * from './complaints';
+export * from './expressions';
 export * from './messagePins';
 export * from './mentions';
 export * from './invites';

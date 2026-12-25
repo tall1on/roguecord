@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { MessageReaction } from '../../stores/chat'
+import { useExpressionsStore } from '../../stores/expressions'
+import { readCustomEmoji } from '../../utils/expressions'
 
 const props = defineProps<{
   reaction: MessageReaction
@@ -9,6 +11,12 @@ const props = defineProps<{
 const emit = defineEmits<{
   toggle: [emoji: string]
 }>()
+
+const expressions = useExpressionsStore()
+const custom = computed(() => readCustomEmoji(props.reaction.emoji))
+const image = computed(() => custom.value && expressions.get('emoji', custom.value.id))
+/** An emoji that is gone keeps the name it had. */
+const label = computed(() => custom.value ? `:${image.value?.name ?? custom.value.name}:` : props.reaction.emoji)
 
 const isActive = computed(() => props.reaction.reacted_by_current_user)
 
@@ -20,15 +28,15 @@ const reactionCountLabel = computed(() => {
 
 const reactionTitle = computed(() => {
   return isActive.value
-    ? `You reacted with ${props.reaction.emoji} • ${reactionCountLabel.value}`
-    : `${reactionCountLabel.value} with ${props.reaction.emoji}`
+    ? `You reacted with ${label.value} • ${reactionCountLabel.value}`
+    : `${reactionCountLabel.value} with ${label.value}`
 })
 
 const reactionAriaLabel = computed(() => {
   const ownership = isActive.value ? 'You reacted' : 'Other users reacted'
   const action = isActive.value ? 'remove your reaction' : 'add your reaction'
 
-  return `${ownership} with ${props.reaction.emoji}; ${reactionCountLabel.value}. Click to ${action}.`
+  return `${ownership} with ${label.value}; ${reactionCountLabel.value}. Click to ${action}.`
 })
 
 const toggleReaction = () => {
@@ -48,7 +56,9 @@ const toggleReaction = () => {
     :title="reactionTitle"
     @click="toggleReaction"
   >
-    <span v-twemoji="reaction.emoji" class="inline-flex items-center" aria-hidden="true"></span>
+    <img v-if="image" :src="image.url" alt="" class="h-4 w-auto max-w-10 object-contain" />
+    <span v-else-if="custom" class="max-w-32 truncate font-medium" aria-hidden="true">{{ label }}</span>
+    <span v-else v-twemoji="reaction.emoji" class="inline-flex items-center" aria-hidden="true"></span>
     <span class="tabular-nums">{{ reaction.count }}</span>
   </button>
 </template>

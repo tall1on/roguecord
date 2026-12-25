@@ -21,6 +21,8 @@ export type TextNode =
   | { type: 'link'; url: string; label: TextNode[] | null; preview: boolean }
   | { type: 'user' | 'role' | 'channel'; id: string }
   | { type: 'everyone'; name: 'everyone' | 'here' }
+  /** A custom emoji of a server. The name is the one it had when the message was written. */
+  | { type: 'emoji'; id: string; name: string; animated: boolean }
   | { type: 'heading'; level: number; children: TextNode[] }
   | { type: 'quote'; children: TextNode[] }
   | { type: 'list'; ordered: boolean; start: number; items: TextNode[][] };
@@ -36,6 +38,7 @@ const LIST_ITEM = /( *)(?:[-*]|(\d{1,9})\.) +(?=\S)/y;
 const SCHEME = /https?:\/\//iy;
 const HIDDEN_PREVIEW = /<(https?:\/\/[^\s<>]+)>/iy;
 const MENTION = /<(@[&!]?|#)([\w-]{1,64})>/y;
+const EMOJI = /<(a?):(\w{2,32}):([\w-]{1,64})>/y;
 const EVERYONE = /@(everyone|here)(?![\p{L}\p{N}_])/uy;
 const LANGUAGE = /^([\w+\-.#]{1,20})\n/;
 const PUNCTUATION = /[!-/:-@[-`{-~]/;
@@ -297,6 +300,11 @@ const createInlineReader = (text: string, inQuote: boolean) => {
       if (address && isWebAddress(address[1]!)) {
         special++;
         add({ type: 'link', url: address[1]!, label: null, preview: false }, pos + address[0].length);
+        return;
+      }
+      const emoji = matchAt(EMOJI, text, pos);
+      if (emoji) {
+        add({ type: 'emoji', id: emoji[3]!, name: emoji[2]!, animated: emoji[1] === 'a' }, pos + emoji[0].length);
         return;
       }
       const mention = matchAt(MENTION, text, pos);

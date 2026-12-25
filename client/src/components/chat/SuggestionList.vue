@@ -43,6 +43,7 @@ const icons = { role: Users, channel: Hash, everyone: AtSign }
         image-class="h-full w-full object-cover"
         :class="suggestion.online ? '' : 'opacity-50'"
       />
+      <img v-else-if="suggestion.imageUrl" :src="suggestion.imageUrl" alt="" class="h-6 w-6 shrink-0 object-contain" />
       <span v-else-if="suggestion.kind === 'emoji'" class="grid h-6 w-6 shrink-0 place-items-center text-lg leading-none">{{ suggestion.insert }}</span>
       <component :is="icons[suggestion.kind]" v-else class="mx-1 h-4 w-4 shrink-0 text-zinc-500" />
       <span class="min-w-0 truncate font-medium" :class="{ 'role-color': suggestion.color }" :style="suggestion.color ? { color: suggestion.color } : undefined">{{ suggestion.name }}</span>

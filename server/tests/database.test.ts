@@ -27,6 +27,12 @@ function fixture(t: TestContext, sql?: string) {
     backups: () => readdirSync(dir).filter(name => name.endsWith('.bak')).map(name => join(dir, name)) };
 }
 
+/** Makes a database as it was before the expressions migration. */
+async function forgetExpressions(client: PrismaClient) {
+  for (const sql of ['DROP TRIGGER message_stickers_forget_message', 'DROP TABLE message_stickers', 'DROP TABLE expressions',
+    "DELETE FROM _prisma_migrations WHERE migration_name='0012_expressions'"]) await client.$executeRawUnsafe(sql);
+}
+
 test('fresh deployment creates defaults, then restarts without duplicating them', async t => {
   const { client, start, backups } = fixture(t);
   await start();
@@ -102,6 +108,8 @@ test('permissions keep what everybody could do, and later changes survive a rest
   await client.$executeRaw`UPDATE server_roles SET permissions='[]' WHERE key='all_users'`;
   await client.$executeRaw`DROP TABLE channel_permission_overrides`;
   await client.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name='0004_permissions'`;
+  // Later migrations add to these permissions.
+  await forgetExpressions(client);
   await client.$disconnect();
   await start();
   const everyone = () => client.server_roles.findFirstOrThrow({ where: { key: 'all_users' } });
@@ -114,6 +122,27 @@ test('permissions keep what everybody could do, and later changes survive a rest
   await client.$disconnect();
   await start();
   assert.equal((await everyone()).permissions, '["view_channel"]');
+});
+
+test('everybody may use the soundboard of an existing server, and roles keep the rest', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const { id: server_id } = await client.servers.findFirstOrThrow();
+  await client.server_roles.create({ data: { id: 'mod', server_id, key: 'custom', name: 'Mod', position: 1, permissions: '["manage_messages"]' } });
+  await client.$executeRaw`UPDATE server_roles SET permissions='["view_channel","speak"]' WHERE key='all_users'`;
+  await forgetExpressions(client);
+  await client.$disconnect();
+  await start();
+  const permissionsOf = async (where: object) => JSON.parse((await client.server_roles.findFirstOrThrow({ where })).permissions);
+  assert.deepEqual(await permissionsOf({ key: 'all_users' }), ['view_channel', 'speak', 'use_soundboard']);
+  assert.deepEqual(await permissionsOf({ id: 'mod' }), ['manage_messages']);
+  assert.equal(await client.expressions.count(), 0);
+
+  // An admin who takes it away does not get it back.
+  await client.$executeRaw`UPDATE server_roles SET permissions='["view_channel"]' WHERE key='all_users'`;
+  await client.$disconnect();
+  await start();
+  assert.deepEqual(await permissionsOf({ key: 'all_users' }), ['view_channel']);
 });
 
 test('moderation keeps bans of an existing server for good, and names as they are', async t => {

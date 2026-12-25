@@ -17,6 +17,7 @@ import { setAdminKeyEnabled } from './admin';
 import { startRssPolling } from './rssPolling';
 import { getServer, getServerStorageSettings, getUsersWithLegacyDataUrlAvatars, hasAdminUser, updateUserProfile } from './models';
 import { hasValidFileSignature } from './storage/fileSignature';
+import { serveExpression } from './storage/expressionFiles';
 import type { S3StorageConfig } from './storage/s3Storage';
 import { getFileStreamFromS3 } from './storage/s3Storage';
 import { parseUserAvatarDataUrl, storeUserAvatar } from './storage/userAvatarStorage';
@@ -391,6 +392,8 @@ async function startServer() {
     await databaseReady();
     const server = http.createServer(async (req, res) => {
         const requestUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+
+        if (await serveExpression(req, res, requestUrl.pathname)) return;
 
         if (req.method === 'GET' && /^(\/files)?\/server-icons\//.test(requestUrl.pathname)) {
             try {

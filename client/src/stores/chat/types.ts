@@ -107,6 +107,8 @@ export interface Message {
   reactions: MessageReaction[];
   /** Whom the message mentions. The server decides this, so it only names what the author may mention. */
   mentions?: MessageMentions;
+  /** Set if the message is a sticker. The name is the one it had when it was sent. */
+  sticker?: { id: string; name: string } | null;
 }
 
 export interface MessageMentions {

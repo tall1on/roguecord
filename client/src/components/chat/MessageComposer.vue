@@ -14,6 +14,7 @@ import { canAttachFiles, getPostingProblem } from '../../utils/messageRights'
 import { MAX_MESSAGE_LENGTH } from '../../utils/messageText'
 import EmojiPickerPanel, { preloadEmojiPicker } from '../common/EmojiPickerPanel.vue'
 import SlowmodeNotice from './SlowmodeNotice.vue'
+import StickerButton from './StickerButton.vue'
 import MessageTextField from './MessageTextField.vue'
 
 const props = defineProps<{ channel: Channel }>()
@@ -269,6 +270,7 @@ const sendMessage = async () => {
         @paste="onMessageInputPaste"
         @submit="sendMessage"
       />
+      <StickerButton :channel="channel" :disabled="!!postingProblem || composer.isSending" />
       <div ref="messageEmojiPickerRef" class="relative phone:static shrink-0">
         <button
           type="button"
@@ -288,6 +290,7 @@ const sendMessage = async () => {
           :open="messageEmojiPickerOpen"
           class="bottom-full right-0 mb-3"
           action="Close"
+          with-custom
           @action="closeMessageEmojiPicker"
           @select="handleMessageEmojiSelection"
         />

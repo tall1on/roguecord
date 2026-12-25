@@ -14,6 +14,13 @@ export const messageTextProblem = (content: unknown, hasFiles: boolean): string 
 
 export const isId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 128;
 
+/** Why a new message in this channel cannot answer that one, or null if it can or answers none. */
+export async function replyProblem(userId: string, channelId: string, messageId: unknown): Promise<string | null> {
+  if (messageId === null) return null;
+  const message = isId(messageId) ? await getMessageById(messageId) : undefined;
+  return message?.channel_id === channelId && (await getAccess()).can(userId, channelId, 'read_message_history') ? null : 'Reply target not found';
+}
+
 /** The channel, if it has messages and the client can see it. Otherwise the client is told that there is none. */
 export async function requireMessageChannel(client: ClientConnection, channelId: unknown): Promise<{ access: AccessSnapshot; channel: Channel } | null> {
   const access = await getAccess();

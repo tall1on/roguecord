@@ -2,9 +2,12 @@ import fs from 'node:fs';
 import {
   getAllFolderChannelFiles,
   getAllMessageAttachments,
+  getExpressions,
+  updateExpressionStorage,
   updateFolderChannelFileStorage,
   updateMessageAttachmentStorage
 } from '../models';
+import { EXPRESSION_FOLDER } from './expressionFiles';
 import { ensureChannelFilesDir, resolveSafeStoredFilePath } from './localFiles';
 import {
   buildS3StorageKey,
@@ -24,7 +27,7 @@ export type StorageMigrationProgressState = {
 };
 
 type StoredRecord = {
-  kind: 'folder_file' | 'message_attachment';
+  kind: 'folder_file' | 'message_attachment' | 'expression';
   id: string;
   channelId: string;
   storageName: string;
@@ -58,9 +61,11 @@ const isSameS3Config = (left: S3StorageConfig, right: S3StorageConfig) => (
 const listStoredRecords = async (): Promise<StoredRecord[]> => {
   const folderFiles = await getAllFolderChannelFiles();
   const attachments = await getAllMessageAttachments();
+  const expressions = (await getExpressions()).map((file) => ({ ...file, channel_id: EXPRESSION_FOLDER }));
   return [
     ...folderFiles.map((file) => ({ file, kind: 'folder_file' as const, migratedToS3At: file.migrated_to_s3_at || null })),
-    ...attachments.map((file) => ({ file, kind: 'message_attachment' as const, migratedToS3At: null }))
+    ...attachments.map((file) => ({ file, kind: 'message_attachment' as const, migratedToS3At: null })),
+    ...expressions.map((file) => ({ file, kind: 'expression' as const, migratedToS3At: null }))
   ].map(({ file, kind, migratedToS3At }) => ({
     kind,
     id: file.id,
@@ -77,6 +82,8 @@ const updateStoredRecord = async (record: StoredRecord) => {
   const { storageProvider, storageKey, migratedToS3At } = record;
   if (record.kind === 'folder_file') {
     await updateFolderChannelFileStorage({ fileId: record.id, storageProvider, storageKey, migratedToS3At });
+  } else if (record.kind === 'expression') {
+    await updateExpressionStorage(record.id, storageProvider, storageKey);
   } else {
     await updateMessageAttachmentStorage({ attachmentId: record.id, storageProvider, storageKey });
   }

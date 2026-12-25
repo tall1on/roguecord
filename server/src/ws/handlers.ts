@@ -8,6 +8,7 @@ import { channelHandlers } from './features/channels';
 import { complaintHandlers } from './features/complaints';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
+import { expressionHandlers } from './features/expressions';
 import { folderHandlers } from './features/folders';
 import { inviteHandlers } from './features/invites';
 import { mentionHandlers } from './features/mentions';
@@ -26,6 +27,7 @@ import { privilegeKeyHandlers } from './features/privilegeKeys';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
+import { soundboardHandlers } from './features/soundboard';
 import { timeoutHandlers } from './features/timeouts';
 import { typingHandlers } from './features/typing';
 import { uploadHandlers } from './features/uploads';
@@ -51,6 +53,7 @@ const registry = createRegistry(
   channelDetailHandlers,
   driveHandlers,
   driveRecordingHandlers,
+  expressionHandlers,
   folderHandlers,
   messageCleanupHandlers,
   messageEditingHandlers,
@@ -69,6 +72,7 @@ const registry = createRegistry(
   profileHandlers,
   roleHandlers,
   serverSettingsHandlers,
+  soundboardHandlers,
   timeoutHandlers,
   typingHandlers,
   uploadHandlers,

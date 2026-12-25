@@ -1,6 +1,6 @@
 import { filterMessage } from '../../messages/filters';
 import { updateMentions } from '../../messages/mentions';
-import { getMessageAttachments, getMessageById, updateMessageContent } from '../../models';
+import { getMessageAttachments, getMessageById, isStickerMessage, updateMessageContent } from '../../models';
 import type { ClientConnection } from '../connectionManager';
 import type { HandlerMap } from '../registry';
 import { broadcastToChannel, sendError, writingProblem } from '../shared/channelAccess';
@@ -12,6 +12,7 @@ const handleEditMessage = async (client: ClientConnection, payload: { channel_id
   if (!target) return;
   const { channel, message } = target;
   if (message.user_id !== client.userId) return sendError(client, 'You can only edit your own messages');
+  if (await isStickerMessage(message.id)) return sendError(client, 'Stickers cannot be edited');
 
   const files = (await getMessageAttachments([message.id]))[message.id] ?? [];
   const problem = await writingProblem(client.userId, channel, false) ?? messageTextProblem(payload.content, files.length > 0);
