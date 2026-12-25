@@ -24,7 +24,7 @@ const open = () => {
 
 <template>
   <DialogFrame title="Open this link?" description="The text of the link does not say where it goes. It opens this address:" @close="emit('close')">
-    <p class="max-h-40 overflow-y-auto break-all rounded-lg border border-white/5 bg-zinc-900 p-3 text-sm text-zinc-400" data-no-twemoji>{{ parts[0] }}<strong class="text-white">{{ parts[1] }}</strong>{{ parts[2] }}</p>
+    <p class="max-h-40 overflow-y-auto break-all rounded-lg border border-white/5 bg-zinc-900 p-3 text-sm text-zinc-400">{{ parts[0] }}<strong class="text-white">{{ parts[1] }}</strong>{{ parts[2] }}</p>
     <label class="mt-4 flex cursor-pointer items-center gap-3 text-sm text-zinc-300">
       <input v-model="trust" type="checkbox" class="h-4 w-4 shrink-0 accent-indigo-500" />
       <span class="min-w-0 break-words">Do not ask again for {{ target.host }}</span>

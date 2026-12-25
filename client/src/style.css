@@ -11,6 +11,28 @@
 /* No hover: whatever a mouse reveals has to be visible all the time. */
 @custom-variant touch (@media (hover: none));
 
+/*
+ * Emojis like in messages, also where only text is possible, and flags on Windows, which has none. Without digits, which
+ * are in the font for keycaps, and only loaded when something needs it.
+ */
+@font-face {
+  font-family: "Twemoji";
+  src: url("./assets/fonts/twemoji.woff2") format("woff2");
+  font-display: swap;
+  unicode-range:
+    U+200D, U+203C, U+2049, U+20E3, U+2139, U+2194-21AA, U+231A-23FA, U+24C2, U+25AA-25FE, U+2600-27BF, U+2934-2935,
+    U+2B05-2B55, U+3030, U+303D, U+3297, U+3299, U+FE0F, U+1F000-1FAFF, U+E0020-E007F;
+}
+
+/* The lists of Tailwind with the emojis in front. */
+@theme {
+  --font-sans:
+    "Twemoji", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", "Noto Sans", Arial, sans-serif,
+    "Apple Color Emoji", "Segoe UI Emoji", "Segoe UI Symbol", "Noto Color Emoji";
+  --font-mono:
+    "Twemoji", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
 @layer base {
   button:not(:disabled),
   [role="button"]:not(:disabled) {
@@ -43,6 +65,7 @@ body,
   background-color: var(--color-zinc-950);
   color: var(--color-zinc-300);
   font-family:
+    "Twemoji",
     Inter,
     system-ui,
     -apple-system,

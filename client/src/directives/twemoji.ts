@@ -1,9 +1,8 @@
-import type { App, DirectiveBinding, ObjectDirective, Plugin } from 'vue'
+import type { App, DirectiveBinding, ObjectDirective } from 'vue'
 import { escapeHtml } from '../utils/escapeHtml.ts'
 import { parseTwemojiTextAsync } from '../utils/twemojiWorkerClient.ts'
 
 type TwemojiParser = {
-  parse(node: Node, options?: Record<string, unknown>): void
   parse(text: string, options?: Record<string, unknown>): string
 }
 
@@ -15,12 +14,6 @@ type TwemojiDirectiveOptions = {
   ext?: string
 }
 
-type TwemojiParseRootOptions = TwemojiDirectiveOptions & {
-  forceWithinRoot?: boolean
-  selector?: string
-  shadowRoots?: Array<ShadowRoot | null | undefined>
-}
-
 type TwemojiElement = HTMLElement & {
   __roguecordTwemojiSource?: string
   __roguecordTwemojiHtml?: string
@@ -30,17 +23,6 @@ type TwemojiElement = HTMLElement & {
   __roguecordTwemojiRenderPromise?: Promise<void> | null
 }
 
-type TwemojiRootElement = HTMLElement & {
-  __roguecordTwemojiObserver?: MutationObserver
-  __roguecordTwemojiFrame?: number
-  __roguecordTwemojiParsing?: boolean
-  __roguecordTwemojiInstalled?: boolean
-}
-
-type TwemojiParseContainer = ParentNode & {
-  querySelectorAll<E extends Element = Element>(selectors: string): NodeListOf<E>
-}
-
 const DEFAULT_OPTIONS: Required<TwemojiDirectiveOptions> = {
   className: 'rc-twemoji',
   tag: 'img',
@@ -48,8 +30,6 @@ const DEFAULT_OPTIONS: Required<TwemojiDirectiveOptions> = {
   folder: 'svg',
   ext: '.svg'
 }
-
-const GLOBAL_IGNORE_SELECTOR = 'img, svg, canvas, textarea, input, select, option, [contenteditable="true"], [data-no-twemoji]'
 
 let twemojiModulePromise: Promise<TwemojiParser | null> | null = null
 
@@ -105,67 +85,6 @@ const getParseOptions = (options: Required<TwemojiDirectiveOptions>) => ({
   folder: options.folder,
   ext: options.ext
 })
-
-export const parseTwemojiWithin = async (
-  root: HTMLElement,
-  options: TwemojiParseRootOptions = {}
-) => {
-  const twemoji = await loadTwemoji()
-  if (!twemoji) {
-    return
-  }
-
-  const normalizedOptions: Required<TwemojiDirectiveOptions> = {
-    ...DEFAULT_OPTIONS,
-    ...options
-  }
-
-  const parseContainer = (container: TwemojiParseContainer, includeRoot = false) => {
-    const targets = new Set<HTMLElement>()
-
-    if (options.selector) {
-      if (includeRoot && root.matches(options.selector)) {
-        targets.add(root)
-      }
-
-      const selectorTargets = Array.from(container.querySelectorAll<HTMLElement>(options.selector))
-
-      for (const element of selectorTargets) {
-        if (options.forceWithinRoot || !shouldSkipGlobalTwemoji(element)) {
-          targets.add(element)
-        }
-      }
-    } else {
-      const walker = document.createTreeWalker(container, NodeFilter.SHOW_TEXT)
-      let currentNode = walker.nextNode()
-
-      while (currentNode) {
-        const parentElement = currentNode.parentElement
-        if (
-          parentElement &&
-          (options.forceWithinRoot || !shouldSkipGlobalTwemoji(parentElement))
-        ) {
-          targets.add(parentElement)
-        }
-        currentNode = walker.nextNode()
-      }
-    }
-
-    for (const element of targets) {
-      twemoji.parse(element, getParseOptions(normalizedOptions))
-    }
-  }
-
-  parseContainer(root, true)
-
-  for (const shadowRoot of options.shadowRoots || []) {
-    if (!shadowRoot) {
-      continue
-    }
-
-    parseContainer(shadowRoot)
-  }
-}
 
 export const parseTwemojiTextIntoElement = async (
   element: HTMLElement,
@@ -297,109 +216,7 @@ const twemojiDirective: ObjectDirective<TwemojiElement, string | TwemojiDirectiv
   }
 }
 
-const shouldSkipGlobalTwemoji = (node: Node): boolean => {
-  if (!(node instanceof HTMLElement)) {
-    return false
-  }
-
-  return node.matches(GLOBAL_IGNORE_SELECTOR) || Boolean(node.closest(GLOBAL_IGNORE_SELECTOR))
-}
-
-const scheduleGlobalParse = (root: TwemojiRootElement, parse: () => void) => {
-  if (typeof window === 'undefined' || root.__roguecordTwemojiFrame != null) {
-    return
-  }
-
-  root.__roguecordTwemojiFrame = window.requestAnimationFrame(() => {
-    root.__roguecordTwemojiFrame = undefined
-    parse()
-  })
-}
-
-const installGlobalTwemoji = async (root: TwemojiRootElement) => {
-  if (root.__roguecordTwemojiInstalled) {
-    return
-  }
-
-  root.__roguecordTwemojiInstalled = true
-
-  const twemoji = await loadTwemoji()
-  if (!twemoji || typeof MutationObserver === 'undefined') {
-    root.__roguecordTwemojiInstalled = false
-    return
-  }
-
-  const parseRoot = () => {
-    if (root.__roguecordTwemojiParsing) {
-      return
-    }
-
-    root.__roguecordTwemojiParsing = true
-    try {
-      twemoji.parse(root, getParseOptions(DEFAULT_OPTIONS))
-    } finally {
-      root.__roguecordTwemojiParsing = false
-    }
-  }
-
-  parseRoot()
-
-  const observer = new MutationObserver((mutations) => {
-    if (root.__roguecordTwemojiParsing) {
-      return
-    }
-
-    const hasRelevantChange = mutations.some((mutation) => {
-      if (mutation.type === 'characterData') {
-        return !shouldSkipGlobalTwemoji(mutation.target.parentNode || mutation.target)
-      }
-
-      if (mutation.type === 'childList') {
-        const changedNodes = [...mutation.addedNodes, ...mutation.removedNodes]
-        return changedNodes.some((node) => !shouldSkipGlobalTwemoji(node))
-      }
-
-      return false
-    })
-
-    if (hasRelevantChange) {
-      scheduleGlobalParse(root, parseRoot)
-    }
-  })
-
-  observer.observe(root, {
-    childList: true,
-    characterData: true,
-    subtree: true
-  })
-
-  root.__roguecordTwemojiObserver = observer
-}
-
-const globalTwemojiPlugin: Plugin = {
-  install(app: App) {
-    app.directive('twemoji', twemojiDirective)
-
-    const originalMount = app.mount
-    app.mount = ((containerOrSelector: Element | string) => {
-      const mounted = originalMount(containerOrSelector)
-      let root: Element | null = null
-
-      if (typeof containerOrSelector === 'string') {
-        root = document.querySelector(containerOrSelector)
-      } else {
-        root = containerOrSelector
-      }
-
-      if (root instanceof HTMLElement) {
-        void installGlobalTwemoji(root)
-      }
-
-      return mounted
-    }) as typeof app.mount
-  }
-}
-
+/** For single emojis and short texts as pictures. All other text gets the same look from the font in `style.css`. */
 export const installTwemojiDirective = (app: App) => {
-  app.use(globalTwemojiPlugin)
+  app.directive('twemoji', twemojiDirective)
 }

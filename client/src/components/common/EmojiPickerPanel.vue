@@ -207,6 +207,8 @@ watch(() => props.open, open => {
   padding: 0;
   border-radius: 0.5rem;
   font-size: 1.375rem;
+  /* Drawing all of them at once would freeze the app for a moment. The size does not depend on what is inside. */
+  content-visibility: auto;
 }
 
 .picker-content :deep(.emoji-body .emojis-wrap .emoji-block:hover),
