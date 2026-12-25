@@ -1,18 +1,15 @@
 import { getAccess, type AccessSnapshot } from '../../access';
+import { getLengthProblem } from '../../messageText';
 import { dbAll, getMessageById, hydrateMessages, type Channel, type Message, type MessageRow } from '../../models';
 import { getHighestRolePosition } from '../../permissions';
 import type { ClientConnection } from '../connectionManager';
 import { sendError } from './channelAccess';
 import { enrichMessageAttachmentsForClient } from './files';
 
-/** Far more than people type, but it keeps a single message from filling the database and every client. */
-export const MAX_MESSAGE_LENGTH = 10_000;
-
 /** Why this cannot be the text of a message, or null if it can. A message with files needs no text. */
 export const messageTextProblem = (content: unknown, hasFiles: boolean): string | null => {
   if (typeof content !== 'string') return 'Invalid message';
-  if (content.length > MAX_MESSAGE_LENGTH) return `Messages can have at most ${MAX_MESSAGE_LENGTH.toLocaleString('en')} characters`;
-  return content.trim() || hasFiles ? null : 'A message needs some text';
+  return getLengthProblem(content) ?? (content.trim() || hasFiles ? null : 'A message needs some text');
 };
 
 export const isId = (value: unknown): value is string => typeof value === 'string' && value.length > 0 && value.length <= 128;

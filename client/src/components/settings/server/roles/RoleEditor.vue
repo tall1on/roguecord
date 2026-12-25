@@ -9,6 +9,7 @@ import type { RoleForm } from '../../../../utils/roleForm'
 import { isAdminRoleKey, isAllUsersRoleKey, type ServerPermission } from '../../../../utils/serverPermissions'
 import SearchInput from '../../../common/SearchInput.vue'
 import { useServerSettingsForm } from '../serverSettingsForm'
+import RoleMentionToggle from '../RoleMentionToggle.vue'
 import RoleMembers from './RoleMembers.vue'
 
 /** `role` is part of the shared settings form, so changes wait for its Save button. */
@@ -76,6 +77,8 @@ const buttonClass = 'inline-flex min-h-9 items-center gap-2 rounded-lg border bo
         </div>
       </div>
     </div>
+
+    <RoleMentionToggle v-if="!isEveryone" class="mt-5" :role-id="role.id" />
 
     <div class="mt-5 flex gap-1 border-b border-white/5 pb-2">
       <button v-for="entry in (['rights', 'members'] as const)" :key="entry" type="button" class="rounded-lg px-3 py-2 text-sm font-medium transition-colors touch:min-h-11" :class="tab === entry ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'" :aria-pressed="tab === entry" @click="tab = entry">{{ entry === 'rights' ? 'Rights' : 'Members' }}</button>

@@ -1,3 +1,4 @@
+import { updateMentions } from '../../messages/mentions';
 import { getMessageAttachments, getMessageById, updateMessageContent } from '../../models';
 import type { ClientConnection } from '../connectionManager';
 import type { HandlerMap } from '../registry';
@@ -18,6 +19,7 @@ const handleEditMessage = async (client: ClientConnection, payload: { channel_id
   const content = (payload.content as string).trim();
   if (await updateMessageContent(message.id, content)) {
     const row = await getMessageById(message.id);
+    if (row) await updateMentions(row);
     // Loading link previews takes time. If the text changed again or is gone, whoever did that tells the clients.
     const [updated] = row ? await toClientMessages([row]) : [];
     if (updated && (await getMessageById(message.id))?.content === updated.content) {

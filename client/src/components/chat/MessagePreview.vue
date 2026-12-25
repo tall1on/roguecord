@@ -3,16 +3,19 @@ import { computed } from 'vue'
 import { Paperclip } from 'lucide-vue-next'
 import type { Message } from '../../stores/chat'
 import { formatDateDivider, formatTime, getReplyPreviewText, type ChatViewMessageEntry } from '../../utils/chatViewCore'
+import { useMessageTextStore } from '../../stores/messageText'
 import AppAvatar from '../common/AppAvatar.vue'
+import MessageText from './MessageText.vue'
 
 const props = defineProps<{ entry: ChatViewMessageEntry; message?: Message; channelName?: string }>()
 const emit = defineEmits<{ open: [] }>()
 defineSlots<{ default?(): unknown }>()
 
+const messageText = useMessageTextStore()
 const date = computed(() => props.message ? `${formatDateDivider(props.message.created_at)}, ${formatTime(props.message.created_at)}` : props.entry.timeLabel)
 const files = computed(() => props.entry.attachments.map((attachment) => attachment.displayLabel).join(', '))
-/** Links in the text stay links. */
-const open = (event: MouseEvent) => { if (!(event.target as Element).closest('a, button')) emit('open') }
+/** What can be clicked in the text stays usable. */
+const open = (event: MouseEvent) => { if (!(event.target as Element).closest('a, button, [role="button"], .msg-spoiler')) emit('open') }
 </script>
 
 <template>
@@ -27,8 +30,8 @@ const open = (event: MouseEvent) => { if (!(event.target as Element).closest('a,
       <span class="min-w-0 truncate text-[13px] font-semibold" :style="{ color: entry.roleColor || '#e4e4e7' }">{{ entry.authorUsername }}</span>
       <span class="ml-auto shrink-0 text-[10px] font-medium text-zinc-500">{{ date }}</span>
     </div>
-    <div v-if="entry.contentHtml !== null" class="message-preview-text mt-1.5 line-clamp-5 whitespace-pre-wrap break-words text-[13px] leading-[1.35] text-zinc-300" v-html="entry.contentHtml"></div>
-    <p v-else-if="message?.content" class="message-preview-text mt-1.5 break-all text-[13px] text-zinc-300">{{ getReplyPreviewText(message) }}</p>
+    <MessageText v-if="entry.contentHtml !== null" class="message-preview-text mt-1.5 line-clamp-5" :html="entry.contentHtml" />
+    <p v-else-if="message?.content" class="message-preview-text mt-1.5 break-all text-[13px] text-zinc-300">{{ getReplyPreviewText(message, messageText.namesIn([message.content])) }}</p>
     <p v-if="files" class="mt-1.5 flex items-center gap-1.5 text-xs text-zinc-400">
       <Paperclip class="h-3 w-3 shrink-0" /><span class="truncate">{{ files }}</span>
     </p>

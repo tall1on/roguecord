@@ -10,6 +10,7 @@ import { canDeleteMessage } from '../../utils/messageRights'
 import AppAvatar from '../common/AppAvatar.vue'
 import MessageAttachments from './MessageAttachments.vue'
 import MessageEmbeds from './MessageEmbeds.vue'
+import MessageText from './MessageText.vue'
 
 const props = defineProps<{
   entry: ChatViewMessageEntry
@@ -67,7 +68,8 @@ watch(openedMenu, (menu) => {
     :data-message-id="entry.messageId"
     class="relative flex items-start gap-3 py-1 px-2 -mx-2 rounded-lg transition-colors group long-press-menu"
     :class="[
-      highlighted ? 'bg-indigo-500/20 duration-0' : selected ? 'bg-red-500/10' : 'hover:bg-zinc-900/40 duration-700 hover:duration-100',
+      highlighted ? 'bg-indigo-500/20 duration-0' : selected ? 'bg-red-500/10' : entry.mentionsMe ? 'bg-amber-400/10 hover:bg-amber-400/15 duration-700 hover:duration-100' : 'hover:bg-zinc-900/40 duration-700 hover:duration-100',
+      entry.mentionsMe ? 'shadow-[inset_2px_0_0_0_var(--color-amber-400)]' : '',
       selection ? (selectable ? 'cursor-pointer select-none' : 'opacity-50 select-none') : ''
     ]"
     @contextmenu="openMessageMenu"
@@ -112,11 +114,7 @@ watch(openedMenu, (menu) => {
         </span>
       </button>
       <MessageEditor v-if="editing" :message="message!" />
-      <p
-        v-else-if="entry.contentHtml !== null"
-        class="text-zinc-300 whitespace-pre-wrap break-words leading-[1.35] text-[14px]"
-        v-html="entry.contentHtml"
-      ></p>
+      <MessageText v-else-if="entry.contentHtml !== null" :html="entry.contentHtml" />
       <MessageAttachments v-if="entry.attachments.length" :attachments="entry.attachments" />
       <MessageEmbeds v-if="entry.embeds.length" :embeds="entry.embeds" />
       <div v-if="entry.reactions.length > 0" class="mt-2 flex flex-wrap gap-2">

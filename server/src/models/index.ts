@@ -2,6 +2,7 @@ export * from './auditLog';
 export * from './channels';
 export * from './complaints';
 export * from './messagePins';
+export * from './mentions';
 export * from './messages';
 export * from './messageSearch';
 export * from './moderation';

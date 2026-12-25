@@ -12,6 +12,7 @@ import { folderHandlers } from './features/folders';
 import { messageCleanupHandlers } from './features/messageCleanup';
 import { messageEditingHandlers } from './features/messageEditing';
 import { messagePinHandlers } from './features/messagePins';
+import { mentionHandlers } from './features/mentions';
 import { messageHandlers } from './features/messages';
 import { messageSearchHandlers } from './features/messageSearch';
 import { moderationHandlers } from './features/moderation';
@@ -46,6 +47,7 @@ const registry = createRegistry(
   folderHandlers,
   messageCleanupHandlers,
   messageEditingHandlers,
+  mentionHandlers,
   messageHandlers,
   messagePinHandlers,
   messageSearchHandlers,

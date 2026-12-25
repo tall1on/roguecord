@@ -1,0 +1,77 @@
+import { computed, ref, watch } from 'vue'
+import { useChatStore } from '../stores/chat'
+import { useMessageTextStore } from '../stores/messageText'
+import { findSuggestionTrigger, rankSuggestions, type SuggestionCandidate, type SuggestionTrigger } from '../utils/composerSuggestions'
+import { searchEmojis } from '../utils/emojiWorkerClient'
+import { mentionToken } from '../utils/mentions'
+
+const MAX_SUGGESTIONS = 8
+
+/** Completes members, roles, channels and emojis while somebody types in a channel. */
+export const useSuggestions = (channelId: () => string) => {
+  const chat = useChatStore()
+  const messageText = useMessageTextStore()
+  const trigger = ref<SuggestionTrigger | null>(null)
+  const emojis = ref<SuggestionCandidate[]>([])
+  const activeIndex = ref(0)
+  /** Where a suggestion was picked or refused. It stays quiet there. */
+  let quietAt = -1
+
+  const mayMentionAll = computed(() => chat.canInChannel(channelId(), 'mention_everyone'))
+  const people = computed((): SuggestionCandidate[] => {
+    const labelOf = (kind: 'user' | 'role', id: string) => messageText.directory.labels.get(mentionToken(kind, id))
+    return [
+      ...messageText.members.map((user) => ({
+        key: user.id, name: user.username, insert: labelOf('user', user.id) ?? '', detail: labelOf('user', user.id)?.slice(user.username.trim().length + 1),
+        kind: 'user' as const, avatarUrl: user.avatar_url, color: chat.getPrimaryServerRole(user)?.color, online: chat.getUserPresenceStatus(user) !== 'invisible'
+      })),
+      ...messageText.mentionableRoles.filter((role) => role.mentionable || mayMentionAll.value).map((role) => ({
+        key: role.id, name: role.name, insert: labelOf('role', role.id) ?? '', detail: 'Role', kind: 'role' as const, color: role.color
+      })),
+      ...(mayMentionAll.value ? [
+        { key: 'everyone', name: 'everyone', insert: '@everyone', detail: 'Notify all members of this channel', kind: 'everyone' as const },
+        { key: 'here', name: 'here', insert: '@here', detail: 'Notify all members who are connected', kind: 'everyone' as const }
+      ] : [])
+    ].filter(({ insert }) => insert)
+  })
+  const channels = computed((): SuggestionCandidate[] => chat.channels.flatMap((channel) => {
+    const insert = messageText.directory.labels.get(mentionToken('channel', channel.id))
+    const category = chat.activeServerCategories.find(({ id }) => id === channel.category_id)
+    return insert ? [{ key: channel.id, name: channel.name, insert, detail: category?.name, kind: 'channel' as const }] : []
+  }))
+
+  const suggestions = computed((): SuggestionCandidate[] => {
+    if (!trigger.value) return []
+    const { sign, query } = trigger.value
+    return sign === ':' ? emojis.value : rankSuggestions(sign === '@' ? people.value : channels.value, query, MAX_SUGGESTIONS)
+  })
+  watch(() => suggestions.value.map(({ key }) => key).join(' '), () => { activeIndex.value = 0 })
+
+  const loadEmojis = async (wanted: SuggestionTrigger) => {
+    const found = await searchEmojis(wanted.query, MAX_SUGGESTIONS).catch(() => [])
+    // Typing went on meanwhile.
+    if (trigger.value?.sign !== ':' || trigger.value.query !== wanted.query) return
+    emojis.value = found.map(({ emoji, names }) => ({ key: emoji, name: `:${names[0]}:`, insert: emoji, kind: 'emoji' }))
+  }
+
+  /** Has to be called whenever the text or the cursor changes. */
+  const update = (text: string, cursor: number | null) => {
+    const next = cursor === null ? null : findSuggestionTrigger(text, cursor)
+    if (next?.start !== quietAt) quietAt = -1
+    trigger.value = next && next.start !== quietAt ? next : null
+    if (trigger.value?.sign === ':') void loadEmojis(trigger.value)
+    else emojis.value = []
+  }
+  const hide = () => { trigger.value = null }
+  /** Until something else is completed. */
+  const dismiss = () => {
+    quietAt = trigger.value?.start ?? -1
+    hide()
+  }
+  const move = (step: number) => {
+    const { length } = suggestions.value
+    activeIndex.value = (activeIndex.value + step + length) % length
+  }
+
+  return { trigger, suggestions, activeIndex, update, hide, dismiss, move }
+}

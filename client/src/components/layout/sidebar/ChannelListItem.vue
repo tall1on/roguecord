@@ -4,11 +4,13 @@ import { Camera, Car, Folder, Hash, Headphones, MicOff, MonitorUp, Rss, Settings
 import AppAvatar from '../../common/AppAvatar.vue'
 import { useChatStore, type User } from '../../../stores/chat'
 import { useDriveStore } from '../../../stores/drive'
+import { useUnreadMentionsStore } from '../../../stores/unreadMentions'
 import { useWebRtcStore } from '../../../stores/webrtc'
 import { openChannelSettings } from '../../../ui/channelDialogs'
 import { openMenu } from '../../../ui/menus'
 import type { ChannelListViewChannel } from '../../../utils/channelListCore'
 import { getPresenceStatusColorClass } from '../../../utils/presence'
+import MentionBadge from '../../common/MentionBadge.vue'
 
 // Class, dragging and clicks are for the row, not for the people below it.
 defineOptions({ inheritAttrs: false })
@@ -18,6 +20,7 @@ const CallDurationLabel = defineAsyncComponent(() => import('../../voice/CallDur
 const chatStore = useChatStore()
 const webrtcStore = useWebRtcStore()
 const driveStore = useDriveStore()
+const unreadMentions = useUnreadMentionsStore()
 
 const icon = computed(() => ({ text: Hash, rss: Rss, folder: Folder, drive: Car, voice: Volume2 })[props.channel.type])
 const canEdit = computed(() => chatStore.hasChannelPermissions && chatStore.canInChannel(props.channel.id, 'manage_channels'))
@@ -39,6 +42,7 @@ const isVoiceUserSpeaking = (userId: string) => webrtcStore.isUserSpeaking(userI
       <div v-if="channel.showUnreadIndicator" class="absolute -left-1.5 top-1/2 -translate-y-1/2 w-2 h-2 rounded-full bg-white"></div>
       <component :is="icon" class="w-5 h-5 mr-1.5 shrink-0" :class="channel.iconClass" :title="channel.type === 'drive' ? 'Drive Together' : undefined" />
       <span class="truncate font-medium">{{ channel.name }}</span>
+      <MentionBadge :count="unreadMentions.countIn(channel.id)" class="ml-auto" />
       <CallDurationLabel v-if="isCall && webrtcStore.getCallStartedAt(channel.id)" :channel-id="channel.id" class="ml-auto pl-2 shrink-0 text-[11px]" />
       <button v-if="canEdit" type="button" class="ml-auto hidden shrink-0 rounded-sm pl-2 text-zinc-500 hover:text-zinc-200 group-hover:block group-focus-within:block touch:hidden! phone:hidden!" title="Edit channel" :aria-label="`Edit channel ${channel.name}`" @click.stop="openChannelSettings({ type: 'channel', id: channel.id })">
         <Settings class="h-3.5 w-3.5" />

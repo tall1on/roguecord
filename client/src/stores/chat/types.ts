@@ -141,6 +141,8 @@ export interface ChannelUnreadState {
   last_read_message_created_at?: string | null;
   latest_message_id?: string | null;
   latest_message_created_at?: string | null;
+  /** Unread messages that mention the signed-in member. */
+  mention_message_ids?: string[];
 }
 
 export interface ChannelMessagePageState {
@@ -221,6 +223,8 @@ export interface ServerRole {
   permissions: ServerPermission[];
   isDefault: boolean;
   isDeletable: boolean;
+  /** Whether everybody may mention it, also without the permission to mention everyone. */
+  mentionable?: boolean;
   position: number;
   createdAt: string | null;
   updatedAt: string | null;

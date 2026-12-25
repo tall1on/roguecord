@@ -1,5 +1,6 @@
 import { onScopeDispose, shallowRef, watch } from 'vue'
 import { useChatStore, type Message } from '../stores/chat'
+import { useMessageTextStore } from '../stores/messageText'
 import {
   buildMessageViewEntries,
   createChatViewRoleContext,
@@ -15,6 +16,7 @@ import { computeMessagesViewInWorker, isChatViewWorkerAvailable } from '../utils
  */
 export const useMessageEntries = (listId: () => string, messages: () => readonly Message[], now: () => number = Date.now) => {
   const chat = useChatStore()
+  const messageText = useMessageTextStore()
   const entries = shallowRef<ChatViewEntry[]>([])
   let shownList: string | null = null
   let requested = 0
@@ -33,7 +35,9 @@ export const useMessageEntries = (listId: () => string, messages: () => readonly
     now: now(),
     embedParentHost: window.location.hostname,
     currentUserId: chat.currentUser?.id || null,
-    roleContext: createChatViewRoleContext(chat.serverRoles)
+    currentUserRoleIds: [...chat.currentUser?.role_ids ?? []],
+    roleContext: createChatViewRoleContext(chat.serverRoles),
+    mentionNames: messageText.namesIn(messages().flatMap((message) => [message.content, message.reply_to_message?.content ?? '']))
   }), (input) => {
     const generation = ++requested
     const id = input.channelId

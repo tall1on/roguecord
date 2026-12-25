@@ -1,13 +1,15 @@
 import { Copy, Eraser, ListChecks, Pencil, Pin, PinOff, Reply, Trash2 } from 'lucide-vue-next'
 import { defineAsyncComponent, watch } from 'vue'
+import { PHONE_LAYOUT_QUERY } from '../composables/usePhoneLayout'
 import { useChatStore, type Message } from '../stores/chat'
 import { useComposerStore } from '../stores/composer'
 import { onServerEvent, onServerReset } from '../stores/serverEvents'
 import { useTypingStore } from '../stores/typing'
 import { openDialog } from '../ui/dialogs'
+import { useMessageTextStore } from '../stores/messageText'
 import { addMenuSection, type MenuItem } from '../ui/menus'
 import { keepReadingPosition, resetMessageNavigation, returnToNewest, showNavigationNotice } from '../ui/messageNavigation'
-import { editedMessageId, resetMessageTools, startMessageSelection, stopMessageSelection } from '../ui/messageTools'
+import { editedMessageId, messagePanel, resetMessageTools, startMessageSelection, stopMessageSelection } from '../ui/messageTools'
 import { canDeleteMessage, canEditMessage, canManageMessages, canReactInChannel, getPostingProblem } from '../utils/messageRights'
 
 const QuickReactions = defineAsyncComponent(() => import('../components/chat/QuickReactions.vue'))
@@ -36,7 +38,11 @@ export const startMessages = () => {
     resetMessageNavigation()
     resetMessageTools()
   })
-  watch(() => chat.activeMainPanel.channelId, stopMessageSelection)
+  watch(() => chat.activeMainPanel.channelId, () => {
+    stopMessageSelection()
+    // There it covers the messages.
+    if (window.matchMedia(PHONE_LAYOUT_QUERY).matches) messagePanel.value = null
+  })
 
   const setPinned = async (message: Message, pinned: boolean) => {
     const { id, channel_id } = message
@@ -47,6 +53,7 @@ export const startMessages = () => {
       showNavigationNotice(error instanceof Error ? error.message : 'Could not change the pin')
     }
   }
+  const messageText = useMessageTextStore()
   // The menu stays open while messages come and go, but not for one that was deleted.
   const exists = (id: string) => chat.activeChannelMessages.some((message) => message.id === id)
 
@@ -72,7 +79,7 @@ export const startMessages = () => {
       // The menu stays open while the message changes.
       const latest = chat.activeChannelMessages.find((entry) => entry.id === message.id) ?? message
       if (canEditMessage(latest)) items.push({ id: 'edit', label: 'Edit message', icon: Pencil, run: () => { editedMessageId.value = message.id } })
-      const text = latest.content?.trim()
+      const text = messageText.toPlain(latest.content ?? '')
       if (text) items.push({ id: 'copy', label: 'Copy text', icon: Copy, run: () => copyText(text) })
       if (canManageMessages(message.channel_id)) {
         items.push(latest.pinned_at

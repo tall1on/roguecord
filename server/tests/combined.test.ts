@@ -68,3 +68,20 @@ test('messages found and pinned carry the nickname of their author', async () =>
   await admin.send('get_pinned_messages', { channel_id: channel.id });
   assert.equal(admin.last('pinned_messages').messages[0].user.username, 'Nick');
 });
+
+test('editing a message changes whom it mentions without notifying again', async () => {
+  const [author, first, second] = [await s.member('Author'), await s.member('First'), await s.member('Second')];
+  const { id } = await s.channel('text');
+  await author.send('send_message', { channel_id: id, content: `hello <@${first.id}>` });
+  const { message } = author.last('new_message');
+  assert.deepEqual(message.mentions.users, [first.id]);
+
+  await author.send('edit_message', { channel_id: id, message_id: message.id, content: `hello <@${second.id}>` });
+  assert.deepEqual(second.last('message_updated').message.mentions.users, [second.id]);
+  const unread = await Promise.all([first, second].map(async ({ id: userId }) =>
+    (await s.models.getChannelUnreadStatesForUser(userId)).find((state) => state.channel_id === id)?.mention_message_ids ?? []));
+  assert.deepEqual(unread, [[], []]);
+
+  await second.send('get_messages', { channel_id: id });
+  assert.deepEqual(second.last('messages_list').messages.at(-1).mentions.users, [second.id]);
+});

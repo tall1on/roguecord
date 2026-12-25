@@ -6,14 +6,17 @@ import {
   type ChatViewMembersInput,
   type ChatViewMessagesInput
 } from '../utils/chatViewCore'
+import { highlightCode } from '../utils/highlightCode'
 
 export type ChatViewWorkerInboundMessage =
   | { type: 'messages'; requestId: number; input: ChatViewMessagesInput }
   | { type: 'members'; requestId: number; input: ChatViewMembersInput }
+  | { type: 'highlight'; requestId: number; text: string; language: string }
 
 export type ChatViewWorkerResult =
   | { kind: 'messages'; entries: ChatViewEntry[] }
   | { kind: 'members'; view: ChatViewMemberListView }
+  | { kind: 'highlight'; html: string | null }
 
 export type ChatViewWorkerOutboundMessage =
   | { type: 'result'; requestId: number; result: ChatViewWorkerResult }
@@ -44,6 +47,15 @@ const handleMessage = (message: ChatViewWorkerInboundMessage) => {
           type: 'result',
           requestId: message.requestId,
           result: { kind: 'members', view }
+        })
+        return
+      }
+      case 'highlight': {
+        const html = highlightCode(message.text, message.language)
+        scope.postMessage({
+          type: 'result',
+          requestId: message.requestId,
+          result: { kind: 'highlight', html }
         })
         return
       }

@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
+import test, { before } from 'node:test'
 import { ref, nextTick } from 'vue'
-import { MAX_MESSAGE_LENGTH, useMessages } from '../src/stores/chat/messages.ts'
+import { loadModules } from './loadModule.mjs'
+
+let useMessages, MAX_MESSAGE_LENGTH
+before(async () => { [{ useMessages }, { MAX_MESSAGE_LENGTH }] = await loadModules('/src/stores/chat/messages.ts', '/src/utils/messageText.ts') })
 
 const message = (number, extra = {}) => ({
   id: `m${number}`, channel_id: 'c', user_id: 'other', content: `text ${number}`, reactions: [],

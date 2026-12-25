@@ -60,7 +60,7 @@ test('authors edit their own messages, and only while they may write there', asy
   assert.equal(ben.last('message_updated'), undefined);
   assert.ok(anna.last('message_edit_success'));
 
-  for (const nonsense of ['', '   ', null, 5, { a: 1 }, ['x'], 'x'.repeat(10_001)]) {
+  for (const nonsense of ['', '   ', null, 5, { a: 1 }, ['x'], 'x'.repeat(4001)]) {
     await edit(anna, nonsense);
     assert.ok(lastError(anna), JSON.stringify(nonsense)?.slice(0, 20));
   }
@@ -92,8 +92,8 @@ test('messages with files can lose their text, and too long ones are not sent', 
   assert.deepEqual([updated.content, updated.attachments.length], ['', 1]);
   assert.ok(updated.attachments[0].url);
   anna.clear();
-  await anna.send('send_message', { channel_id: id, content: 'x'.repeat(10_001) });
-  assert.match(lastError(anna)!, /at most 10,000 characters/);
+  await anna.send('send_message', { channel_id: id, content: 'x'.repeat(4001) });
+  assert.match(lastError(anna)!, /at most 4000 characters/);
   assert.equal(anna.last('new_message'), undefined);
   anna.leave();
 });

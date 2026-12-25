@@ -1,4 +1,5 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue';
+import { MAX_MESSAGE_LENGTH } from '../../utils/messageText';
 import type { ServerPermission } from '../../utils/serverPermissions';
 import type {
   ActiveMainPanel, Channel, ChannelMessagePageState, ChannelUnreadState, Message, MessageHandlers, MessageReaction, User
@@ -18,9 +19,6 @@ type MessagesContext = {
   normalizeIncomingMessages: (messages: Message[]) => Message[];
   playNewMessageNotificationSound: () => void;
 };
-
-/** The server refuses longer ones. */
-export const MAX_MESSAGE_LENGTH = 10_000;
 
 type MessageChange = (message: Message) => Message;
 

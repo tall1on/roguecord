@@ -4,6 +4,7 @@ import { usePagedList } from '../../../composables/usePagedList'
 import { usePhonePane } from '../../../composables/usePhonePane'
 import { getModerationItems } from '../../../features/moderation'
 import { useChatStore } from '../../../stores/chat'
+import { useMessageTextStore } from '../../../stores/messageText'
 import { useModerationStore } from '../../../stores/moderation'
 import { jumpToMessage } from '../../../ui/messageNavigation'
 import { serverSettingsSection } from '../../../ui/settings'
@@ -19,6 +20,7 @@ type Complaint = {
 
 const chatStore = useChatStore()
 const moderation = useModerationStore()
+const messageText = useMessageTextStore()
 const { openContent } = usePhonePane()
 const closed = ref(false)
 const working = ref<number | null>(null)
@@ -81,7 +83,7 @@ const buttonClass = 'rounded-lg bg-zinc-800 px-3 py-2 text-sm font-medium transi
         </div>
         <p class="mt-1 whitespace-pre-wrap break-words text-zinc-200">{{ complaint.reason }}</p>
         <blockquote v-if="complaint.message" class="mt-2 border-l-2 border-zinc-700 pl-3 text-zinc-400">
-          <p v-if="complaint.message.content" class="line-clamp-6 whitespace-pre-wrap break-words">{{ complaint.message.content }}</p>
+          <p v-if="complaint.message.content" class="line-clamp-6 whitespace-pre-wrap break-words">{{ messageText.toPlain(complaint.message.content) }}</p>
           <p v-if="complaint.message.attachments" class="text-xs text-zinc-500">{{ complaint.message.attachments === 1 ? '1 file' : `${complaint.message.attachments} files` }}</p>
           <p v-if="!complaint.message.exists" class="text-xs text-zinc-500">The message was deleted.</p>
         </blockquote>

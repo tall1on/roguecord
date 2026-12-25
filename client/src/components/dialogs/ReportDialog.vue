@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useChatStore, type Message, type User } from '../../stores/chat'
+import { useMessageTextStore } from '../../stores/messageText'
 import ActionDialog from './ActionDialog.vue'
 import DialogField from './DialogField.vue'
 
@@ -8,6 +9,7 @@ const props = defineProps<{ user: User; message?: Message }>()
 const emit = defineEmits<{ close: [] }>()
 
 const chatStore = useChatStore()
+const messageText = useMessageTextStore()
 const reason = ref('')
 
 const run = async () => {
@@ -26,7 +28,7 @@ const run = async () => {
     :run="run"
     @close="emit('close')"
   >
-    <blockquote v-if="message?.content" class="line-clamp-4 break-words border-l-2 border-zinc-700 pl-3 text-sm text-zinc-400">{{ message.content }}</blockquote>
+    <blockquote v-if="message?.content" class="line-clamp-4 break-words border-l-2 border-zinc-700 pl-3 text-sm text-zinc-400">{{ messageText.toPlain(message.content) }}</blockquote>
     <DialogField v-slot="{ id, fieldClass }" label="What is wrong?">
       <textarea :id="id" v-model="reason" rows="4" maxlength="512" autofocus :class="fieldClass" class="resize-none" />
     </DialogField>

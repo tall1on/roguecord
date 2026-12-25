@@ -78,6 +78,8 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 |---------|-------------|
 | Passwordless authentication | Challenge/response login over WebSocket using SPKI public-key signatures (`crypto.verify`, SHA-256). Identity is a key pair; the first login auto-creates the account. |
 | Realtime messaging | Live send/receive over WebSocket with per-channel history loading. |
+| Message formatting | Markdown like Discord (bold, italic, underline, strikethrough, headings, lists, quotes, spoilers, masked links that show their real target, code blocks with syntax colours), up to 4000 characters, written in a multi-line field with Ctrl+B/I/U, drag and drop of files, and completion of `@`, `#` and `:emoji:`. |
+| Mentions | `@member`, `@role`, `@everyone`, `@here` and `#channel`, stored by id. The server decides who is mentioned (`mention_everyone` for everyone, here and roles that are not open to all) and counts unread mentions per channel, shown as red numbers. |
 | Replies | Messages can reply to an earlier message in the same channel; reply context (author + attachments) is included in the broadcast. |
 | Message reactions | Toggle emoji reactions with aggregated reaction summaries (Twemoji picker on the client). |
 | Editing, deleting &amp; pinning | Authors edit (also with arrow-up in the empty input) and delete their own messages. With `manage_messages`: delete messages of others, one by one, as a selection, or the last ones / all of one member in a channel, and pin up to 50 messages per channel. |
