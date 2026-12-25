@@ -2,7 +2,7 @@
 export type Binding = string
 
 export type KeybindAction =
-  | 'toggleMute' | 'toggleDeafen' | 'pushToTalk' | 'pushToMute'
+  | 'toggleMute' | 'toggleDeafen' | 'pushToTalk' | 'pushToMute' | 'whisper' | 'prioritySpeaker'
   | 'previousChannel' | 'nextChannel' | 'nextUnread' | 'markAllRead' | 'quickSwitcher'
 
 type KeybindInfo = {
@@ -13,6 +13,7 @@ type KeybindInfo = {
   hold?: boolean
   /** Can also work in the desktop app while another window is in front. */
   global?: boolean
+  hint?: string
 }
 
 export const KEYBINDS: readonly KeybindInfo[] = [
@@ -20,6 +21,8 @@ export const KEYBINDS: readonly KeybindInfo[] = [
   { id: 'toggleDeafen', label: 'Deafen or undeafen', fallback: 'Ctrl+Shift+KeyD', global: true },
   { id: 'pushToTalk', label: 'Push to talk', fallback: 'KeyV', hold: true, global: true },
   { id: 'pushToMute', label: 'Push to mute', fallback: '', hold: true, global: true },
+  { id: 'whisper', label: 'Whisper', fallback: '', hold: true, global: true, hint: 'Only the people and channels you chose hear you.' },
+  { id: 'prioritySpeaker', label: 'Priority speaker', fallback: '', hold: true, global: true, hint: 'Others become quieter while you talk. Needs a role that allows it.' },
   { id: 'previousChannel', label: 'Previous channel', fallback: 'Alt+ArrowUp' },
   { id: 'nextChannel', label: 'Next channel', fallback: 'Alt+ArrowDown' },
   { id: 'nextUnread', label: 'Next unread channel', fallback: 'Alt+Shift+ArrowDown' },

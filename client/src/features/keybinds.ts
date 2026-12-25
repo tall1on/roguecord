@@ -2,7 +2,9 @@ import { computed, defineAsyncComponent, ref, watch } from 'vue'
 import { useChatStore } from '../stores/chat'
 import { globalKeybinds, useKeybindsStore } from '../stores/keybinds'
 import { useNotificationsStore } from '../stores/notifications'
+import { useVoiceControlStore } from '../stores/voiceControl'
 import { useWebRtcStore } from '../stores/webrtc'
+import { useWhisperStore } from '../stores/whisper'
 import { openDialog } from '../ui/dialogs'
 import { goToChannel } from '../ui/navigation'
 import { sortChannels } from '../utils/channelListCore'
@@ -34,6 +36,8 @@ export const startKeybinds = () => {
   const webrtc = useWebRtcStore()
   const keybinds = useKeybindsStore()
   const notifications = useNotificationsStore()
+  const voice = useVoiceControlStore()
+  const whisper = useWhisperStore()
 
   /** Text channels in the order of the list. */
   const readableChannels = () => [null, ...sortChannels(chat.categories).map(({ id }) => id)]
@@ -58,6 +62,8 @@ export const startKeybinds = () => {
     toggleDeafen: () => inCall() && (webrtc.toggleDeafen(), true),
     pushToTalk: (pressed) => webrtc.holdTalk(pressed),
     pushToMute: (pressed) => webrtc.holdMute(pressed),
+    whisper: (pressed) => whisper.hold(pressed),
+    prioritySpeaker: (pressed) => voice.setPriority(pressed),
     previousChannel: () => (step(-1), true),
     nextChannel: () => (step(1), true),
     nextUnread: () => (step(1, true), true),
@@ -83,22 +89,26 @@ export const startKeybinds = () => {
     }
   }
   const onKeyUp = (event: KeyboardEvent) => {
-    for (const { id, hold } of KEYBINDS) if (hold && event.code === getCode(keybinds.bindings[id])) actions[id](false)
+    for (const { id, hold } of KEYBINDS) if (hold && keybinds.bindings[id] && event.code === getCode(keybinds.bindings[id])) actions[id](false)
   }
   const releaseAll = () => { for (const { id, hold } of KEYBINDS) if (hold) actions[id](false) }
 
   window.addEventListener('keydown', onKeyDown)
   window.addEventListener('keyup', onKeyUp, true)
   window.addEventListener('blur', releaseAll)
-  watch(() => [keybinds.bindings.pushToTalk, keybinds.bindings.pushToMute], releaseAll)
+  watch(() => KEYBINDS.filter(({ hold }) => hold).map(({ id }) => keybinds.bindings[id]).join(), releaseAll)
 
   if (!isTauri()) return
   // While our own window has the focus, its own listeners work and other programs do not lose their keys.
   const focused = ref(document.hasFocus())
   window.addEventListener('focus', () => { focused.value = true })
   window.addEventListener('blur', () => { focused.value = false })
+  /** Other programs only lose keys that do something in this call. */
+  const isUseful = (id: KeybindAction) => id === 'pushToTalk' ? webrtc.usesTalkKey
+    : id === 'whisper' ? whisper.canWhisper && whisper.hasTargets
+    : id !== 'prioritySpeaker' || voice.canUsePriority
   const globalBindings = computed(() => !globalKeybinds.value || focused.value || !inCall() ? [] : KEYBINDS
-    .filter(({ id, global }) => global && keybinds.bindings[id] && (id !== 'pushToTalk' || webrtc.voiceSettings.mode === 'Push to talk'))
+    .filter(({ id, global }) => global && keybinds.bindings[id] && isUseful(id))
     .map(({ id, hold }) => ({ id, hold, binding: keybinds.bindings[id] })))
   watch(globalBindings, async (wanted, before) => {
     if (JSON.stringify(wanted) === JSON.stringify(before)) return

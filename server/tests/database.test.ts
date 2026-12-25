@@ -135,6 +135,24 @@ test('moderation keeps bans of an existing server for good, and names as they ar
   assert.deepEqual([await client.member_timeouts.count(), await client.audit_log.count(), await client.complaints.count()], [0, 0, 0]);
 });
 
+test('voice settings leave the channels of an existing server as they were', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const before = await client.channels.findMany({ orderBy: { id: 'asc' } });
+  // As it was before the migration. The access migration came later, and is there already.
+  for (const sql of ['DROP TRIGGER voice_forget_channel', 'DROP TABLE voice_channel_passwords', 'DROP TABLE voice_restrictions', 'DROP TABLE voice_whisper_blocks',
+    ...['user_limit', 'audio_bitrate', 'has_password', 'temporary_owner_id', 'afk_minutes'].map((name) => `ALTER TABLE channels DROP COLUMN ${name}`),
+    "DELETE FROM _prisma_migrations WHERE migration_name='0009_voice'"]) await client.$executeRawUnsafe(sql);
+  await client.$disconnect();
+  await start();
+  assert.deepEqual(await client.channels.findMany({ orderBy: { id: 'asc' } }), before);
+  assert.deepEqual([before[0]!.user_limit, before[0]!.audio_bitrate, before[0]!.has_password], [0, null, 0]);
+  const { id } = before.find(({ type }) => type === 'voice')!;
+  await client.voice_channel_passwords.create({ data: { channel_id: id, hash: 'x' } });
+  await client.$executeRaw`DELETE FROM channels WHERE id=${id}`;
+  assert.equal(await client.voice_channel_passwords.count(), 0);
+});
+
 test('a server from before the join settings keeps its data and stays open', async t => {
   const { client, start } = fixture(t);
   await start();

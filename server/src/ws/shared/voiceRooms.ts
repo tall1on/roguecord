@@ -63,6 +63,10 @@ export const endPendingRoomJoin = (channelId: string) => {
 
 export const getPendingRoomJoinCount = (channelId: string): number => pendingRoomJoins.get(channelId) || 0;
 
+let callEnded: ((channelId: string) => void) | null = null;
+/** Runs when the last person has left. There is one listener: the one that deletes temporary channels. */
+export const onCallEnded = (listener: (channelId: string) => void) => { callEnded = listener; };
+
 export const cleanupRoomIfEmpty = (channelId: string, room: Room): boolean => {
   if (rooms.get(channelId) !== room) return false;
   if (room.peers.size !== 0 || getPendingRoomJoinCount(channelId) !== 0) return false;
@@ -74,5 +78,6 @@ export const cleanupRoomIfEmpty = (channelId: string, room: Room): boolean => {
     type: 'voice_call_ended',
     payload: { channel_id: channelId }
   });
+  callEnded?.(channelId);
   return true;
 };

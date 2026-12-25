@@ -1,6 +1,7 @@
 import { PHONE_LAYOUT_QUERY } from '../composables/usePhoneLayout'
 import router from '../router'
 import { useChatStore } from '../stores/chat'
+import { useVoiceControlStore } from '../stores/voiceControl'
 import { useWebRtcStore } from '../stores/webrtc'
 
 /** Phones show the lists or what was opened, see `usePhonePane`. */
@@ -13,7 +14,7 @@ export const goToChannel = (channelId: string) => {
   if (!channel) return
   if (channel.type === 'voice' || channel.type === 'drive') {
     chat.setActiveVoicePanel(channelId)
-    void useWebRtcStore().joinVoiceChannel(channelId)
+    if (useVoiceControlStore().canJoin(channelId)) void useWebRtcStore().joinVoiceChannel(channelId)
   } else chat.setActiveChannel(channelId)
   void router.push({ name: 'home', hash: openHash() })
 }

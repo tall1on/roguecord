@@ -30,8 +30,12 @@ import { timeoutHandlers } from './features/timeouts';
 import { typingHandlers } from './features/typing';
 import { uploadHandlers } from './features/uploads';
 import { handleLeaveVoiceChannel, voiceHandlers } from './features/voice';
+import { voiceActivityHandlers } from './features/voiceActivity';
+import { voiceChannelHandlers } from './features/voiceChannels';
 import { voiceConsumerHandlers } from './features/voiceConsumers';
+import { voiceModerationHandlers } from './features/voiceModeration';
 import { voiceProducerHandlers } from './features/voiceProducers';
+import { voiceWhisperHandlers } from './features/voiceWhisper';
 import { disconnectInbox, handleInbox } from './inbox';
 import { createRegistry } from './registry';
 import { mayUseMedia } from './shared/mediaGuard';
@@ -69,8 +73,12 @@ const registry = createRegistry(
   typingHandlers,
   uploadHandlers,
   voiceHandlers,
+  voiceActivityHandlers,
+  voiceChannelHandlers,
   voiceConsumerHandlers,
-  voiceProducerHandlers
+  voiceModerationHandlers,
+  voiceProducerHandlers,
+  voiceWhisperHandlers
 );
 
 export const handleMessage = async (client: ClientConnection, messageStr: string) => {

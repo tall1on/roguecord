@@ -4,8 +4,9 @@ import { getUserById } from '../../models';
 import { rooms } from '../../mediasoup';
 import { connectionManager, type ClientConnection } from '../connectionManager';
 import { getResolvedUser } from '../shared/members';
-import { syncAllModeration } from './moderationSync';
 import { describePermissions, sendRolePreview } from '../shared/permissionView';
+import { voiceState } from '../shared/voiceState';
+import { syncAllModeration } from './moderationSync';
 import { enforceVoiceAccess } from './voice';
 
 /** Remembers what the client was told, so that later changes can be sent as differences. */
@@ -35,7 +36,7 @@ export async function sendVoiceParticipants(client: ClientConnection) {
       const user = users.get(id);
       return user ? [{
         id, username: user.username, avatar_url: user.avatar_url, driver_avatar_url: user.driver_avatar_url,
-        isMuted: peer.isMuted, isDeafened: peer.isDeafened
+        ...voiceState(peer)
       }] : [];
     });
   }

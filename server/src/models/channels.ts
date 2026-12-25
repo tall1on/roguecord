@@ -4,6 +4,7 @@ import { db, prisma } from '../db';
 import { deleteMessagesWhere } from './messages';
 import { dbAll, dbGet, dbRun } from './store';
 import { shownName } from './users';
+import type { VoiceChannelFields } from './voice';
 
 // --- Categories ---
 export interface Category {
@@ -56,7 +57,7 @@ export const categoryHasChannels = async (id: string): Promise<boolean> => {
 };
 
 // --- Channels ---
-export interface Channel {
+export interface Channel extends VoiceChannelFields {
   id: string;
   category_id: string | null;
   name: string;

@@ -1,6 +1,7 @@
 import { defineAsyncComponent, type Component } from 'vue'
 import type { useChatStore } from '../../stores/chat'
 import { useModerationStore } from '../../stores/moderation'
+import { supportsVoiceSettings } from '../../utils/voiceChannels'
 
 type ChatStore = ReturnType<typeof useChatStore>
 
@@ -57,6 +58,14 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     allowed: (chat) => chat.currentUserHasPermission('manage_storage_settings'),
     component: defineAsyncComponent(() => import('./server/StorageSection.vue')),
     sharedForm: true
+  },
+  {
+    id: 'afk-settings',
+    label: 'AFK Channel',
+    title: 'AFK Channel',
+    group: 'server',
+    allowed: (chat) => chat.currentUserHasPermission('manage_server_settings') && supportsVoiceSettings(chat.channels),
+    component: defineAsyncComponent(() => import('./server/AfkSection.vue'))
   },
   {
     id: 'complaints',

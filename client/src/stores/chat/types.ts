@@ -40,6 +40,15 @@ export interface Channel {
   topic?: string | null;
   /** How long members wait between two messages. 0 is off. */
   slowmode_seconds?: number;
+  /** 0 is no limit. Older servers have none of these. */
+  user_limit?: number;
+  /** kbit/s. Null is the best quality. */
+  audio_bitrate?: number | null;
+  has_password?: number;
+  /** Who made this temporary channel. */
+  temporary_owner_id?: string | null;
+  /** Set on the AFK channel only. */
+  afk_minutes?: number | null;
 }
 
 export interface FolderChannelFile {

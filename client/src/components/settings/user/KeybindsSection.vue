@@ -16,8 +16,8 @@ const labels = Object.fromEntries(KEYBINDS.map(({ id, label }) => [id, label])) 
 const rows = computed(() => KEYBINDS.map((entry) => {
   const binding = keybinds.bindings[entry.id]
   const conflicts = keybinds.conflictsOf(entry.id)
-  const notes: string[] = []
-  if (entry.id === 'pushToTalk' && webrtc.voiceSettings.mode !== 'Push to talk') notes.push('Only used with the input mode Push to talk (Audio & Voice).')
+  const notes: string[] = entry.hint ? [entry.hint] : []
+  if (entry.id === 'pushToTalk' && !webrtc.usesTalkKey) notes.push('Only used with the input mode Push to talk (Audio & Voice).')
   if (isDesktop && globalKeybinds.value && entry.global && binding) {
     if (!toGlobalShortcut(binding)) notes.push('Ctrl, Alt and Shift alone only work while Roguecord is in front.')
     else if (blocksTyping(binding)) notes.push('During a call, other programs do not get this key. Better take one with Ctrl or Alt, or a function key.')
@@ -42,7 +42,7 @@ const rows = computed(() => KEYBINDS.map((entry) => {
     <SettingsSwitch
       v-if="isDesktop"
       v-model="globalKeybinds"
-      label="Mute and push to talk also in the background"
+      label="Keys for calls also in the background"
       description="During a call, these keys work while another program is in front."
     />
     <p class="text-xs text-zinc-500">Keys without Ctrl or Alt do nothing while you type. Press Escape to keep the old key.</p>

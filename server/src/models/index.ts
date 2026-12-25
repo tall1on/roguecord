@@ -16,3 +16,4 @@ export * from './roles';
 export * from './server';
 export * from './store';
 export * from './users';
+export * from './voice';

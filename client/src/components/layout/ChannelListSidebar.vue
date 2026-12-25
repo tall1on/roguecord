@@ -4,6 +4,7 @@ import { ChevronDown, ChevronRight, Link, Plus, Settings, Trash2 } from 'lucide-
 import { useChatStore, type Channel, type ServerRole } from '../../stores/chat'
 import { useUnreadMentionsStore } from '../../stores/unreadMentions'
 import { useNotificationsStore } from '../../stores/notifications'
+import { useVoiceControlStore } from '../../stores/voiceControl'
 import { useWebRtcStore } from '../../stores/webrtc'
 import { openMenu } from '../../ui/menus'
 import {
@@ -38,6 +39,7 @@ const emit = defineEmits<{
 
 const chatStore = useChatStore()
 const webrtcStore = useWebRtcStore()
+const voiceControl = useVoiceControlStore()
 const unreadMentions = useUnreadMentionsStore()
 const notificationsStore = useNotificationsStore()
 
@@ -462,7 +464,7 @@ const handleChannelClick = (channel: Channel) => {
     chatStore.setActiveChannel(channel.id)
   } else if (channel.type === 'voice' || channel.type === 'drive') {
     chatStore.setActiveVoicePanel(channel.id)
-    webrtcStore.joinVoiceChannel(channel.id)
+    if (voiceControl.canJoin(channel.id)) webrtcStore.joinVoiceChannel(channel.id)
   }
   emit('open-channel')
 }
