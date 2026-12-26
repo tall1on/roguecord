@@ -3,6 +3,7 @@ import { getAccess, type AccessSnapshot } from '../access';
 import { findMentions, parseMessageText, type TextNode } from '../messageText';
 import { getChannelUnreadStatesForUser, getNotificationSettings, getServer, getServerRoles, getUserById, type Message } from '../models';
 import { mentionsUser, nextUnmute, resolveNotifications, wantsNotification, type NotificationSetting } from '../notificationRules';
+import { embedText, type RichEmbed } from '../messages/richEmbeds';
 import { plainTextOf, type MentionNames } from '../plainText';
 import { memberStateChanged, serverLookChanged } from '../signals';
 import { connectionManager, type ClientConnection } from './connectionManager';
@@ -31,7 +32,9 @@ type Watcher = {
 };
 
 type NewMessage = Pick<Message, 'id' | 'channel_id' | 'user_id' | 'content'> & {
-  user?: { username?: string };
+  user?: { username?: string; is_bot?: boolean };
+  webhook?: { name: string };
+  rich_embeds?: RichEmbed[];
   mentions?: { users: string[]; roles: string[]; everyone: boolean };
 };
 
@@ -150,7 +153,7 @@ async function namesIn(nodes: readonly TextNode[]): Promise<MentionNames> {
 }
 
 async function notify(targets: { watcher: Watcher; mention: boolean }[], message: NewMessage, access: AccessSnapshot) {
-  const nodes = parseMessageText(message.content);
+  const nodes = parseMessageText(message.content || embedText(message.rich_embeds ?? []));
   const names = await namesIn(nodes);
   const linked = [...findMentions(nodes).channels].flatMap((id) => access.channel(id) ?? []);
   for (const { watcher, mention } of targets) {
@@ -162,7 +165,7 @@ async function notify(targets: { watcher: Watcher; mention: boolean }[], message
         id: message.id,
         channel_id: message.channel_id,
         channel: access.channel(message.channel_id)?.name ?? '',
-        author: message.user?.username ?? 'Somebody',
+        author: message.webhook ? `${message.webhook.name} [WEBHOOK]` : `${message.user?.username ?? 'Somebody'}${message.user?.is_bot ? ' [BOT]' : ''}`,
         text: text.length > MAX_PREVIEW ? `${text.slice(0, MAX_PREVIEW)}…` : text,
         mention
       }

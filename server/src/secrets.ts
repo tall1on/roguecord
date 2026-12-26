@@ -22,6 +22,14 @@ export async function verifySecret(secret: string, stored: string): Promise<bool
   return crypto.timingSafeEqual(key, expected);
 }
 
+/** For what a program sends instead of a password. Nobody can guess 256 random bits, so a fast hash is enough. */
+export const createToken = (): string => crypto.randomBytes(32).toString('base64url');
+
+export const hashToken = (token: string): string => crypto.createHash('sha256').update(token).digest('hex');
+
+export const isToken = (token: string, storedHash: string): boolean =>
+  crypto.timingSafeEqual(Buffer.from(hashToken(token)), Buffer.from(storedHash.padEnd(64).slice(0, 64)));
+
 /** No letters and digits that look alike, 5 bits each. */
 const ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 export const randomCode = (length: number): string => [...crypto.randomBytes(length)].map((byte) => ALPHABET[byte % 32]).join('');

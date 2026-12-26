@@ -3,8 +3,10 @@ import { connectionManager, type ClientConnection } from './connectionManager';
 import { driveParticipants } from './drive';
 import { auditLogHandlers } from './features/auditLog';
 import { authHandlers } from './features/auth';
+import { botHandlers } from './features/bots';
 import { channelDetailHandlers } from './features/channelDetails';
 import { channelHandlers } from './features/channels';
+import { commandHandlers } from './features/commands';
 import { complaintHandlers } from './features/complaints';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
@@ -36,8 +38,10 @@ import { voiceConsumerHandlers } from './features/voiceConsumers';
 import { voiceModerationHandlers } from './features/voiceModeration';
 import { voiceProducerHandlers } from './features/voiceProducers';
 import { voiceWhisperHandlers } from './features/voiceWhisper';
+import { webhookHandlers } from './features/webhooks';
 import { disconnectInbox, handleInbox } from './inbox';
 import { createRegistry } from './registry';
+import { mayBotUse } from './shared/bots';
 import { mayUseMedia } from './shared/mediaGuard';
 import { broadcastPresenceUpdate } from './shared/members';
 import { clientOwnsAnyRoom } from './shared/voiceRooms';
@@ -46,7 +50,9 @@ const registry = createRegistry(
   { ping: client => client.ws.send(JSON.stringify({ type: 'pong', payload: {} })) },
   auditLogHandlers,
   authHandlers,
+  botHandlers,
   channelHandlers,
+  commandHandlers,
   complaintHandlers,
   channelDetailHandlers,
   driveHandlers,
@@ -78,7 +84,8 @@ const registry = createRegistry(
   voiceConsumerHandlers,
   voiceModerationHandlers,
   voiceProducerHandlers,
-  voiceWhisperHandlers
+  voiceWhisperHandlers,
+  webhookHandlers
 );
 
 export const handleMessage = async (client: ClientConnection, messageStr: string) => {
@@ -87,6 +94,7 @@ export const handleMessage = async (client: ClientConnection, messageStr: string
   try {
     const message = JSON.parse(messageStr);
     const { type, payload } = message;
+    if (client.isBot && !mayBotUse(type)) return client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Bots cannot do that' } }));
     if (typeof type === 'string' && type.startsWith('dm:')) return await handleInbox(client, type, payload);
     messageType = type;
     requestId = typeof payload?.request_id === 'string' ? payload.request_id : undefined;

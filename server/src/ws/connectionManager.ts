@@ -7,6 +7,8 @@ export interface ClientConnection {
   /** Whose app this is, if it only watches the server in the background. Such a client has no `userId`. */
   watcherId?: string;
   authBusy?: boolean;
+  /** Signed in with the token of a bot. */
+  isBot?: boolean;
   isAlive: boolean;
   missedPongs?: number;
   identityVersion?: number;

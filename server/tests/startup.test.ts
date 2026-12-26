@@ -24,6 +24,8 @@ test('startup waits for schema before listening and never logs GPS payloads', as
     ws: { WebSocketServer: FakeWebSocketServer },
     dotenv: { config: () => {} },
     './db': { databaseReady: () => channelsSchemaReady, dataDir: process.cwd() },
+    './http/pictures': {},
+    './http/webhooks': {},
     './mediasoup': { logMediasoupNetworkConfig: async () => {} },
     './clientAddress': { clientAddress: () => '127.0.0.1' },
     './turn': { getClientIceConfig: () => ({}) },

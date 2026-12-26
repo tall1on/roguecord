@@ -92,6 +92,15 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     component: defineAsyncComponent(() => import('./server/AuditLogSection.vue'))
   },
   {
+    id: 'bots',
+    label: 'Bots',
+    title: 'Bots',
+    group: 'server',
+    // Older servers do not say who is a bot.
+    allowed: (chat) => chat.currentUser?.is_bot !== undefined && chat.currentUserHasPermission('manage_bots'),
+    component: defineAsyncComponent(() => import('./server/BotsSection.vue'))
+  },
+  {
     id: 'invites',
     label: 'Invites',
     title: 'Invites',

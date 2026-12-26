@@ -56,6 +56,12 @@ The app shows one server at a time, but is connected to more:
 - **Background status.** The worker for private messages (`workers/inboxWorker.ts`) keeps a connection to every saved server. With `dm:watch` the server also reports there what is unread and which messages the member wants to be notified of (`ws/watch.ts`). `stores/otherServers.ts` keeps the result for the server list. The rules for notifications are shared: `server/src/notificationRules.ts`, `server/src/plainText.ts`. Whatever changes them for a member emits `memberStateChanged` from `signals.ts`.
 - **Calls.** A call survives opening another server. Its connection is then handed from the chat store to `stores/chat/callLink.ts`. Everything about a call uses `stores/callHost.ts` instead of the chat store (users, channels, rights, `send`), and `onCallEvent` instead of `onServerEvent`, because the server of the call may not be the one on the screen.
 
+### Webhooks and bots
+
+- **Webhooks.** `http/webhooks.ts` answers `/api/webhooks/<id>/<token>`. All of them write as one built-in account; which webhook it was, with the name and picture of that message, is in `message_origins` and reaches clients as `webhook`. The client puts it in place of the author in one spot, `utils/messageOrigins.ts`, so everything that shows `message.user` is right. Next to a name always belongs `AuthorBadge`, or `nameWithBadge` where there is only text.
+- **Pictures from elsewhere.** Clients never load an address that somebody else chose. `pictureUrl` from `pictures.ts` makes a signed address on this server, and `remotePictures.ts` loads the picture once, only from public addresses.
+- **Bots** are rows in `users` with `is_bot`, so roles and rights work as for members. They sign in with `auth:bot` and use the messages of clients, except for those in `ws/shared/bots.ts`. A new message type that hands out secrets has to be added there. What bots may rely on is in `docs/bots.md`.
+
 ### Permissions
 
 A role allows a set of rights. Rights marked with `channel: true` in `SERVER_PERMISSION_METADATA` can be allowed or denied again for a category and for a single channel, for a role or for one member. They apply in this order, and later ones win: all roles together, the category, the channel. Within a category or channel: `all_users`, then the other roles (an allow beats a deny), then the member. Admins can do everything. Without `view_channel` nothing else in a channel is allowed, and to that member the channel does not exist.

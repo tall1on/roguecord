@@ -1,4 +1,5 @@
 import { startChannels } from './channels'
+import { startIntegrations } from './integrations'
 import { startJoining } from './joining'
 import { startKeybinds } from './keybinds'
 import { startMembers } from './members'
@@ -27,5 +28,6 @@ export const startFeatures = () => {
   startMentions()
   startNotifications()
   startJoining()
+  startIntegrations()
   startKeybinds()
 }

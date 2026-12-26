@@ -246,6 +246,8 @@ export const buildPresenceUpdatePayload = async (targetUserId: string, viewerUse
 };
 
 export const broadcastPresenceUpdate = async (targetUserId: string) => {
+  // Clients would list a removed bot again, whose connection ends after it was removed.
+  if ((await getUserById(targetUserId))?.role === 'system') return;
   for (const connection of connectionManager.getClients()) {
     if (!connection.userId) {
       continue;

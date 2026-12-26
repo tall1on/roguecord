@@ -6,6 +6,8 @@ import {WebSocketServer} from 'ws';
 import dotenv from 'dotenv';
 import {clientAddress} from './clientAddress';
 import {databaseReady, dataDir} from './db';
+import {handlePictureRequest} from './http/pictures';
+import {handleWebhookRequest} from './http/webhooks';
 import {createWorker, logMediasoupNetworkConfig} from './mediasoup';
 import {getClientIceConfig} from './turn';
 import {probeTurnServerConfig} from './turnProbe';
@@ -390,7 +392,15 @@ const resolveSafeStoredFilePath = (channelId: string, storageName: string) => {
 async function startServer() {
     await databaseReady();
     const server = http.createServer(async (req, res) => {
-        const requestUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+        // Null for what is no address, such as "//".
+        const requestUrl = URL.parse(req.url || '/', 'http://localhost');
+        if (!requestUrl) {
+            res.writeHead(400).end();
+            return;
+        }
+
+        if (await handleWebhookRequest(req, res, requestUrl)) return;
+        if (req.method === 'GET' && await handlePictureRequest(res, requestUrl.pathname)) return;
 
         if (req.method === 'GET' && /^(\/files)?\/server-icons\//.test(requestUrl.pathname)) {
             try {

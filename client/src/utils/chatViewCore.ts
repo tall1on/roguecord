@@ -1,62 +1,17 @@
-import type { MessageAttachment, MessageEmbed, MessageMentions, MessageReaction, PresenceStatus } from '../stores/chat'
+import type { Message, MessageAttachment, MessageEmbed, MessageMentions, MessageReaction, PresenceStatus, RichEmbed } from '../stores/chat'
 import { mentionsUser, type MentionNames } from './mentions'
 import { renderMessageHtml } from './messageHtml'
+import { getAuthorBadge, type AuthorBadge } from './messageOrigins'
+import { getFolderFileCategory, getFolderFileIconClassForCategory, type FolderFileCategory } from './fileCategories'
+import { attachmentsInEmbeds, copyRichEmbeds, createRichEmbedView, type RichEmbedView } from './richEmbedView'
 import { toPlainText } from './messageText'
 import { isAdminRoleKey, isAllUsersRoleKey } from './serverPermissions'
 
-export type FolderFileCategory = 'image' | 'video' | 'audio' | 'archive' | 'code' | 'text' | 'pdf' | 'generic'
-
-const IMAGE_EXTENSIONS = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'bmp', 'ico', 'avif'])
-const VIDEO_EXTENSIONS = new Set(['mp4', 'webm', 'mkv', 'mov', 'avi', 'wmv', 'm4v'])
-const AUDIO_EXTENSIONS = new Set(['mp3', 'wav', 'ogg', 'flac', 'm4a', 'aac'])
-const ARCHIVE_EXTENSIONS = new Set(['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz'])
-const CODE_EXTENSIONS = new Set(['js', 'ts', 'vue', 'jsx', 'tsx', 'json', 'html', 'css', 'scss', 'md', 'py', 'java', 'c', 'cpp', 'cs', 'go', 'rs', 'php', 'sql'])
-const TEXT_EXTENSIONS = new Set(['txt', 'log', 'csv'])
+export * from './fileCategories'
 
 const INLINE_IMAGE_EXTENSIONS = ['apng', 'avif', 'bmp', 'gif', 'ico', 'cur', 'jpg', 'jpeg', 'jfif', 'pjpeg', 'pjp', 'png', 'webp']
 const INLINE_VIDEO_EXTENSIONS = ['mp4', 'webm', 'ogv', 'mov']
 const INLINE_AUDIO_EXTENSIONS = ['mp3', 'm4a', 'ogg', 'oga', 'wav', 'weba', 'flac', 'aac']
-
-export const FOLDER_FILE_CATEGORY_ICON_CLASSES: Record<FolderFileCategory, string> = {
-  image: 'text-emerald-400',
-  video: 'text-purple-400',
-  audio: 'text-pink-400',
-  archive: 'text-amber-400',
-  code: 'text-sky-400',
-  text: 'text-cyan-400',
-  pdf: 'text-red-400',
-  generic: 'text-zinc-400'
-}
-
-export const getFileExtension = (fileName: string): string => {
-  const trimmed = (fileName || '').trim()
-  const dotIndex = trimmed.lastIndexOf('.')
-  if (dotIndex <= 0 || dotIndex === trimmed.length - 1) {
-    return ''
-  }
-  return trimmed.slice(dotIndex + 1).toLowerCase()
-}
-
-export const getFolderFileCategory = (fileName: string): FolderFileCategory => {
-  const extension = getFileExtension(fileName)
-  if (!extension) return 'generic'
-  if (IMAGE_EXTENSIONS.has(extension)) return 'image'
-  if (VIDEO_EXTENSIONS.has(extension)) return 'video'
-  if (AUDIO_EXTENSIONS.has(extension)) return 'audio'
-  if (ARCHIVE_EXTENSIONS.has(extension)) return 'archive'
-  if (extension === 'pdf') return 'pdf'
-  if (CODE_EXTENSIONS.has(extension)) return 'code'
-  if (TEXT_EXTENSIONS.has(extension)) return 'text'
-  return 'generic'
-}
-
-export const getFolderFileIconClassForCategory = (category: FolderFileCategory): string => {
-  return FOLDER_FILE_CATEGORY_ICON_CLASSES[category]
-}
-
-export const getFolderFileIconClass = (fileName: string): string => {
-  return getFolderFileIconClassForCategory(getFolderFileCategory(fileName))
-}
 
 export const formatFileSize = (sizeBytes: number): string => {
   if (!Number.isFinite(sizeBytes) || sizeBytes < 0) return '0 B'
@@ -167,6 +122,8 @@ export type ChatViewUserSource = {
   role?: string | null
   role_ids?: readonly string[] | null
   roles?: readonly ChatViewRoleSource[] | null
+  is_bot?: boolean | number
+  is_webhook?: boolean
 }
 
 export type ChatViewUser = {
@@ -179,6 +136,7 @@ export type ChatViewUser = {
   role: string
   role_ids: string[]
   roles: ChatViewRole[]
+  badge: AuthorBadge | null
 }
 
 export const toChatViewUser = (user: ChatViewUserSource): ChatViewUser => ({
@@ -190,7 +148,8 @@ export const toChatViewUser = (user: ChatViewUserSource): ChatViewUser => ({
   status_text: typeof user.status_text === 'string' ? user.status_text : null,
   role: typeof user.role === 'string' ? user.role : '',
   role_ids: Array.isArray(user.role_ids) ? [...user.role_ids] : [],
-  roles: Array.isArray(user.roles) ? user.roles.map(toChatViewRole) : []
+  roles: Array.isArray(user.roles) ? user.roles.map(toChatViewRole) : [],
+  badge: getAuthorBadge(user)
 })
 
 const createFallbackRole = (roleKey: string): ChatViewRole => ({
@@ -318,6 +277,7 @@ export type ChatViewReplyLike = {
   content?: string | null
   user?: { username?: string | null } | null
   attachments?: readonly unknown[] | null
+  embed_text?: string | null
 }
 
 export const getReplyAuthorName = (message: ChatViewReplyLike | null | undefined): string => {
@@ -328,7 +288,7 @@ export const getReplyPreviewText = (message: ChatViewReplyLike | null | undefine
   if (!message) {
     return ''
   }
-  const content = typeof message.content === 'string' ? toPlainText(message.content, names, { preview: true }) : ''
+  const content = toPlainText(message.content || message.embed_text || '', names, { preview: true })
   if (content) {
     return content
   }
@@ -348,10 +308,12 @@ export type ChatViewReplyReferenceSource = {
   content?: string | null
   user?: ChatViewUserSource | null
   attachments?: readonly ChatViewAttachment[] | null
+  embed_text?: string | null
 }
 
 export type ChatViewReplyReferenceInput = {
   content: string
+  embed_text: string
   user: ChatViewUser | null
   attachments: ChatViewAttachment[]
 }
@@ -367,6 +329,9 @@ export type ChatViewMessageSource = {
   reply_to_message?: ChatViewReplyReferenceSource | null
   reactions?: readonly ChatViewReaction[] | null
   mentions?: MessageMentions | null
+  command?: Message['command']
+  rich_embeds?: readonly RichEmbed[] | null
+  embed_text?: string | null
 }
 
 export type ChatViewMessageInput = {
@@ -380,6 +345,9 @@ export type ChatViewMessageInput = {
   reply_to_message: ChatViewReplyReferenceInput | null
   reactions: ChatViewReaction[]
   mentions: MessageMentions | null
+  command: Message['command']
+  rich_embeds: RichEmbed[]
+  embed_text: string
 }
 
 export const toChatViewEmbed = (embed: ChatViewEmbed): ChatViewEmbed => ({
@@ -424,6 +392,7 @@ export const toChatViewMessage = (message: ChatViewMessageSource): ChatViewMessa
   reply_to_message: message.reply_to_message
     ? {
       content: typeof message.reply_to_message.content === 'string' ? message.reply_to_message.content : '',
+      embed_text: message.reply_to_message.embed_text ?? '',
       user: message.reply_to_message.user ? toChatViewUser(message.reply_to_message.user) : null,
       attachments: Array.isArray(message.reply_to_message.attachments)
         ? message.reply_to_message.attachments.map(toChatViewAttachment)
@@ -433,7 +402,10 @@ export const toChatViewMessage = (message: ChatViewMessageSource): ChatViewMessa
   reactions: Array.isArray(message.reactions) ? message.reactions.map(toChatViewReaction) : [],
   mentions: message.mentions
     ? { users: [...message.mentions.users], roles: [...message.mentions.roles], everyone: message.mentions.everyone }
-    : null
+    : null,
+  command: message.command ? { ...message.command } : null,
+  rich_embeds: copyRichEmbeds(message.rich_embeds),
+  embed_text: message.embed_text ?? ''
 })
 
 export type ChatViewAttachmentInlineKind = 'image' | 'video' | 'audio' | null
@@ -742,6 +714,7 @@ export const sortMessageReactions = (reactions: readonly ChatViewReaction[] | nu
 
 export type ChatViewReplyPreview = {
   authorName: string
+  authorBadge: AuthorBadge | null
   previewText: string
 }
 
@@ -751,6 +724,7 @@ export const createReplyPreview = (reply: ChatViewReplyReferenceInput | null | u
   }
   return {
     authorName: getReplyAuthorName(reply),
+    authorBadge: reply.user?.badge ?? null,
     previewText: getReplyPreviewText(reply, names)
   }
 }
@@ -768,13 +742,18 @@ export type ChatViewMessageEntry = {
   channelId: string
   authorUsername: string
   authorAvatarUrl: string | null
+  authorBadge: AuthorBadge | null
   roleColor: string | null
   timeLabel: string
   reply: ChatViewReplyPreview | null
+  command: { name: string; userName: string } | null
   contentHtml: string | null
   mentionsMe: boolean
   attachments: ChatViewAttachmentView[]
   embeds: ChatViewEmbedView[]
+  richEmbeds: RichEmbedView[]
+  /** The cards as a line of text, for lists that show no cards. */
+  embedPreview: string
   reactions: ChatViewReaction[]
 }
 
@@ -798,7 +777,9 @@ const createMessageViewEntry = (message: ChatViewMessageInput, input: ChatViewMe
   const contentHtml = message.content && !hiddenContent
     ? renderMessageHtml(message.content, input.mentionNames, message.mentions)
     : null
-  const user = message.user
+  const { user, command } = message
+  const names = input.mentionNames
+  const inEmbeds = attachmentsInEmbeds(message.rich_embeds, message.attachments)
   return {
     type: 'message',
     key: message.id,
@@ -806,16 +787,21 @@ const createMessageViewEntry = (message: ChatViewMessageInput, input: ChatViewMe
     channelId: message.channel_id,
     authorUsername: user?.username || 'Unknown User',
     authorAvatarUrl: user?.avatar_url || null,
+    authorBadge: user?.badge ?? null,
     roleColor: getMessageRoleColor(message, input.roleContext),
     timeLabel: formatTime(message.created_at, input.hour12),
-    reply: createReplyPreview(message.reply_to_message, input.mentionNames),
+    reply: createReplyPreview(message.reply_to_message, names),
+    command: command ? { name: command.name, userName: names.users.get(command.user_id ?? '')?.name ?? 'A former member' } : null,
     contentHtml,
     mentionsMe: mentionsUser(
       { mentions: message.mentions ?? undefined },
       input.currentUserId ? { id: input.currentUserId, role_ids: input.currentUserRoleIds } : null
     ),
-    attachments: message.attachments.map(createAttachmentView),
+    attachments: message.attachments.filter(({ id }) => !inEmbeds.has(id)).map(createAttachmentView),
     embeds: message.embeds.map((embed) => createEmbedView(embed, input.embedParentHost)),
+    richEmbeds: message.rich_embeds.map((embed) =>
+      createRichEmbedView(embed, names, message.attachments, (time) => `${formatDateDivider(time, input.now)}, ${formatTime(time, input.hour12)}`)),
+    embedPreview: message.embed_text ? toPlainText(message.embed_text, names, { preview: true }) : '',
     reactions: sortMessageReactions(message.reactions)
   }
 }

@@ -26,6 +26,10 @@ const renderLink = ({ url, label }: Extract<TextNode, { type: 'link' }>, context
   return `<a href="${target}" target="_blank" rel="noopener noreferrer" class="msg-link"${extra}>${label ? render(label, context) : escapeHtml(url)}</a>`
 }
 
+/** A link with a plain text of its own, outside of a message. The address has to be a valid one. */
+export const renderLabelledLink = (url: string, label: string): string =>
+  renderLink({ type: 'link', url, label: [{ type: 'text', text: label }], preview: false }, { names: { users: new Map(), roles: new Map(), channels: new Map() }, mentions: null })
+
 const renderPill = (label: string, color: string | null | undefined, attributes = ''): string => {
   const style = color && COLOR.test(color) ? ` style="color:${color};background-color:${color}26"` : ''
   return `<span class="msg-mention${style && ' role-color'}"${style}${attributes}>${escapeHtml(label)}</span>`

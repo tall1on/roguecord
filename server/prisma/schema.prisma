@@ -44,6 +44,24 @@ model ban_rules {
   @@index([target_user_id, target_public_key, active], map: "idx_ban_rules_identity")
 }
 
+model bot_commands {
+  bot_id      String
+  name        String
+  description String
+  options     String @default("[]")
+  position    Int    @default(0)
+
+  @@id([bot_id, name])
+}
+
+model bots {
+  user_id      String  @id
+  token_hash   String
+  owner_id     String
+  created_at   BigInt
+  last_used_at BigInt?
+}
+
 model categories {
   id       String     @id
   name     String
@@ -317,6 +335,22 @@ model message_reactions {
   @@index([message_id], map: "idx_message_reactions_message_id")
 }
 
+/// Its triggers add `search_text` to the full text index.
+model message_embeds {
+  message_id  String @id
+  embeds      String
+  search_text String
+}
+
+model message_origins {
+  message_id      String  @id
+  webhook_id      String?
+  name            String?
+  avatar_url      String?
+  command         String?
+  command_user_id String?
+}
+
 model messages {
   id                  String                @id
   channel_id          String
@@ -490,6 +524,7 @@ model users {
   public_key_id                                                  String?                @unique(map: "idx_users_public_key_id")
   nickname                                                       String?
   must_rejoin                                                    Int                    @default(0)
+  is_bot                                                         Int                    @default(0)
   ban_rules_ban_rules_moderator_user_idTousers                   ban_rules[]            @relation("ban_rules_moderator_user_idTousers")
   ban_rules_ban_rules_target_user_idTousers                      ban_rules[]            @relation("ban_rules_target_user_idTousers")
   channel_read_states                                            channel_read_states[]
@@ -526,4 +561,19 @@ model voice_whisper_blocks {
   blocked_user_id String
 
   @@id([user_id, blocked_user_id])
+}
+
+model webhooks {
+  id               String  @id
+  channel_id       String
+  name             String
+  avatar           String?
+  avatar_mime_type String?
+  avatar_version   String?
+  token_hash       String
+  owner_id         String
+  created_at       BigInt
+  last_used_at     BigInt?
+
+  @@index([channel_id], map: "idx_webhooks_channel")
 }

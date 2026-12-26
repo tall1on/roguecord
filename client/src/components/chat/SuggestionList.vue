@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AtSign, Hash, Users } from 'lucide-vue-next'
+import { AtSign, Hash, SquareSlash, Users } from 'lucide-vue-next'
 import { ref, watch } from 'vue'
 import type { SuggestionCandidate } from '../../utils/composerSuggestions'
 import AppAvatar from '../common/AppAvatar.vue'
@@ -11,7 +11,7 @@ const emit = defineEmits<{ pick: [suggestion: SuggestionCandidate] }>()
 const list = ref<HTMLElement | null>(null)
 watch(active, (index) => list.value?.children[index]?.scrollIntoView({ block: 'nearest' }), { flush: 'post' })
 
-const icons = { role: Users, channel: Hash, everyone: AtSign }
+const icons = { role: Users, channel: Hash, everyone: AtSign, command: SquareSlash }
 </script>
 
 <template>

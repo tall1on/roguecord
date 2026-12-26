@@ -27,6 +27,7 @@ const definitions = {
   manage_storage_settings: { category: 'administration', label: 'Manage storage settings', description: 'View, test, and update local or S3-compatible storage configuration.' },
   manage_roles: { category: 'administration', label: 'Manage roles', description: 'Create roles, edit lower roles, reorder lower roles, assign manageable roles to lower members, and create privilege keys for them.' },
   manage_invites: { category: 'administration', label: 'Manage invites', description: 'See and revoke the invites of everybody.' },
+  manage_bots: { category: 'administration', label: 'Manage bots', description: 'Create bots, change them, and make new tokens for them.' },
   view_audit_log: { category: 'administration', label: 'View audit log', description: 'See who changed what on this server.' },
 
   kick_members: { category: 'moderation', label: 'Kick members', description: 'Kick lower members and optionally remove their message history.' },
@@ -45,6 +46,7 @@ const definitions = {
   add_reactions: { category: 'content', channel: true, everyone: true, label: 'Add reactions', description: 'React to messages.' },
   mention_everyone: { category: 'content', channel: true, label: 'Mention everyone and roles', description: 'Notify everybody with @everyone or @here, or all members of a role.' },
   bypass_slowmode: { category: 'content', channel: true, label: 'Bypass slowmode', description: 'Write without waiting in channels with slowmode.' },
+  manage_webhooks: { category: 'content', channel: true, label: 'Manage webhooks', description: 'Create addresses that other programs use to post in the channel.' },
   send_rss_messages: { category: 'content', channel: true, label: 'Send RSS-channel messages', description: 'Post manually in RSS channels, which are otherwise read-only.' },
   manage_folder_files: { category: 'content', channel: true, label: 'Manage folder files', description: 'Upload and delete files in folder channels.' },
   create_invites: { category: 'content', everyone: true, label: 'Create invites', description: 'Invite other people to this server.' },

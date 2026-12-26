@@ -66,7 +66,7 @@ export const startModeration = () => {
     order: 50,
     items: ({ user }) => {
       const member = latest(user)
-      return member.nickname || moderation.timeouts.has(member.id) ? [{ id: 'info', label: 'Member', component: MemberInfo }] : []
+      return member.is_bot || member.nickname || moderation.timeouts.has(member.id) ? [{ id: 'info', label: 'Member', component: MemberInfo }] : []
     }
   })
 

@@ -2,6 +2,7 @@
 import { computed, reactive, ref, watch } from 'vue'
 import { useChatStore } from '../../stores/chat'
 import { channelSettingsSections, type ChannelSettingsTarget } from '../settings/channelSections'
+import type { ServerPermission } from '../../utils/serverPermissions'
 import DialogFrame from '../ui/DialogFrame.vue'
 
 const props = withDefaults(defineProps<{ target: ChannelSettingsTarget; section?: string }>(), { section: 'overview' })
@@ -10,12 +11,14 @@ const emit = defineEmits<{ close: [] }>()
 const chat = useChatStore()
 const channel = computed(() => props.target.type === 'channel' ? chat.channels.find(({ id }) => id === props.target.id) ?? null : null)
 const category = computed(() => props.target.type === 'category' ? chat.categories.find(({ id }) => id === props.target.id) ?? null : null)
-const allowed = computed(() => props.target.type === 'channel'
-  ? !!channel.value && chat.canInChannel(props.target.id, 'manage_channels')
-  : !!category.value && chat.canInCategory(props.target.id, 'manage_channels'))
-const sections = computed(() => channelSettingsSections.filter((entry) => entry.applies?.(channel.value) ?? true))
+const may = (permission: ServerPermission) => props.target.type === 'channel'
+  ? !!channel.value && chat.canInChannel(props.target.id, permission)
+  : !!category.value && chat.canInCategory(props.target.id, permission)
+const sections = computed(() => channelSettingsSections.filter(({ applies, permission }) =>
+  (applies?.(channel.value) ?? true) && may(permission ?? 'manage_channels')))
+const allowed = computed(() => sections.value.length > 0)
 const selected = ref(props.section)
-const current = computed(() => sections.value.find((entry) => entry.id === selected.value) ?? sections.value[0]!)
+const current = computed(() => sections.value.find((entry) => entry.id === selected.value) ?? sections.value[0])
 const dirty = reactive<Record<string, boolean>>({})
 // One handler per page, because pages in the background can report changes too.
 const dirtyHandlers = Object.fromEntries(channelSettingsSections.map(({ id }) => [id, (value: boolean) => { dirty[id] = value }]))
@@ -37,12 +40,12 @@ watch(allowed, (still) => { if (!still) emit('close') }, { immediate: true })
           :key="entry.id"
           type="button"
           class="shrink-0 rounded-lg px-3 py-2 text-sm font-medium transition-colors touch:min-h-11"
-          :class="current.id === entry.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
-          :aria-current="current.id === entry.id ? 'page' : undefined"
+          :class="current?.id === entry.id ? 'bg-zinc-800 text-white' : 'text-zinc-400 hover:bg-zinc-800/50 hover:text-zinc-200'"
+          :aria-current="current?.id === entry.id ? 'page' : undefined"
           @click="selected = entry.id"
         >{{ entry.label }}<span v-if="dirty[entry.id]" class="ml-1.5 text-amber-300" title="Unsaved changes" aria-label="with unsaved changes">•</span></button>
       </nav>
-      <KeepAlive v-if="allowed">
+      <KeepAlive v-if="current">
         <component :is="current.component" :key="current.id" :target="target" @dirty="dirtyHandlers[current.id]" />
       </KeepAlive>
     </div>

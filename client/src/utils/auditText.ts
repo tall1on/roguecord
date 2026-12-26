@@ -44,12 +44,21 @@ const SENTENCES: Record<string, string> = {
   'invite.use': 'joined with an invite',
   'key.create': 'created a privilege key',
   'key.revoke': 'revoked a privilege key',
-  'key.use': 'used a privilege key'
+  'key.use': 'used a privilege key',
+  'webhook.create': 'created the webhook {target}',
+  'webhook.update': 'changed the webhook {target}',
+  'webhook.token': 'made a new address for the webhook {target}',
+  'webhook.delete': 'deleted the webhook {target}',
+  'bot.create': 'created the bot {target}',
+  'bot.update': 'changed the bot {target}',
+  'bot.token': 'made a new token for the bot {target}',
+  'bot.delete': 'deleted the bot {target}'
 }
 
 const NOUNS: Record<string, string> = {
   channel: 'channel', category: 'category', role: 'role', override: 'channel permissions', message: 'message', voice: 'voice', invite: 'invite',
-  key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint'
+  key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint',
+  webhook: 'webhook', bot: 'bot'
 }
 const VERBS: Record<string, string> = { create: 'created', update: 'changed', delete: 'deleted', reorder: 'reordered', use: 'used' }
 

@@ -1,6 +1,8 @@
 export * from './auditLog';
+export * from './bots';
 export * from './channels';
 export * from './complaints';
+export * from './messageOrigins';
 export * from './messagePins';
 export * from './mentions';
 export * from './invites';
@@ -17,3 +19,4 @@ export * from './server';
 export * from './store';
 export * from './users';
 export * from './voice';
+export * from './webhooks';
