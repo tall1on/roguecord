@@ -1,10 +1,22 @@
-import type { IncomingMessage } from 'node:http';
+import type { IncomingMessage, ServerResponse } from 'node:http';
 
 /** A request that cannot be answered, with the status and what to tell the sender. */
 export class HttpProblem extends Error {
   constructor(readonly status: number, message: string, readonly code = 0, readonly details: Record<string, unknown> = {}) {
     super(message);
   }
+}
+
+export const sendJson = (res: ServerResponse, status: number, body: object, headers: Record<string, string> = {}) => {
+  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
+  res.end(JSON.stringify(body));
+};
+
+/** For an answer before the whole body arrived. The rest is not wanted, but closing at once would lose the answer. */
+export function skipRestOfBody(req: IncomingMessage): void {
+  if (req.complete) return;
+  const timer = setTimeout(() => req.destroy(), 2000).unref();
+  req.on('error', () => {}).on('close', () => clearTimeout(timer)).resume();
 }
 
 /** Reads a body into memory, but never more than `limit` bytes and not for longer than `timeMs`. */

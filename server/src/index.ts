@@ -7,6 +7,7 @@ import dotenv from 'dotenv';
 import {clientAddress} from './clientAddress';
 import {databaseReady, dataDir} from './db';
 import {handlePictureRequest} from './http/pictures';
+import {handleMcpRequest} from './http/mcp';
 import {handleWebhookRequest} from './http/webhooks';
 import {createWorker, logMediasoupNetworkConfig} from './mediasoup';
 import {getClientIceConfig} from './turn';
@@ -405,6 +406,7 @@ async function startServer() {
         }
 
         if (await handleWebhookRequest(req, res, requestUrl)) return;
+        if (await handleMcpRequest(req, res, requestUrl)) return;
         if (req.method === 'GET' && await handlePictureRequest(res, requestUrl.pathname)) return;
 
         if (await serveExpression(req, res, requestUrl.pathname)) return;

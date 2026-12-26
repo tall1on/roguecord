@@ -5,6 +5,7 @@ import { onServerEvent } from '../../../stores/serverEvents'
 import { errorText } from '../../../utils/accessTypes'
 import { formatDateTime } from '../../../utils/timeFormat'
 import AppAvatar from '../../common/AppAvatar.vue'
+import CopyField from '../../common/CopyField.vue'
 import NewSecret from '../integrations/NewSecret.vue'
 import ProfileForm, { type IntegrationProfile } from '../integrations/ProfileForm.vue'
 
@@ -19,6 +20,8 @@ const editedId = ref<string | null>(null)
 const secret = ref<{ id: string; name: string; token: string } | null>(null)
 const roleIds = ref<string[]>([])
 const roles = computed(() => chat.currentUserHasPermission('manage_roles') ? chat.getAssignableRoles() : [])
+
+const claudeCommand = computed(() => `claude mcp add --transport http roguecord ${chat.getServerUrl()}/api/mcp --header "Authorization: Bearer ${secret.value?.token}"`)
 
 const read = (bot: Bot): Bot => ({ ...bot, user: chat.normalizeUser(bot.user) })
 const nameOf = ({ user }: Bot) => user.account_name || user.username
@@ -95,7 +98,7 @@ const remove = (bot: Bot) => attempt(async () => {
 
 <template>
   <div class="max-w-3xl space-y-6 pb-6">
-    <p class="text-sm text-zinc-400">A bot is a program that signs in with a token and uses this server like a member. It can do what its roles allow, and add commands that start with /.</p>
+    <p class="text-sm text-zinc-400">A bot is a program that signs in with a token and uses this server like a member. It can do what its roles allow, and add commands that start with /. AI assistants can use one too, see the page AI Assistants.</p>
 
     <ProfileForm v-if="loaded && bots.length < limit" label="New bot" action="Create bot" :max-length="32" placeholder="Name" :save="create">
       <fieldset v-if="roles.length">
@@ -112,6 +115,7 @@ const remove = (bot: Bot) => attempt(async () => {
     <NewSecret v-if="secret" :key="secret.token" :label="`Token of ${secret.name}`" :value="secret.token">
       Whoever has it can use the bot. Keep it out of code that others can read.
     </NewSecret>
+    <CopyField v-if="secret" :key="claudeCommand" label="Or connect Claude Code as this bot" :value="claudeCommand" />
     <p v-if="error" role="alert" class="text-sm text-red-400">{{ error }}</p>
 
     <p v-if="!loaded" class="text-sm text-zinc-500">Loading bots...</p>
@@ -133,7 +137,7 @@ const remove = (bot: Bot) => attempt(async () => {
           </AppAvatar>
           <div class="min-w-0 flex-1 basis-40">
             <p class="truncate text-sm font-medium text-white">{{ nameOf(bot) }} <span class="font-normal text-zinc-400">{{ isOnline(bot) ? 'online' : 'offline' }}</span></p>
-            <p class="mt-0.5 text-xs text-zinc-400">{{ rolesOf(bot) || 'No roles' }} · {{ bot.commands }} {{ bot.commands === 1 ? 'command' : 'commands' }} · by {{ bot.owner_name ?? 'a former member' }} · {{ bot.last_used_at ? `last sign-in ${formatDateTime(new Date(bot.last_used_at))}` : 'never signed in' }}</p>
+            <p class="mt-0.5 text-xs text-zinc-400">{{ rolesOf(bot) || 'No roles' }} · {{ bot.commands }} {{ bot.commands === 1 ? 'command' : 'commands' }} · by {{ bot.owner_name ?? 'a former member' }} · {{ bot.last_used_at ? `last used ${formatDateTime(new Date(bot.last_used_at))}` : 'never used' }}</p>
           </div>
           <div v-if="canChange(bot)" class="flex flex-wrap gap-1 text-sm font-medium">
             <button type="button" class="rounded-lg px-3 py-1.5 text-zinc-300 hover:bg-zinc-800 hover:text-white touch:min-h-11" :aria-label="`Edit ${nameOf(bot)}`" @click="editedId = bot.id">Edit</button>

@@ -540,6 +540,7 @@ model servers {
   dm_file_size                 Int            @default(25)
   dm_file_quota                Int            @default(250)
   dm_file_days                 Int            @default(30)
+  open_mcp                     Int            @default(0)
   server_roles                 server_roles[]
 }
 

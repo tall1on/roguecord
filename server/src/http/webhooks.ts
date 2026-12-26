@@ -14,7 +14,7 @@ import { StorageBusyError, withStorageWrite } from '../storage/storageGate';
 import { deleteStoredFiles, sanitizeFileName } from '../ws/shared/files';
 import { isBlockedFileName, storeMessageFile } from '../ws/shared/messageFiles';
 import { publishMessage } from '../ws/shared/publish';
-import { HttpProblem, readBody } from './body';
+import { HttpProblem, readBody, sendJson, skipRestOfBody } from './body';
 import { parseMultipart, readBoundary } from './multipart';
 import { fromGitHub, fromSlack } from './webhookFormats';
 
@@ -160,11 +160,6 @@ const describeMessage = (webhook: Webhook, post: Post, { message, files, mention
   }))
 });
 
-const sendJson = (res: ServerResponse, status: number, body: object, headers: Record<string, string> = {}) => {
-  res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', ...headers });
-  res.end(JSON.stringify(body));
-};
-
 /** Discord lists what is wrong by the path of the field. The reason is in the message too, because most programs only log that. */
 function describeProblem({ path, reason }: FormProblem): HttpProblem {
   const errors = path.split('.').reduceRight<object>((inner, key) => ({ [key]: inner }), { _errors: [{ code: 'INVALID', message: reason }] });
@@ -178,11 +173,7 @@ function sendProblem(req: IncomingMessage, res: ServerResponse, error: unknown) 
   if (!problem) console.error('Could not post the message of a webhook:', error);
   const { status, message, code, details } = problem ?? new HttpProblem(500, 'Internal Server Error');
   const headers: Record<string, string> = typeof details.retry_after === 'number' ? { 'Retry-After': String(Math.ceil(details.retry_after)) } : {};
-  if (!req.complete) {
-    // The rest of the body is not wanted, but closing at once would lose the answer.
-    const timer = setTimeout(() => req.destroy(), 2000).unref();
-    req.on('error', () => {}).on('close', () => clearTimeout(timer)).resume();
-  }
+  skipRestOfBody(req);
   sendJson(res, status, { message, code, ...details }, headers);
 }
 

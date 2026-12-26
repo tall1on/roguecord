@@ -1,11 +1,12 @@
-# Webhooks and bots
+# Webhooks, bots and AI assistants
 
-Two ways for other programs to use a RogueCord server:
+Three ways for other programs to use a RogueCord server:
 
 - **Webhooks** only post messages. One HTTP request is enough, and most tools that know Discord webhooks work without changes.
 - **Bots** sign in like a member, read and write messages, and add commands that start with `/`.
+- **AI assistants** use the server through MCP, as one of its bots or, if an admin allows it, as guests who can only read.
 
-Both always show a badge next to their name, so nobody can mistake them for a member.
+All always show a badge next to their name, so nobody can mistake them for a member.
 
 ## Webhooks
 
@@ -162,3 +163,53 @@ Answer once, within 15 seconds, or the member is told that the bot did not answe
 Send or read private messages, use commands of other bots, vote in polls, say that they are interested in an event, manage bots, and make webhooks or privilege keys. Kicking or banning a bot deletes it with its token.
 
 AutoMod does not check what bots and webhooks write, and bots do not have to accept the rules of the server.
+
+## AI assistants (MCP)
+
+The server speaks the [Model Context Protocol](https://modelcontextprotocol.io), so assistants such as Claude can read and write on it without a program in between. Make a bot under *Server settings → Bots*, give it the roles it needs, and connect the assistant with its token:
+
+```
+https://chat.example.com:1337/api/mcp
+Authorization: Bearer rcbot_…
+```
+
+For Claude Code, this is one command, which the settings also show with the token filled in:
+
+```
+claude mcp add --transport http roguecord https://chat.example.com:1337/api/mcp --header "Authorization: Bearer rcbot_…"
+```
+
+Most other programs want the same two things, often in a file:
+
+```json
+{ "mcpServers": { "roguecord": { "type": "http", "url": "https://chat.example.com:1337/api/mcp", "headers": { "Authorization": "Bearer rcbot_…" } } } }
+```
+
+| Tool | |
+| --- | --- |
+| `list_channels`, `list_threads`, `list_members` | What there is, with ids |
+| `read_messages` | 25 messages of a channel or thread, and the older, newer or surrounding ones |
+| `search_messages` | By words, author, channel, time, and whether there is a file, picture or link |
+| `send_message`, `edit_message`, `delete_message` | Edits only its own messages; deletes those of others only with the right to manage messages |
+| `set_reaction` | Adds or removes its own reaction |
+| `create_thread` | A thread in a channel, or a post in a forum |
+
+### Reading without a token
+
+*Server settings → AI Assistants → Let every assistant read public channels* opens the same address for assistants without a token. It is off until somebody who may manage the server settings turns it on. The page lists the channels it is about.
+
+An assistant is then a guest: it sees what a new member without roles sees, so the channels where the role that everybody has may view the channel and read the history. Of the other channels it can see, such as voice channels, it learns the names and topics. It has the tools `list_channels`, `list_threads`, `read_messages` and `search_messages`, but not the list of members, and it cannot write. This also applies if new members need an invite or a password, and to all old messages. A guest can send 60 requests per minute from one address, all guests together 600. Banned addresses are refused.
+
+```
+claude mcp add --transport http roguecord https://chat.example.com:1337/api/mcp
+```
+
+### What to know
+
+- **Rights.** The assistant can do what the bot can do, and everything appears under the name of the bot. Hide a channel from the bot, and it does not exist for the assistant. Private messages are out of reach.
+- **Privacy.** What an assistant reads goes to whoever runs it. Only let it see channels where that is fine, and tell your members.
+- **Members can write to it.** A message can contain text that tries to give the assistant orders. It is told to ignore them, but that is no guarantee, so give the bot no rights whose misuse would hurt, and let the assistant ask before it writes.
+- **Limits.** 120 requests and 30 changes per minute for each bot. The bot does not appear online because of them.
+- **Not possible.** Assistants are not told when something happens; they have to ask again. Files show up with their name and size, but not their content. Programs that only offer to sign in in the browser (OAuth) and take no token cannot connect. Requests from websites are refused.
+
+It supports the versions `2026-07-28`, `2025-11-25` and `2025-06-18` of the protocol, over HTTP without sessions.

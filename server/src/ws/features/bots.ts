@@ -39,19 +39,32 @@ function readToken(value: unknown): { userId: string; secret: string } | null {
   return match && { userId: match.slice(1, 6).join('-'), secret: match[6]! };
 }
 
-const handleBotSignIn: Handler = async (client, payload: { token?: unknown }) => {
-  if (client.userId || client.watcherId) return authError(client, 'Already signed in');
-  if (!wrongTokens.start(client.ipAddress)) return authError(client, 'Too many attempts. Try again in a few minutes.');
-  const token = readToken(payload?.token);
+/** The bot a token belongs to, or why it cannot be used from this address. */
+export async function findBotByToken(value: unknown, address: string | undefined): Promise<{ bot: Bot; user: User } | string> {
+  if (!wrongTokens.start(address)) return 'Too many attempts. Try again in a few minutes.';
+  const token = readToken(value);
   const bot = token && await getBot(token.userId);
   const user = bot && await getUserById(bot.user_id);
-  if (!token || !bot || !user || !isToken(token.secret, bot.token_hash)) return authError(client, 'This token does not work');
-  wrongTokens.succeed(client.ipAddress);
-  if (signIns.claim(user.id)) return authError(client, 'This bot connects too often. Try again in a few minutes.');
-  const ip = normalizeIp(client.ipAddress);
-  if (await getMatchingActiveBan({ targetUserId: user.id, targetPublicKey: user.public_key, targetIp: ip })) return authError(client, 'Banned');
-  if (!await updateUserLastIp(user.id, ip, user.public_key)) return authError(client);
+  if (!token || !bot || !user || !isToken(token.secret, bot.token_hash)) return 'This token does not work';
+  wrongTokens.succeed(address);
+  if (await getMatchingActiveBan({ targetUserId: user.id, targetPublicKey: user.public_key, targetIp: normalizeIp(address) })) return 'Banned';
+  return { bot, user };
+}
+
+/** Remembers when and from where a bot was here. False if it is gone. */
+export async function noteBotUse(user: User, address: string | undefined): Promise<boolean> {
+  if (!await updateUserLastIp(user.id, normalizeIp(address), user.public_key)) return false;
   await markBotUsed(user.id);
+  return true;
+}
+
+const handleBotSignIn: Handler = async (client, payload: { token?: unknown }) => {
+  if (client.userId || client.watcherId) return authError(client, 'Already signed in');
+  const found = await findBotByToken(payload?.token, client.ipAddress);
+  if (typeof found === 'string') return authError(client, found);
+  const { user } = found;
+  if (signIns.claim(user.id)) return authError(client, 'This bot connects too often. Try again in a few minutes.');
+  if (!await noteBotUse(user, client.ipAddress)) return authError(client);
   client.isBot = true;
   connectionManager.setUserId(client, user.id);
   await finishAuthentication(client, user, false);

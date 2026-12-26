@@ -17,6 +17,7 @@ import { driveRecordingHandlers } from './features/driveRecordings';
 import { expressionHandlers } from './features/expressions';
 import { eventHandlers } from './features/events';
 import { folderHandlers } from './features/folders';
+import { assistantHandlers } from './features/assistants';
 import { inboxSettingsHandlers } from './features/inboxSettings';
 import { inviteHandlers } from './features/invites';
 import { mentionHandlers } from './features/mentions';
@@ -59,6 +60,7 @@ import { clientOwnsAnyRoom } from './shared/voiceRooms';
 
 const registry = createRegistry(
   { ping: client => client.ws.send(JSON.stringify({ type: 'pong', payload: {} })) },
+  assistantHandlers,
   auditLogHandlers,
   authHandlers,
   automodHandlers,

@@ -135,6 +135,14 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     component: defineAsyncComponent(() => import('./server/BotsSection.vue'))
   },
   {
+    id: 'assistants',
+    label: 'AI Assistants',
+    title: 'AI Assistants',
+    group: 'server',
+    allowed: (chat) => chat.currentUser?.is_bot !== undefined && (chat.currentUserHasPermission('manage_bots') || chat.currentUserHasPermission('manage_server_settings')),
+    component: defineAsyncComponent(() => import('./server/AssistantsSection.vue'))
+  },
+  {
     id: 'invites',
     label: 'Invites',
     title: 'Invites',
