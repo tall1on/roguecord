@@ -2,17 +2,20 @@ import { computed, ref, watch } from 'vue'
 import { useChatStore } from '../stores/chat'
 import { useExpressionsStore } from '../stores/expressions'
 import { useMessageTextStore } from '../stores/messageText'
+import { useSlashCommandStore } from '../stores/slashCommands'
 import { findSuggestionTrigger, rankSuggestions, type SuggestionCandidate, type SuggestionTrigger } from '../utils/composerSuggestions'
 import { searchEmojis } from '../utils/emojiWorkerClient'
 import { mentionToken } from '../utils/mentions'
+import { findCommandTrigger, toCommandCandidates } from '../utils/slashCommands'
 
 const MAX_SUGGESTIONS = 8
 
-/** Completes members, roles, channels and emojis while somebody types in a channel. */
-export const useSuggestions = (channelId: () => string) => {
+/** Completes members, roles, channels, emojis and, where they can be used, commands while somebody types in a channel. */
+export const useSuggestions = (channelId: () => string, withCommands: () => boolean = () => false) => {
   const chat = useChatStore()
   const messageText = useMessageTextStore()
   const expressions = useExpressionsStore()
+  const slashCommands = useSlashCommandStore()
   const trigger = ref<SuggestionTrigger | null>(null)
   const emojis = ref<SuggestionCandidate[]>([])
   const activeIndex = ref(0)
@@ -46,6 +49,9 @@ export const useSuggestions = (channelId: () => string) => {
 
   const customEmojis = computed((): SuggestionCandidate[] => expressions.emojis.map(({ id, name, url }) =>
     ({ key: id, name, insert: `:${name}:`, detail: 'This server', imageUrl: url, kind: 'emoji' })))
+  const commands = computed(() => toCommandCandidates(slashCommands.commandsOf(channelId()),
+    (id) => chat.users.find((user) => user.id === id)?.username ?? 'Bot',
+    (command) => { slashCommands.draft = { channelId: channelId(), command } }))
 
   const suggestions = computed((): SuggestionCandidate[] => {
     if (!trigger.value) return []
@@ -54,7 +60,7 @@ export const useSuggestions = (channelId: () => string) => {
       const custom = rankSuggestions(customEmojis.value, query, MAX_SUGGESTIONS).map((entry) => ({ ...entry, name: entry.insert }))
       return [...custom, ...emojis.value].slice(0, MAX_SUGGESTIONS)
     }
-    return rankSuggestions(sign === '@' ? people.value : channels.value, query, MAX_SUGGESTIONS)
+    return rankSuggestions(sign === '@' ? people.value : sign === '/' ? commands.value : channels.value, query, MAX_SUGGESTIONS)
   })
   watch(() => suggestions.value.map(({ key }) => key).join(' '), () => { activeIndex.value = 0 })
 
@@ -67,9 +73,11 @@ export const useSuggestions = (channelId: () => string) => {
 
   /** Has to be called whenever the text or the cursor changes. */
   const update = (text: string, cursor: number | null) => {
-    const next = cursor === null ? null : findSuggestionTrigger(text, cursor)
+    const next = cursor === null ? null : (withCommands() ? findCommandTrigger(text, cursor) : null) ?? findSuggestionTrigger(text, cursor)
     if (next?.start !== quietAt) quietAt = -1
+    const wasCommand = trigger.value?.sign === '/'
     trigger.value = next && next.start !== quietAt ? next : null
+    if (trigger.value?.sign === '/' && !wasCommand) slashCommands.load(channelId())
     if (trigger.value?.sign === ':') void loadEmojis(trigger.value)
     else emojis.value = []
   }

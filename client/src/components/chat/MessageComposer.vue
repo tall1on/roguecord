@@ -7,12 +7,13 @@ import { useChatStore, type Channel } from '../../stores/chat'
 import { useComposerStore } from '../../stores/composer'
 import { useSlowmodeStore } from '../../stores/slowmode'
 import { useMessageTextStore } from '../../stores/messageText'
-import { formatFileSize, getFolderFileIconClass, getReplyAuthorName, getReplyPreviewText } from '../../utils/chatViewCore'
+import { formatFileSize, getFolderFileIconClass, getReplyPreviewText } from '../../utils/chatViewCore'
 import { getMenuSections, openedMenu, openMenu } from '../../ui/menus'
 import { getFileIcon } from '../../utils/fileIcons'
 import { canAttachFiles, getPostingProblem } from '../../utils/messageRights'
 import { MAX_MESSAGE_LENGTH } from '../../utils/messageText'
 import EmojiPickerPanel, { preloadEmojiPicker } from '../common/EmojiPickerPanel.vue'
+import { nameWithBadge } from '../../utils/messageOrigins'
 import SlowmodeNotice from './SlowmodeNotice.vue'
 import StickerButton from './StickerButton.vue'
 import MessageTextField from './MessageTextField.vue'
@@ -221,8 +222,8 @@ const sendMessage = async () => {
     />
     <div v-if="draft.replyTo" class="mb-2 flex items-start justify-between gap-3 rounded-lg border border-indigo-500/20 bg-indigo-500/5 p-2.5">
       <div class="min-w-0">
-        <p class="text-xs font-semibold text-indigo-300">Replying to {{ getReplyAuthorName(draft.replyTo) }}</p>
-        <p class="text-xs text-zinc-400 truncate">{{ getReplyPreviewText(draft.replyTo, messageText.namesIn([draft.replyTo.content ?? ''])) }}</p>
+        <p class="text-xs font-semibold text-indigo-300">Replying to {{ nameWithBadge(draft.replyTo.user, 'Unknown User') }}</p>
+        <p class="text-xs text-zinc-400 truncate">{{ getReplyPreviewText(draft.replyTo, messageText.namesIn([draft.replyTo.content || draft.replyTo.embed_text || ''])) }}</p>
       </div>
       <button
         type="button"
@@ -278,6 +279,7 @@ const sendMessage = async () => {
         :channel-id="channel.id"
         :label="`Message #${channel.name}`"
         :placeholder="messagePlaceholder"
+        commands
         :disabled="!!postingProblem || composer.isSending"
         @paste="onMessageInputPaste"
         @submit="sendMessage"

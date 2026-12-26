@@ -6,6 +6,7 @@ import { withThreadSettings } from '../utils/channelRules'
 import {
   isMuted, nextUnmute, resolveNotifications, wantsNotification, type NotificationLevel, type NotificationSetting
 } from '../utils/notificationRules'
+import { nameWithBadge } from '../utils/messageOrigins'
 import { storedRef } from '../utils/preferences'
 import { playSound } from '../utils/sounds'
 import { useChatStore, type Message } from './chat'
@@ -72,12 +73,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   const describe = (message: Message) => {
     const channel = chat.channels.find(({ id }) => id === message.channel_id)
-    const author = message.user?.username || 'Somebody'
+    const author = nameWithBadge(message.user)
     const server = chat.server?.title || 'Roguecord'
     if (notificationPrivacy.value === 'nothing') return { title: 'New message', body: server }
     const title = `${author} in ${channel?.type === 'thread' ? '' : '#'}${channel?.name ?? 'channel'}`
     if (notificationPrivacy.value === 'sender') return { title, body: server }
-    const text = messageText.toPlain(message.content, { preview: true })
+    const text = messageText.toPlain(message.content || message.embed_text || '', { preview: true })
     return { title, body: text ? (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text) : 'Sent an attachment' }
   }
 

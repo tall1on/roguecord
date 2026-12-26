@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { before, beforeEach, test } from 'node:test';
 import { startServer, type TestServer } from './harness';
 
@@ -98,4 +100,59 @@ test('AutoMod treats a thread like its channel, and a new post as one message', 
   await works(writer, 'get_channels', { threads: true });
   for (const name of ['One', 'Two']) await works(writer, 'create_thread', { channel_id: strict.id, name, content: 'Hello' });
   assert.match(await attempt(writer, 'create_thread', { channel_id: strict.id, name: 'Three', content: 'Hello' }) ?? '', /too quickly/);
+});
+
+const newBot = async (name: string) => {
+  await works(admin, 'create_bot', { name });
+  const { bot, token } = admin.last('bot_created');
+  const connection = app.connect('198.51.100.7');
+  await connection.send('auth:bot', { token });
+  return { id: bot.id as string, connection };
+};
+
+test('AutoMod and the rules are for people, not for bots and webhooks', async () => {
+  const { id } = await app.channel();
+  const bot = await newBot('Helper');
+  await works(admin, 'save_automod_rule', { rule: { kind: 'words', name: 'Words', enabled: true, block: true, timeout_seconds: 60, config: { words: ['secret'], allowed: [], check_names: false } } });
+  await works(admin, 'save_rules_settings', { enabled: true, rules: ['Be kind'] });
+  await works(admin, 'ask_rules_again', {});
+  assert.match(await attempt(member, 'send_message', { channel_id: id, content: 'Hi' }) ?? '', /cannot write/);
+  await works(bot.connection, 'send_message', { channel_id: id, content: 'A secret', embeds: [{ title: 'secret' }] });
+  await works(bot.connection, 'create_poll', poll(id, 'Which secret?'));
+  const asked = (await app.models.getChannelMessages(id)).messages.at(-1)!;
+  assert.match(await attempt(bot.connection, 'poll_vote', { channel_id: id, message_id: asked.id, answers: [1] }) ?? '', /Bots cannot/);
+  await works(admin, 'save_rules_settings', { enabled: false, rules: ['Be kind'] });
+
+  await works(admin, 'create_webhook', { channel_id: id, name: 'News' });
+  const { webhook, token } = admin.last('webhook_created');
+  const { handleWebhookRequest } = require('../src/http/webhooks') as typeof import('../src/http/webhooks');
+  const server = http.createServer((req, res) => void handleWebhookRequest(req, res, new URL(req.url!, 'http://localhost')));
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  try {
+    const { status } = await fetch(`http://127.0.0.1:${(server.address() as AddressInfo).port}/api/webhooks/${webhook.id}/${token}`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ content: 'Another secret' })
+    });
+    assert.equal(status, 204);
+  } finally { server.close(); server.closeAllConnections(); }
+  assert.deepEqual(await app.database.db.all('SELECT user_id FROM member_timeouts'), []);
+});
+
+test('bots answer commands in threads, and leave them when they are deleted', async () => {
+  const { id } = await app.channel();
+  const bot = await newBot('Dice');
+  await works(bot.connection, 'set_commands', { commands: [{ name: 'roll', description: 'Rolls a dice' }] });
+  await works(member, 'get_channels', { threads: true });
+  await works(member, 'create_thread', { channel_id: id, name: 'Games' });
+  const threadId = member.last('thread_created').thread.id as string;
+  await works(member, 'get_commands', { channel_id: threadId });
+  assert.deepEqual(member.last('commands_list').commands.map(({ name }: { name: string }) => name), ['roll']);
+  await works(member, 'use_command', { channel_id: threadId, bot_id: bot.id, name: 'roll' });
+  member.clear();
+  await works(bot.connection, 'answer_command', { id: bot.connection.last('command_used').id, content: 'Six' });
+  assert.equal(member.last('new_message').message.content, 'Six');
+  const { isFollowing } = require('../src/threadIndex') as typeof import('../src/threadIndex');
+  assert.ok(isFollowing(bot.id, threadId));
+  await works(admin, 'delete_bot', { bot_id: bot.id });
+  assert.ok(!isFollowing(bot.id, threadId));
+  assert.deepEqual(await app.database.db.all('SELECT * FROM thread_followers WHERE user_id = ?', [bot.id]), []);
 });

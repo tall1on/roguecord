@@ -3,6 +3,7 @@ import { startChannels } from './channels'
 import { startExpressions } from './expressions'
 import { startEvents } from './events'
 import { startCommunity } from './community'
+import { startIntegrations } from './integrations'
 import { startJoining } from './joining'
 import { startKeybinds } from './keybinds'
 import { startMembers } from './members'
@@ -35,6 +36,7 @@ export const startFeatures = () => {
   startMentions()
   startNotifications()
   startJoining()
+  startIntegrations()
   startKeybinds()
   startExpressions()
   startAutomod()

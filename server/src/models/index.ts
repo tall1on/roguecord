@@ -1,10 +1,12 @@
 export * from './auditLog';
 export * from './automod';
+export * from './bots';
 export * from './channels';
 export * from './communitySettings';
 export * from './complaints';
 export * from './expressions';
 export * from './events';
+export * from './messageOrigins';
 export * from './messagePins';
 export * from './memberSteps';
 export * from './mentions';
@@ -24,3 +26,4 @@ export * from './store';
 export * from './threads';
 export * from './users';
 export * from './voice';
+export * from './webhooks';

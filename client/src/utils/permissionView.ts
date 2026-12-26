@@ -32,7 +32,7 @@ const MESSAGES: ServerPermission[] = ['read_message_history', 'attach_files', 'e
 const THREADS: ServerPermission[] = ['create_threads', 'send_messages_in_threads', 'manage_threads']
 const VOICE = SERVER_PERMISSION_METADATA.filter(({ category, channel }) => category === 'voice' && channel).map(({ key }) => key)
 const BY_TYPE: Record<Channel['type'], ServerPermission[]> = {
-  text: [...EVERYWHERE, 'send_messages', 'create_polls', ...MESSAGES, ...THREADS],
+  text: [...EVERYWHERE, 'send_messages', 'create_polls', ...MESSAGES, ...THREADS, 'manage_webhooks'],
   forum: [...EVERYWHERE, 'create_polls', ...MESSAGES, ...THREADS],
   // Threads have those of their channel.
   thread: [],

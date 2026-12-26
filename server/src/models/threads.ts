@@ -155,6 +155,11 @@ export const unfollowThread = async (threadId: string, userId: string): Promise<
   await announceFollowers(threadId, [userId], false);
 };
 
+/** For somebody who is gone for good. */
+export const unfollowAllThreads = async (userId: string): Promise<void> => {
+  for (const { thread_id } of await dbAll<{ thread_id: string }>('SELECT thread_id FROM thread_followers WHERE user_id = ?', [userId])) await unfollowThread(thread_id, userId);
+};
+
 /** The followed threads that belong in the channel list: open ones, and archived ones in `unreadIds`. Optionally only those of some channels. */
 export const getFollowedThreads = async (userId: string, unreadIds: ReadonlySet<string>, channelIds?: readonly string[]): Promise<Thread[]> => {
   const threads = await readThreads(`WHERE t.channel_id IN (SELECT thread_id FROM thread_followers WHERE user_id = ?)

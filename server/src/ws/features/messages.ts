@@ -1,15 +1,12 @@
 import type { HandlerMap } from '../registry';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { getAccess } from '../../access';
 import { recordAudit } from '../../audit';
 import { isUnicodeEmoji } from '../../emojiText';
 import { customEmojiText, readCustomEmoji } from '../../expressions/rules';
 import { filterMessage } from '../../messages/filters';
+import { embedText } from '../../messages/richEmbeds';
 import {
   createMessage,
-  createMessageAttachment,
   deleteMessageById,
   getChannelById,
   getChannelMessages,
@@ -20,28 +17,27 @@ import {
   getExpression,
   getUserById,
   markChannelReadUpToMessage,
+  saveMessageEmbeds,
   type MessagePage,
   type MessagePageCursor,
   toggleMessageReaction
 } from '../../models';
-import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../../storage/localFiles';
-import { buildS3StorageKey, uploadFileToS3 } from '../../storage/s3Storage';
 import type { ClientConnection } from '../connectionManager';
 import { broadcastToChannel, postingProblem, requireChannelPermission, sendError } from '../shared/channelAccess';
 import { replyError } from '../shared/reply';
+import { readBotEmbeds, withEmbedText } from '../shared/botEmbeds';
 import { claimSlowmode } from '../shared/slowmode';
 import {
-  BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
   deleteStoredMessageAttachment,
   enrichMessageAttachmentsForClient,
-  getNormalizedFileExtension,
   MAX_FOLDER_FILE_SIZE_BYTES,
   sanitizeFileName,
   storeFile
 } from '../shared/files';
 import { isId, messageTextProblem, moderatableAuthors, replyProblem, requireMessage } from '../shared/messageTargets';
+import { isBlockedFileName, storeMessageFile } from '../shared/messageFiles';
+import { requestIdOf } from '../shared/moderation';
 import { publishMessage } from '../shared/publish';
-import { getStorageRuntimeConfig } from '../shared/storageConfig';
 
 const MESSAGE_PAGE_SIZE = 25;
 
@@ -103,7 +99,7 @@ const handleGetMessages = async (
   }));
 };
 
-const handleSendMessage = async (client: ClientConnection, payload: { channel_id: string, content: string, reply_to_message_id?: string | null, attachments?: Array<{ file_name?: string; mime_type?: string; data_base64?: string }> }) => {
+const handleSendMessage = async (client: ClientConnection, payload: { channel_id: string, content: string, reply_to_message_id?: string | null, embeds?: unknown, request_id?: unknown, attachments?: Array<{ file_name?: string; mime_type?: string; data_base64?: string }> }) => {
   if (!client.userId) return;
   const { channel_id } = payload;
   const content = typeof payload.content === 'string' ? payload.content : '';
@@ -111,11 +107,14 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     ? payload.reply_to_message_id.trim()
     : null;
   const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
-  if (!isId(channel_id) || (!content && attachments.length === 0)) return;
+  const cards = readBotEmbeds(client, payload.embeds);
+  if (cards === false) return;
+  const hasMore = attachments.length > 0 || Boolean(cards?.length);
+  if (!isId(channel_id) || (!content && !hasMore)) return;
 
   const channel = await getChannelById(channel_id);
   const problem = (channel ? await postingProblem(client.userId, channel, attachments.length > 0) : 'Channel not found')
-    ?? messageTextProblem(content, attachments.length > 0);
+    ?? messageTextProblem(content, hasMore);
   if (problem) {
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: problem } }));
     return;
@@ -125,7 +124,7 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
   if (wrongReply) return sendError(client, wrongReply);
 
   const fileNames = attachments.map((attachment) => sanitizeFileName(typeof attachment?.file_name === 'string' ? attachment.file_name : 'attachment'));
-  const refusal = await filterMessage({ userId: client.userId, channelId: channel_id, content, fileNames, isEdit: false });
+  const refusal = await filterMessage({ userId: client.userId, channelId: channel_id, content: withEmbedText(content, cards), fileNames, isEdit: false });
   if (refusal) return replyError(client, refusal, { refused: { channel_id, content, reply_to_message_id: replyToMessageId } });
 
   const tooSoon = await claimSlowmode(client.userId, channel_id);
@@ -135,6 +134,7 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
   }
 
   const message = await createMessage(channel_id, client.userId, content, replyToMessageId);
+  if (cards?.length) await saveMessageEmbeds(message.id, cards, embedText(cards));
 
   for (const attachment of attachments) {
     const originalName = sanitizeFileName(typeof attachment?.file_name === 'string' ? attachment.file_name : 'attachment');
@@ -158,42 +158,11 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
       continue;
     }
 
-    const extension = getNormalizedFileExtension(originalName);
-    if (extension && BLOCKED_FOLDER_UPLOAD_EXTENSIONS.has(extension)) {
+    if (isBlockedFileName(originalName)) {
       continue;
     }
 
-    const ext = path.extname(originalName).slice(0, 20);
-    const storageName = `${crypto.randomUUID()}${ext}`;
-    const storageRuntime = await getStorageRuntimeConfig();
-    let storageProvider: 'data_dir' | 's3' = 'data_dir';
-    let storageKey: string | null = null;
-
-    if (storageRuntime.storageType === 's3' && storageRuntime.s3Config) {
-      storageProvider = 's3';
-      storageKey = buildS3StorageKey(storageRuntime.s3Config.prefix, channel_id, storageName);
-      await uploadFileToS3({
-        config: storageRuntime.s3Config,
-        key: storageKey,
-        buffer: fileBuffer,
-        mimeType
-      });
-    } else {
-      const filePath = resolveSafeStoredFilePath(channel_id, storageName);
-      ensureChannelFilesDir(channel_id);
-      fs.writeFileSync(filePath, fileBuffer);
-    }
-
-    await createMessageAttachment({
-      messageId: message.id,
-      originalName,
-      storageName,
-      storageProvider,
-      storageKey,
-      mimeType,
-      sizeBytes: fileBuffer.length
-    });
-
+    await storeMessageFile(message, { originalName, mimeType, data: fileBuffer });
   }
 
   await markChannelReadUpToMessage({
@@ -203,6 +172,8 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     messageCreatedAt: message.created_at
   });
   await publishMessage(message);
+  // Bots edit and delete what they sent, so they need its id.
+  if (client.isBot) client.ws.send(JSON.stringify({ type: 'message_sent', payload: { request_id: requestIdOf(payload), channel_id, message_id: message.id } }));
 };
 
 const handleToggleMessageReaction = async (

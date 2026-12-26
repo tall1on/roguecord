@@ -74,7 +74,7 @@ type PendingAuth = {
 
 const pendingAuth = new WeakMap<ClientConnection, PendingAuth>();
 
-const authError = (client: ClientConnection, message = 'Authentication failed') => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
+export const authError = (client: ClientConnection, message = 'Authentication failed') => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
 
 const handleAuthRequest = async (client: ClientConnection, payload: AuthRequest) => {
   pendingAuth.delete(client);
@@ -314,7 +314,8 @@ const handleAuthResponse = async (client: ClientConnection, payload: { signature
   }
 };
 
-async function finishAuthentication(client: ClientConnection, user: Awaited<ReturnType<typeof createUser>>, isNewUser: boolean) {
+/** Tells a client that is signed in what it needs to know, and the others that somebody is online. */
+export async function finishAuthentication(client: ClientConnection, user: Awaited<ReturnType<typeof createUser>>, isNewUser: boolean) {
 
         const pendingActions = await getPendingModerationActions(user.id);
         if (pendingActions.length > 0) {
@@ -341,17 +342,18 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
 
         const server = await getServer();
         const userWithUpdatedIp = await getResolvedUser(user.id);
-        await enableInbox(client, user.id, user.public_key);
+        if (!client.isBot) await enableInbox(client, user.id, user.public_key);
         const onlineUserIds = new Set(connectionManager.getOnlineUserIds());
         rememberView(client, await getAccess(), user.id);
         client.ws.send(JSON.stringify({
           type: 'authenticated',
           // Clients keep this name for the next sign-in, so here it is the one of the account. The member list has the nickname.
-          payload: { user: { ...serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), username: user.account_name }, server, inbox: 1, permissionsVersion: PERMISSIONS_VERSION }
+          payload: { user: { ...serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), username: user.account_name }, server, ...(client.isBot ? {} : { inbox: 1 }), permissionsVersion: PERMISSIONS_VERSION }
         }));
 
         // Send full member list to the newly authenticated user
-        const allUsers = await getUsers();
+        // The accounts that write for the server itself are no members.
+        const allUsers = (await getUsers()).filter(({ role }) => role !== 'system');
         const persistedS3Config = await getPersistedS3Config();
         const hydratedUsers = server?.id ? await hydrateUsersWithServerRoles(server.id, allUsers) : allUsers;
         const hydratedUsersWithResolvedAvatars = await Promise.all(
@@ -443,7 +445,7 @@ const handleSubmitAdminKey = async (client: ClientConnection, payload: { key: st
   }
 };
 
-const exclusively = (handler: Handler): Handler => async (client, payload, type) => {
+export const exclusively = (handler: Handler): Handler => async (client, payload, type) => {
   if (client.authBusy) return authError(client);
   client.authBusy = true;
   try {

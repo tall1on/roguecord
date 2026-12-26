@@ -9,7 +9,7 @@ before(async () => { app = await startServer(); });
 
 /** For what has to happen, however busy the computer is. */
 const until = async (happened: () => unknown) => { for (let i = 0; i < 100 && !happened(); i++) await settle(50); };
-const settle = (ms = 400) => new Promise((resolve) => setTimeout(resolve, ms));
+const settle = (ms = 700) => new Promise((resolve) => setTimeout(resolve, ms));
 
 /** A member with an inbox. `watch` opens the background connection of their app. */
 async function enrolled(name: string) {
@@ -104,13 +104,13 @@ test('deleting what was unread, and a new name, reach the app', async () => {
   await app.makeAdmin(admin.id);
   const watcher = await reader.watch();
   await admin.send('send_message', { channel_id: channel.id, content: `<@${reader.id}>` });
-  await settle();
+  await until(() => watcher.last('dm:watch_state')?.mentions === 1);
   assert.equal(watcher.last('dm:watch_state').mentions, 1);
   await admin.send('delete_message', { channel_id: channel.id, message_id: watcher.last('dm:watch_message').id });
-  await settle();
+  await until(() => !watcher.last('dm:watch_state').unread);
   assert.deepEqual([watcher.last('dm:watch_state').unread, watcher.last('dm:watch_state').mentions], [false, 0]);
   await admin.send('update_server_settings', { serverId: app.serverId, title: 'Another name', rulesChannelId: null, welcomeChannelId: null });
-  await settle();
+  await until(() => watcher.last('dm:watch_state').server.title === 'Another name');
   assert.equal(watcher.last('dm:watch_state').server.title, 'Another name', JSON.stringify(admin.messages.at(-1)));
 });
 

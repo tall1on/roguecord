@@ -66,6 +66,12 @@ All three are rows of the table `expressions`. Their rules (sizes, counts, names
 - **Sounds** are always stored as 16 bit WAV. The client converts what is uploaded, so the server can check the length exactly and every system can play them. `play_sound` only tells the clients of the call what to play.
 - **Files** are served under `/expressions/<id>-<hash>` by `storage/expressionFiles.ts` and never change under one address.
 
+### Webhooks and bots
+
+- **Webhooks.** `http/webhooks.ts` answers `/api/webhooks/<id>/<token>`. All of them write as one built-in account; which webhook it was, with the name and picture of that message, is in `message_origins` and reaches clients as `webhook`. The client puts it in place of the author in one spot, `utils/messageOrigins.ts`, so everything that shows `message.user` is right. Next to a name always belongs `AuthorBadge`, or `nameWithBadge` where there is only text.
+- **Pictures from elsewhere.** Clients never load an address that somebody else chose. `pictureUrl` from `pictures.ts` makes a signed address on this server, and `remotePictures.ts` loads the picture once, only from public addresses.
+- **Bots** are rows in `users` with `is_bot`, so roles and rights work as for members. They sign in with `auth:bot` and use the messages of clients, except for those in `ws/shared/bots.ts`. A new message type that hands out secrets has to be added there. What bots may rely on is in `docs/bots.md`.
+
 ### Permissions
 
 A role allows a set of rights. Rights marked with `channel: true` in `SERVER_PERMISSION_METADATA` can be allowed or denied again for a category and for a single channel, for a role or for one member. They apply in this order, and later ones win: all roles together, the category, the channel. Within a category or channel: `all_users`, then the other roles (an allow beats a deny), then the member. Admins can do everything. Without `view_channel` nothing else in a channel is allowed, and to that member the channel does not exist.

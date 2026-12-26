@@ -30,13 +30,16 @@ export interface User {
   status_text: string | null;
   presence_status: 'online' | 'idle' | 'dnd' | 'invisible';
   role: string;
+  /** Whether a program uses this account, as 0 or 1. */
+  is_bot?: number;
   created_at: string;
 }
 
 // Without last_ip: user rows are sent to every member, addresses are for moderators only.
 export const userColumns = `id, COALESCE(nickname, username) AS username, username AS account_name, nickname, public_key, public_key_id, avatar_url, avatar_mime_type, avatar_storage_provider,
   avatar_storage_key, avatar_storage_name, driver_avatar_url, driver_avatar_mime_type, driver_avatar_storage_provider,
-  driver_avatar_storage_key, driver_avatar_storage_name, status_emoji, status_text, presence_status, role, created_at`;
+  driver_avatar_storage_key, driver_avatar_storage_name, status_emoji, status_text, presence_status, role,
+  (is_bot = 1 OR COALESCE(role, '') = 'bot') AS is_bot, created_at`;
 
 /** What others see for a joined `users` table with this alias. */
 export const shownName = (table: string) => `COALESCE(${table}.nickname, ${table}.username)`;
@@ -203,8 +206,9 @@ export const getUsersWithLegacyDataUrlAvatars = async (): Promise<User[]> => {
   );
 };
 
+/** Whether a person is admin. A bot with that role cannot run a server. */
 export const hasAdminUser = async (): Promise<boolean> => {
-  const legacyRow = await dbGet<{ id: string }>('SELECT id FROM users WHERE role = ? LIMIT 1', ['admin']);
+  const legacyRow = await dbGet<{ id: string }>('SELECT id FROM users WHERE role = ? AND is_bot = 0 LIMIT 1', ['admin']);
   if (legacyRow) {
     return true;
   }
@@ -214,7 +218,8 @@ export const hasAdminUser = async (): Promise<boolean> => {
       SELECT usr.user_id AS id
       FROM user_server_roles usr
       INNER JOIN server_roles sr ON sr.id = usr.server_role_id
-      WHERE sr.key = 'admin'
+      INNER JOIN users u ON u.id = usr.user_id
+      WHERE sr.key = 'admin' AND u.is_bot = 0
       LIMIT 1
     `
   );
@@ -240,6 +245,8 @@ const getOrCreateBuiltInUser = (publicKey: string, username: string, role: strin
 export const getOrCreateSystemUser = () => getOrCreateBuiltInUser('__system__', 'System', 'system');
 export const getOrCreateRssBotUser = () => getOrCreateBuiltInUser('__rss_bot__', 'RSS Bot', 'bot');
 export const getOrCreateAutomodUser = () => getOrCreateBuiltInUser('__automod__', 'AutoMod', 'bot');
+/** The author of everything that webhooks post. Which one it was, and its name, is in `message_origins`. */
+export const getOrCreateWebhookUser = () => getOrCreateBuiltInUser('__webhook__', 'Webhook', 'system');
 
 export const updateUserRole = async (id: string, role: string): Promise<void> => {
   await dbRun('UPDATE users SET role = ? WHERE id = ?', [role, id]);

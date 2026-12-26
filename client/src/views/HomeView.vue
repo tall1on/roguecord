@@ -7,6 +7,7 @@ import ChannelTopic from '../components/chat/ChannelTopic.vue'
 import ChannelHeaderActions from '../components/chat/ChannelHeaderActions.vue'
 import MessageComposer from '../components/chat/MessageComposer.vue'
 import MessageList from '../components/chat/MessageList.vue'
+import CommandArea from '../components/chat/CommandArea.vue'
 import TypingIndicator from '../components/chat/TypingIndicator.vue'
 import PhoneBackButton from '../components/layout/PhoneBackButton.vue'
 import { usePhonePane } from '../composables/usePhonePane'
@@ -79,6 +80,7 @@ const onComposerArrowUp = (event: KeyboardEvent) => {
           <ThreadNotice v-if="activeTextChannel.type === 'thread'" :channel="activeTextChannel" />
           <MessageList :channel="activeTextChannel" />
           <TypingIndicator :channel-id="activeTextChannel.id" />
+          <CommandArea :channel-id="activeTextChannel.id" />
           <MessageSelectionBar v-if="messageSelection" :channel-id="activeTextChannel.id" />
           <MessageComposer v-else :channel="activeTextChannel" data-message-composer @keydown.up="onComposerArrowUp" />
         </div>

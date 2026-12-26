@@ -104,11 +104,15 @@ async function react(access: AccessSnapshot, hits: readonly Hit[], draft: Messag
 
 const recent = new RecentPosts();
 
+/** Bots and webhooks were let in on purpose and repeat texts of others. All webhooks also share one account, so one would count for all. */
+const isProgram = async (userId: string): Promise<boolean> =>
+  !!await db.get("SELECT id FROM users WHERE id = ? AND (is_bot = 1 OR role IN ('system', 'bot'))", [userId]);
+
 addMessageFilter(async (draft) => {
   const automod = await getAutomod();
   if (!automod.rules.length) return null;
   const access = await getAccess();
-  if (access.can(draft.userId, draft.channelId, 'manage_messages')) return null;
+  if (access.can(draft.userId, draft.channelId, 'manage_messages') || await isProgram(draft.userId)) return null;
   const posts = draft.isEdit || !automod.keepMs ? undefined
     : recent.add(draft.userId, { at: Date.now(), channelId: placeOf(draft.channelId), text: fingerprint(draft.content) }, automod.keepMs);
   const hits = automod.check({ content: draft.content, fileNames: draft.fileNames, posts }, rulesFor(access, draft.userId, draft.channelId));

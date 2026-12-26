@@ -22,6 +22,10 @@ export interface User {
   role_ids?: string[];
   roles?: ServerRole[];
   created_at: string;
+  /** An account that a program uses. */
+  is_bot?: boolean | number;
+  /** Set by `utils/messageOrigins.ts` for the author of a message that came through a webhook. */
+  is_webhook?: boolean;
 }
 
 export type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible';
@@ -146,6 +150,37 @@ export interface Message {
   poll?: Poll;
   /** The thread that was started from this message. */
   thread?: Thread | null;
+  /** The webhook it came through, with the name and picture of this message. */
+  webhook?: MessageWebhook | null;
+  /** The command it answers, and who used it. */
+  command?: { name: string; user_id: string | null } | null;
+  rich_embeds?: RichEmbed[];
+  /** All text of the rich embeds, made by the client. */
+  embed_text?: string;
+  /** What the server adds about the message it replies to. */
+  reply_origin?: { webhook?: MessageWebhook; text?: string; is_bot?: boolean } | null;
+}
+
+export interface MessageWebhook {
+  id: string;
+  name: string;
+  avatar_url: string | null;
+}
+
+/** A card that a webhook or bot made. Pictures are on the server, or `attachment://name` for a file of the message. */
+export interface RichEmbed {
+  title?: string;
+  url?: string;
+  description?: string;
+  /** 0xRRGGBB */
+  color?: number;
+  author?: { name: string; url?: string; icon?: string };
+  fields?: { name: string; value: string; inline?: boolean }[];
+  image?: string;
+  thumbnail?: string;
+  footer?: { text: string; icon?: string };
+  /** ISO 8601 */
+  timestamp?: string;
 }
 
 export interface MessageMentions {
@@ -163,6 +198,7 @@ export interface MessageReplyReference {
   user?: User;
   attachments?: MessageAttachment[];
   reactions?: MessageReaction[];
+  embed_text?: string;
 }
 
 export interface MessageAttachment {

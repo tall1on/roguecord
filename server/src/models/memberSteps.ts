@@ -39,7 +39,7 @@ export const forgetMemberStep = async (step: MemberStep): Promise<void> => {
 /** Everybody but one member has to accept the rules, whether they did before or not. */
 export const askEverybodyForRules = async (exceptUserId: string): Promise<void> => {
   await db.run(`INSERT OR IGNORE INTO member_steps (user_id, step, created_at)
-    SELECT id, 'rules', ? FROM users WHERE id <> ? AND COALESCE(role, '') NOT IN ('system', 'bot')`, [Date.now(), exceptUserId]);
+    SELECT id, 'rules', ? FROM users WHERE id <> ? AND is_bot = 0 AND COALESCE(role, '') NOT IN ('system', 'bot')`, [Date.now(), exceptUserId]);
   invalidateAccess();
 };
 

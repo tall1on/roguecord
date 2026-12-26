@@ -14,7 +14,7 @@ import SuggestionList from './SuggestionList.vue'
  */
 defineOptions({ inheritAttrs: false })
 const text = defineModel<string>({ required: true })
-const props = defineProps<{ channelId: string; label: string; placeholder?: string; disabled?: boolean }>()
+const props = defineProps<{ channelId: string; label: string; placeholder?: string; disabled?: boolean; commands?: boolean }>()
 /** `cancel` is Escape without anything to close first. */
 const emit = defineEmits<{ submit: []; cancel: [] }>()
 
@@ -23,7 +23,7 @@ const expressions = useExpressionsStore()
 const field = ref<HTMLTextAreaElement | null>(null)
 const listId = useId()
 const opensDown = ref(false)
-const { trigger, suggestions, activeIndex, update, hide, dismiss, move } = useSuggestions(() => props.channelId)
+const { trigger, suggestions, activeIndex, update, hide, dismiss, move } = useSuggestions(() => props.channelId, () => props.commands)
 const isListOpen = computed(() => suggestions.value.length > 0 && !props.disabled)
 
 const fitHeight = () => {
@@ -71,6 +71,11 @@ const pick = (candidate: SuggestionCandidate) => {
   const current = trigger.value
   if (!element || !current) return
   const end = current.start + 1 + current.query.length
+  if (candidate.run) {
+    hide()
+    change({ start: current.start, end, text: '', selection: { start: current.start, end: current.start } })
+    return candidate.run()
+  }
   const inserted = /\s/.test(element.value[end] ?? '') ? candidate.insert : `${candidate.insert} `
   dismiss()
   change({ start: current.start, end, text: inserted, selection: { start: current.start + inserted.length, end: current.start + inserted.length } })

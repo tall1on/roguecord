@@ -201,3 +201,30 @@ test('a server from before the join settings keeps its data and stays open', asy
   await client.$executeRaw`DELETE FROM users WHERE id='old'`;
   assert.equal(await client.notification_settings.count(), 0);
 });
+
+test('webhooks and bots leave the messages of an existing server as they were, and searchable', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const channel = await client.channels.findFirstOrThrow({ where: { type: 'text' } });
+  await client.$executeRaw`INSERT INTO users (id, username, public_key) VALUES ('old', 'old member', 'old key')`;
+  await client.$executeRaw`INSERT INTO messages (id, channel_id, user_id, content) VALUES ('m', ${channel.id}, 'old', 'platypus')`;
+  const [message, before] = [await client.messages.findUniqueOrThrow({ where: { id: 'm' } }), await client.users.findUniqueOrThrow({ where: { id: 'old' } })];
+  // As it was before the migration.
+  for (const sql of ['DROP TRIGGER webhooks_forget_channel', 'DROP TRIGGER message_origins_forget_message', 'DROP TRIGGER message_embeds_forget_message',
+    'DROP TRIGGER message_search_update', 'DROP TABLE bots', 'DROP TABLE bot_commands', 'DROP TABLE webhooks', 'DROP TABLE message_origins', 'DROP TABLE message_embeds', 'ALTER TABLE users DROP COLUMN is_bot',
+    `CREATE TRIGGER message_search_update AFTER UPDATE OF content ON messages BEGIN
+      UPDATE message_search SET content = NEW.content WHERE rowid = (SELECT id FROM message_search_entries WHERE message_id = NEW.id);
+    END`,
+    "DELETE FROM _prisma_migrations WHERE migration_name='0013_integrations'"]) await client.$executeRawUnsafe(sql);
+  await client.$disconnect();
+  await start();
+  assert.deepEqual(await client.messages.findUniqueOrThrow({ where: { id: 'm' } }), message);
+  assert.deepEqual(await client.users.findUniqueOrThrow({ where: { id: 'old' } }), before);
+  const search = async (word: string) => (await client.$queryRaw<unknown[]>`SELECT rowid FROM message_search WHERE message_search MATCH ${word}`).length;
+  assert.equal(await search('platypus'), 1);
+  await client.$executeRaw`UPDATE messages SET content='wombat' WHERE id='m'`;
+  await client.$executeRaw`INSERT INTO message_embeds (message_id, embeds, search_text) VALUES ('m', '[]', 'numbat')`;
+  assert.deepEqual([await search('platypus'), await search('wombat'), await search('numbat')], [0, 1, 1]);
+  await client.$executeRaw`DELETE FROM messages WHERE id='m'`;
+  assert.deepEqual([await search('wombat'), await search('numbat')], [0, 0]);
+});

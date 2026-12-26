@@ -16,6 +16,7 @@ import {
 import { getHighestRolePosition, rolesIncludeAdmin, userHasPermission } from '../../permissions';
 import { ClientConnection, connectionManager } from '../connectionManager';
 import { revokeInbox } from '../inbox';
+import { removeBot } from '../shared/bots';
 import { broadcastToChannel } from '../shared/channelAccess';
 import { deleteStoredFiles } from '../shared/files';
 import {
@@ -121,6 +122,8 @@ async function removeMember(client: ClientConnection, target: User, targetIp: st
   connectionManager.broadcastToAuthenticated({ type: 'member_removed', payload: { ...options, userId: target.id } });
 
   await revokeInbox(target.id);
+  // It would only connect again.
+  if (target.is_bot) await removeBot(target.id);
   if (isOnlineNow) {
     connectionManager.sendToUser(target.id, {
       type: 'moderation_action_enforced',

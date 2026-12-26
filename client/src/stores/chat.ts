@@ -860,6 +860,9 @@ export const useChatStore = defineStore('chat', () => {
     request: socketWait.request,
     requestModerationState,
     normalizeIncomingMessage,
+    normalizeUser,
+    /** Where the open server answers HTTP. */
+    getServerUrl: () => resolveConnectedServerBaseUrl(),
     inbox: inbox.state,
     setInboxOpen(open: boolean) {
       const returning = inboxOpen && !open;

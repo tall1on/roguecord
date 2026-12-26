@@ -28,6 +28,7 @@ const definitions = {
   manage_roles: { category: 'administration', label: 'Manage roles', description: 'Create roles, edit lower roles, reorder lower roles, assign manageable roles to lower members, and create privilege keys for them.' },
   manage_invites: { category: 'administration', label: 'Manage invites', description: 'See and revoke the invites of everybody.' },
   manage_expressions: { category: 'administration', label: 'Manage emoji, stickers and sounds', description: 'Upload them, and change or delete their own and those of lower members.' },
+  manage_bots: { category: 'administration', label: 'Manage bots', description: 'Create bots, change them, and make new tokens for them.' },
   view_audit_log: { category: 'administration', label: 'View audit log', description: 'See who changed what on this server.' },
   manage_automod: { category: 'administration', label: 'Manage AutoMod', description: 'Edit the rules that check messages and names of everybody except admins and those who manage messages, and pause joining.' },
 
@@ -52,6 +53,7 @@ const definitions = {
   create_threads: { category: 'content', channel: true, everyone: true, label: 'Create threads', description: 'Start threads in text channels and posts in forums.' },
   send_messages_in_threads: { category: 'content', channel: true, everyone: true, label: 'Send messages in threads', description: 'Write in the threads of a channel and the posts of a forum.' },
   manage_threads: { category: 'moderation', channel: true, label: 'Manage threads', description: 'Rename, archive, lock, pin and delete the threads of lower members.' },
+  manage_webhooks: { category: 'content', channel: true, label: 'Manage webhooks', description: 'Create addresses that other programs use to post in the channel.' },
   send_rss_messages: { category: 'content', channel: true, label: 'Send RSS-channel messages', description: 'Post manually in RSS channels, which are otherwise read-only.' },
   manage_folder_files: { category: 'content', channel: true, label: 'Manage folder files', description: 'Upload and delete files in folder channels.' },
   create_invites: { category: 'content', everyone: true, label: 'Create invites', description: 'Invite other people to this server.' },

@@ -1,7 +1,7 @@
 import { rankText } from './textRank'
 
 /** What is being typed at the cursor and can be completed. `start` is where its sign is. */
-export type SuggestionTrigger = { sign: '@' | '#' | ':'; query: string; start: number }
+export type SuggestionTrigger = { sign: '@' | '#' | ':' | '/'; query: string; start: number }
 
 export type SuggestionCandidate = {
   key: string
@@ -16,7 +16,9 @@ export type SuggestionCandidate = {
   avatarUrl?: string | null
   /** The picture of a custom emoji. */
   imageUrl?: string
-  kind: 'user' | 'role' | 'channel' | 'everyone' | 'emoji'
+  kind: 'user' | 'role' | 'channel' | 'everyone' | 'emoji' | 'command'
+  /** Done instead of writing something. What was typed is removed. */
+  run?: () => void
 }
 
 /** Names can have spaces, so the text up to the sign can be longer than a word. */
