@@ -1,3 +1,4 @@
+import type { ChannelType } from '../../utils/channelRules';
 import type { ServerPermission } from '../../utils/serverPermissions';
 
 /** What a part of the store does with messages from the server, by message type. */
@@ -34,7 +35,7 @@ export interface Channel {
   id: string;
   category_id: string | null;
   name: string;
-  type: 'text' | 'voice' | 'drive' | 'rss' | 'folder';
+  type: ChannelType;
   position: number;
   feed_url?: string | null;
   topic?: string | null;
@@ -49,6 +50,38 @@ export interface Channel {
   temporary_owner_id?: string | null;
   /** Set on the AFK channel only. */
   afk_minutes?: number | null;
+  /** What posts in a forum can be sorted with. */
+  tags?: ForumTag[];
+  tag_required?: number;
+  /** The rest is only set for threads. This is the channel they belong to. */
+  parent_id?: string;
+  locked?: boolean;
+  archived?: boolean;
+}
+
+export interface ForumTag {
+  id: string;
+  name: string;
+  emoji: string | null;
+}
+
+/** A conversation inside a text channel, or a post in a forum. Its messages are those of the channel with the same id. */
+export interface Thread {
+  id: string;
+  parent_id: string;
+  name: string;
+  creator_id: string;
+  /** The message it was started from, or the first message of a post. */
+  starter_message_id: string | null;
+  /** Times are milliseconds since 1970. */
+  created_at: number;
+  last_activity_at: number;
+  message_count: number;
+  archived: boolean;
+  auto_archive_minutes: number;
+  locked: boolean;
+  pinned: boolean;
+  tag_ids: string[];
 }
 
 export interface FolderChannelFile {
@@ -107,6 +140,8 @@ export interface Message {
   reactions: MessageReaction[];
   /** Whom the message mentions. The server decides this, so it only names what the author may mention. */
   mentions?: MessageMentions;
+  /** The thread that was started from this message. */
+  thread?: Thread | null;
 }
 
 export interface MessageMentions {
@@ -247,7 +282,7 @@ export type ServerRoleFormInput = {
 };
 
 export interface ActiveMainPanel {
-  type: 'text' | 'voice' | 'folder';
+  type: 'text' | 'voice' | 'folder' | 'forum';
   channelId: string | null;
 }
 

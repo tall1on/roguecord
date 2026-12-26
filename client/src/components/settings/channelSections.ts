@@ -25,5 +25,11 @@ export const channelSettingsSections: ChannelSettingsSection[] = [
     applies: (channel) => !!channel && isCallChannel(channel) && channel.user_limit !== undefined,
     component: defineAsyncComponent(() => import('./channel/VoiceSection.vue'))
   },
+  {
+    id: 'forum',
+    label: 'Tags',
+    applies: (channel) => channel?.type === 'forum',
+    component: defineAsyncComponent(() => import('./channel/ForumSection.vue'))
+  },
   { id: 'permissions', label: 'Permissions', component: defineAsyncComponent(() => import('./channel/PermissionsSection.vue')) }
 ]

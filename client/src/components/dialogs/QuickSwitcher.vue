@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, useId, watch } from 'vue'
-import { AtSign, Car, Folder, Hash, Rss, Server, Volume2 } from 'lucide-vue-next'
+import { AtSign, Server } from 'lucide-vue-next'
 import { useChatStore } from '../../stores/chat'
 import { useNotificationsStore } from '../../stores/notifications'
 import { getMenuSections, openedMenu } from '../../ui/menus'
 import { goToChannel, goToPrivateMessages, goToServer } from '../../ui/navigation'
+import { getChannelIcon } from '../../utils/channelTypes'
 import { searchSwitcher, type SwitcherEntry } from '../../utils/quickSwitcherCore'
 
 const props = defineProps<{ onClosed: () => void }>()
@@ -20,9 +21,8 @@ const selected = ref(0)
 const results = shallowRef<SwitcherEntry[]>([])
 
 const MEMBER = 'member:'
-const channelIcons = { text: Hash, rss: Rss, folder: Folder, drive: Car, voice: Volume2 }
 const iconOf = (entry: SwitcherEntry) => entry.kind === 'server' ? Server : entry.kind === 'person' ? AtSign
-  : channelIcons[chatStore.channels.find(({ id }) => id === entry.id)?.type ?? 'text']
+  : getChannelIcon(chatStore.channels.find(({ id }) => id === entry.id)?.type ?? 'text')
 
 const entries = computed<SwitcherEntry[]>(() => {
   const unread = new Set(notifications.unreadChannelIds)
@@ -34,7 +34,7 @@ const entries = computed<SwitcherEntry[]>(() => {
       kind: 'channel' as const,
       id: channel.id,
       name: channel.name,
-      detail: chatStore.categories.find(({ id }) => id === channel.category_id)?.name ?? '',
+      detail: (channel.parent_id ? chatStore.channels.find(({ id }) => id === channel.parent_id) : chatStore.categories.find(({ id }) => id === channel.category_id))?.name ?? '',
       unread: unread.has(channel.id)
     })),
     ...chatStore.savedConnections.filter(({ id }) => id !== active).map(({ address, name }) => ({ kind: 'server' as const, id: address, name, detail: new URL(address).host })),

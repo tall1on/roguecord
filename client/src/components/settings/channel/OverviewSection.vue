@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from 'vue'
 import { useChatStore, type Channel } from '../../../stores/chat'
+import { hasMessages, hasThreads } from '../../../utils/channelRules'
 import { formatSlowmode, slowmodeOptions } from '../../../utils/slowmode'
 import type { ChannelSettingsTarget } from '../channelSections'
 import SaveBar from '../SaveBar.vue'
@@ -33,8 +34,9 @@ const field = <K extends keyof Fields>(key: K) => computed<Fields[K]>({
 })
 const name = field('name'), topic = field('topic'), feedUrl = field('feed_url'), slowmode = field('slowmode_seconds'), categoryId = field('category_id')
 
-const hasMessages = computed(() => channel.value?.type === 'text' || channel.value?.type === 'rss')
-const hasTopic = computed(() => hasMessages.value || channel.value?.type === 'folder')
+const isForum = computed(() => channel.value?.type === 'forum')
+const hasSlowmode = computed(() => hasMessages(channel.value?.type) || hasThreads(channel.value?.type))
+const hasTopic = computed(() => hasSlowmode.value || channel.value?.type === 'folder')
 const categories = computed(() => [
   { id: null, name: 'No category' },
   ...chat.categories
@@ -86,8 +88,8 @@ const inputClass = 'w-full rounded-lg border border-white/10 bg-zinc-900 p-2.5 t
     </label>
 
     <label v-if="hasTopic" class="block">
-      <span :class="labelClass">Topic</span>
-      <textarea v-model="topic" rows="4" :maxlength="MAX_TOPIC_LENGTH" class="custom-scrollbar resize-y" :class="inputClass" placeholder="What is this channel about?"></textarea>
+      <span :class="labelClass">{{ isForum ? 'Guidelines' : 'Topic' }}</span>
+      <textarea v-model="topic" rows="4" :maxlength="MAX_TOPIC_LENGTH" class="custom-scrollbar resize-y" :class="inputClass" :placeholder="isForum ? 'What are posts here about, and what should they contain?' : 'What is this channel about?'"></textarea>
       <span class="mt-1 flex justify-between gap-3 text-xs text-zinc-500"><span>Shown at the top of the channel.</span><span class="tabular-nums">{{ topic.length }} / {{ MAX_TOPIC_LENGTH }}</span></span>
     </label>
 
@@ -96,12 +98,12 @@ const inputClass = 'w-full rounded-lg border border-white/10 bg-zinc-900 p-2.5 t
       <input v-model="feedUrl" type="url" required maxlength="2048" :class="inputClass" placeholder="https://example.com/feed.xml" />
     </label>
 
-    <label v-if="hasMessages" class="block">
+    <label v-if="hasSlowmode" class="block">
       <span :class="labelClass">Slowmode</span>
       <select v-model="slowmode" :class="inputClass">
         <option v-for="seconds in slowmodeOptions(current.slowmode_seconds)" :key="seconds" :value="seconds">{{ formatSlowmode(seconds) }}</option>
       </select>
-      <span class="mt-1 block text-xs text-zinc-500">How long members wait between two messages. The right “Bypass slowmode” exempts them.</span>
+      <span class="mt-1 block text-xs text-zinc-500">How long members wait between two {{ isForum ? 'posts, and between two messages in a post' : 'messages' }}. The right “Bypass slowmode” exempts them.</span>
     </label>
 
     <label v-if="channel" class="block">

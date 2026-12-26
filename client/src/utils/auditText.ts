@@ -48,7 +48,7 @@ const SENTENCES: Record<string, string> = {
 }
 
 const NOUNS: Record<string, string> = {
-  channel: 'channel', category: 'category', role: 'role', override: 'channel permissions', message: 'message', voice: 'voice', invite: 'invite',
+  channel: 'channel', category: 'category', role: 'role', override: 'channel permissions', message: 'message', thread: 'thread', voice: 'voice', invite: 'invite',
   key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint'
 }
 const VERBS: Record<string, string> = { create: 'created', update: 'changed', delete: 'deleted', reorder: 'reordered', use: 'used' }

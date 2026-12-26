@@ -34,7 +34,10 @@ export const jumpToMessage = async (channelId: string, messageId: string) => {
   const chat = useChatStore()
   const panel = chat.activeMainPanel
   if (panel.type !== 'text' || panel.channelId !== channelId) {
-    if (!chat.channels.some((channel) => channel.id === channelId)) return showNavigationNotice('You cannot open this channel.')
+    const isKnown = () => chat.channels.some((channel) => channel.id === channelId)
+    // It can be in a thread that was never opened here.
+    if (!isKnown()) await chat.loadThread(channelId).catch(() => null)
+    if (!isKnown()) return showNavigationNotice('You cannot open this channel.')
     chat.setActiveChannel(channelId)
   }
   if (!chat.messages[channelId]?.some((message) => message.id === messageId)) {

@@ -7,6 +7,7 @@ import { startMessages } from './messages'
 import { startModeration } from './moderation'
 import { startPermissions } from './permissions'
 import { startNotifications } from './notifications'
+import { startThreads } from './threads'
 import { startVoice } from './voice'
 
 let started = false
@@ -28,4 +29,5 @@ export const startFeatures = () => {
   startNotifications()
   startJoining()
   startKeybinds()
+  startThreads()
 }

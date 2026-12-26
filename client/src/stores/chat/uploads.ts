@@ -282,7 +282,13 @@ export const useUploads = ({ isSocketOpen, send, sendRaw, waitForSocketMessage, 
     await savedPromise;
   };
 
-  const sendMessageWithAttachments = async (channel_id: string, content: string, files: File[], reply_to_message_id?: string | null) => {
+  /**
+   * Uploads files that belong together and gives them to `use`. If anything fails, the server forgets them. Older
+   * servers can only attach one file to a message, those are given to `useSingle` one by one.
+   */
+  const uploadTogether = async <T>(
+    channel_id: string, files: File[], use: (uploads: UploadedFile[]) => Promise<T>, useSingle: (upload: UploadedFile, index: number) => Promise<void>
+  ): Promise<T | undefined> => {
     const progress = files.map((file) => ({ fileName: file.name, loadedBytes: 0, totalBytes: file.size }));
     setPendingMessageUploadProgress(progress);
     const uploads: UploadedFile[] = [];
@@ -297,11 +303,10 @@ export const useUploads = ({ isSocketOpen, send, sendRaw, waitForSocketMessage, 
             setPendingMessageUploadProgress(progress.map((entry) => ({ ...entry })));
           }
         });
-        // Older servers can only attach one file to a message.
         if (upload.multiple) uploads.push(upload);
-        else await completeUploads([upload], index ? '' : content, index ? null : reply_to_message_id);
+        else await useSingle(upload, index);
       }
-      if (uploads.length) await completeUploads(uploads, content, reply_to_message_id);
+      return uploads.length ? await use(uploads) : undefined;
     } catch (error) {
       for (const { uploadId } of uploads) send('abort_file_upload', { upload_id: uploadId });
       throw error;
@@ -310,12 +315,22 @@ export const useUploads = ({ isSocketOpen, send, sendRaw, waitForSocketMessage, 
     }
   };
 
+  const sendMessageWithAttachments = async (channel_id: string, content: string, files: File[], reply_to_message_id?: string | null) => {
+    await uploadTogether(channel_id, files, (uploads) => completeUploads(uploads, content, reply_to_message_id),
+      (upload, index) => completeUploads([upload], index ? '' : content, index ? null : reply_to_message_id));
+  };
+
+  /** For something else than `complete_file_upload` that takes the ids of the uploads. */
+  const uploadMessageFiles = async <T>(channel_id: string, files: File[], use: (uploadIds: string[]) => Promise<T>): Promise<T> =>
+    (await uploadTogether(channel_id, files, (uploads) => use(uploads.map(({ uploadId }) => uploadId)), async () => { throw new Error('This server is too old for that'); }))!;
+
   return {
     pendingMessageUploadProgress,
     clearPendingMessageUploadProgress,
     uploadFileOverWebSocket,
     completeUploads,
     uploadTrackRecording,
-    sendMessageWithAttachments
+    sendMessageWithAttachments,
+    uploadMessageFiles
   };
 };
