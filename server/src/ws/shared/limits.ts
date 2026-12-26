@@ -1,6 +1,7 @@
 export const MIN_LIFETIME_S = 30 * 60;
 export const MAX_LIFETIME_S = 366 * 24 * 60 * 60;
 export const MAX_USES = 10_000;
+export const MAX_INVITES_PER_MEMBER = 100;
 
 /** A whole number in this range, null for "no limit", or undefined for anything else. */
 const readNumber = (value: unknown, min: number, max: number): number | null | undefined => {

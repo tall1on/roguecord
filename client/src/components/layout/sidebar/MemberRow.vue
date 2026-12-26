@@ -2,17 +2,21 @@
 import { Clock } from 'lucide-vue-next'
 import { computed } from 'vue'
 import { useModerationStore } from '../../../stores/moderation'
+import { useServerTagsStore } from '../../../stores/serverTags'
 import { formatMoment } from '../../../utils/dateText'
 import { getAuthorBadge } from '../../../utils/messageOrigins'
 import AppAvatar from '../../common/AppAvatar.vue'
 import AuthorBadge from '../../common/AuthorBadge.vue'
+import ServerTag from '../../common/ServerTag.vue'
 import type { User } from '../../../stores/chat'
 import type { ChatViewMemberViewData } from '../../../utils/chatViewCore'
 
 const props = defineProps<{ user: User; view: ChatViewMemberViewData; offline?: boolean }>()
 
 const moderation = useModerationStore()
+const serverTags = useServerTagsStore()
 const badge = computed(() => getAuthorBadge(props.user))
+const tag = computed(() => serverTags.get(props.user.id))
 /** Only moderators hear of the timeouts of others. */
 const timeoutLabel = computed(() => {
   const timeout = moderation.timeouts.get(props.user.id)
@@ -34,6 +38,7 @@ const timeoutLabel = computed(() => {
       <div class="flex items-center gap-1.5">
         <div class="role-color min-w-0 text-[13px] truncate transition-colors" :class="offline ? 'font-medium group-hover:text-zinc-300' : 'font-semibold group-hover:text-white'" :style="{ color: offline ? view.offlineColor : view.onlineColor }">{{ user.username }}</div>
         <AuthorBadge v-if="badge" :badge="badge" />
+        <ServerTag v-if="tag" :tag="tag" />
       </div>
       <div v-if="view.statusLine" v-twemoji="view.statusLine" class="text-[11px] truncate mt-0.5 transition-colors" :class="offline ? 'text-zinc-600 group-hover:text-zinc-500' : 'text-zinc-500 group-hover:text-zinc-400'"></div>
     </div>

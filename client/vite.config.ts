@@ -62,6 +62,13 @@ export default defineConfig({
             }]
         },
         {
+            name: 'roguecord-no-foreign-fonts',
+            enforce: 'pre',
+            // The emoji picker would ask Google for fonts it does not need. The policy above blocks them, with an error each.
+            transform: (code, id) => id.includes('vue3-twemoji-picker-final') && /\.css(\?|$)/.test(id)
+                ? { code: code.replace(/@font-face\s*\{[^}]*\}/g, ''), map: null } : undefined
+        },
+        {
             name: 'roguecord-emoji-cache-headers',
             configureServer(server) {
                 server.middlewares.use('/svg', addEmojiCacheHeader)

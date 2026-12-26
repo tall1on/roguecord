@@ -89,7 +89,7 @@ async function refresh(watcher: Watcher) {
         .map(({ channel_id, mention_message_ids }) => [channel_id, mention_message_ids.length]));
       watcher.settings = settings;
       watcher.doNotDisturb = user?.presence_status === 'dnd';
-      watcher.look = { id: server?.id, title: server?.title, iconPath: server?.iconPath ?? null, updatedAt: server?.updatedAt ?? null };
+      watcher.look = { id: server?.id, title: server?.title, iconPath: server?.iconPath ?? null, updatedAt: server?.updatedAt ?? null, tag: server?.tag ?? null };
     } while (watcher.stale);
   } finally {
     watcher.loading = false;

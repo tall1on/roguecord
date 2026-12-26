@@ -1,6 +1,7 @@
 import type { Poll } from '../../utils/polls';
 import type { ChannelType } from '../../utils/channelRules';
 import type { ServerPermission } from '../../utils/serverPermissions';
+import type { TagLook } from '../../utils/serverTags';
 
 /** What a part of the store does with messages from the server, by message type. */
 export type MessageHandlers = Record<string, (payload: any, normalized: boolean) => void | Promise<void>>;
@@ -250,6 +251,9 @@ export interface SavedConnection {
   address: string;
   iconUrl?: string | null;
   cachedIconUrl?: string | null;
+  /** What the server said last about itself, for the tag that members wear on other servers. */
+  serverId?: string;
+  tag?: TagLook | null;
 }
 
 export interface Server {
@@ -261,6 +265,8 @@ export interface Server {
   rulesChannelId?: string | null;
   welcomeChannelId?: string | null;
   storageType?: 'data_dir' | 's3';
+  /** Missing on older servers. */
+  tag?: TagLook | null;
 }
 
 export interface ServerStorageS3Settings {

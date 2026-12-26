@@ -24,6 +24,7 @@ export * from './privilegeKeys';
 export * from './readStates';
 export * from './roles';
 export * from './server';
+export * from './serverTags';
 export * from './store';
 export * from './threads';
 export * from './users';

@@ -2,6 +2,7 @@ import { ref, type Ref } from 'vue';
 import { forgetServerAddress } from '../../utils/knownServers';
 import { cacheServerIcon, getCachedServerIcon, removeCachedServerIcon } from '../../utils/serverIconCache';
 import { parseServerInput } from '../../utils/inviteLink';
+import { readTagLook } from '../../utils/serverTags';
 import { normalizeServerAddress } from '../../utils/wsMessageCore';
 import type { SavedConnection, Server } from './types';
 
@@ -205,7 +206,7 @@ export const useSavedConnections = ({ server, lastError, connect, disconnect, us
   };
 
   /** Takes over the name and icon of a server in the list, which does not have to be the open one. */
-  const applyServerLook = (connectionId: string, nextServer: Pick<Server, 'title' | 'iconPath' | 'updatedAt'>) => {
+  const applyServerLook = (connectionId: string, nextServer: Pick<Server, 'id' | 'title' | 'iconPath' | 'updatedAt' | 'tag'>) => {
     const currentConnection = savedConnections.value.find((c) => c.id === connectionId);
     if (!currentConnection) return;
     const nextTitle = (nextServer.title || '').trim();
@@ -220,6 +221,13 @@ export const useSavedConnections = ({ server, lastError, connect, disconnect, us
 
     if ((currentConnection.iconUrl || null) !== resolvedIconUrl) {
       currentConnection.iconUrl = resolvedIconUrl;
+      hasChanges = true;
+    }
+
+    const nextTag = readTagLook(nextServer.tag);
+    if (currentConnection.serverId !== nextServer.id || JSON.stringify(currentConnection.tag ?? null) !== JSON.stringify(nextTag)) {
+      currentConnection.serverId = nextServer.id;
+      currentConnection.tag = nextTag;
       hasChanges = true;
     }
 

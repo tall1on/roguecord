@@ -64,6 +64,13 @@ export const userSettingsSections: UserSettingsSection[] = [
     component: defineAsyncComponent(() => import('./user/ConnectionsSection.vue'))
   },
   {
+    id: 'server-tag',
+    label: 'Server Tag',
+    title: 'Server Tag',
+    description: 'Show off one of your servers next to your name. Whoever clicks the tag can join it.',
+    component: defineAsyncComponent(() => import('./user/ServerTagSection.vue'))
+  },
+  {
     id: 'identity',
     label: 'Identity',
     title: 'Client Identity',

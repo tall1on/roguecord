@@ -5,7 +5,7 @@ import { getPersistedS3Config } from './storageConfig';
 /** Whoever stole the token of a bot must not get more that way, such as secrets that outlive a new token. And only people have a say. */
 const PEOPLE_ONLY = new Set([
   'submit_admin_key', 'create_privilege_key', 'create_webhook', 'reset_webhook_token', 'get_commands', 'use_command',
-  'update_assistant_settings', 'create_bot', 'update_bot', 'reset_bot_token', 'delete_bot', 'get_bots',
+  'update_assistant_settings', 'update_tag_settings', 'wear_server_tag', 'create_bot', 'update_bot', 'reset_bot_token', 'delete_bot', 'get_bots',
   'poll_vote', 'set_event_interest', 'accept_rules', 'answer_questions', 'finish_step'
 ]);
 

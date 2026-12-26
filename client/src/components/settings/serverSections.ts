@@ -3,6 +3,7 @@ import type { useChatStore } from '../../stores/chat'
 import { useCommunityStore } from '../../stores/community'
 import { useExpressionsStore } from '../../stores/expressions'
 import { useModerationStore } from '../../stores/moderation'
+import { useServerTagsStore } from '../../stores/serverTags'
 import { supportsVoiceSettings } from '../../utils/voiceChannels'
 
 type ChatStore = ReturnType<typeof useChatStore>
@@ -42,6 +43,14 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     group: 'server',
     allowed: (chat) => chat.currentUserHasPermission('manage_server_settings'),
     component: defineAsyncComponent(() => import('./server/JoinSection.vue'))
+  },
+  {
+    id: 'server-tag',
+    label: 'Server Tag',
+    title: 'Server Tag',
+    group: 'server',
+    allowed: (chat) => useServerTagsStore().supported && chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/TagSection.vue'))
   },
   {
     id: 'inbox-settings',

@@ -2,6 +2,7 @@
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { MoreHorizontal, Pin, Reply } from 'lucide-vue-next'
 import { useChatStore, type Message } from '../../stores/chat'
+import { useServerTagsStore } from '../../stores/serverTags'
 import { openedMenu, openMenu } from '../../ui/menus'
 import { jumpToMessage } from '../../ui/messageNavigation'
 import { editedMessageId, messageSelection, toggleMessageSelection } from '../../ui/messageTools'
@@ -14,6 +15,7 @@ import MessageAttachments from './MessageAttachments.vue'
 import MessageEmbeds from './MessageEmbeds.vue'
 import MessageText from './MessageText.vue'
 import AuthorBadge from '../common/AuthorBadge.vue'
+import ServerTag from '../common/ServerTag.vue'
 
 const props = defineProps<{
   entry: ChatViewMessageEntry
@@ -26,6 +28,8 @@ const MessageReactionChip = defineAsyncComponent(() => import('./MessageReaction
 const MessageEditor = defineAsyncComponent(() => import('./MessageEditor.vue'))
 const RichEmbeds = defineAsyncComponent(() => import('./RichEmbeds.vue'))
 const chatStore = useChatStore()
+const serverTags = useServerTagsStore()
+const serverTag = computed(() => serverTags.get(props.message?.user_id))
 
 const editing = computed(() => !!props.message && editedMessageId.value === props.message.id)
 const editedLabel = computed(() => {
@@ -102,6 +106,7 @@ watch(openedMenu, (menu) => {
           :style="{ color: entry.roleColor || 'var(--color-zinc-200)' }"
         >{{ entry.authorUsername }}</span>
         <AuthorBadge v-if="entry.authorBadge" :badge="entry.authorBadge" />
+        <ServerTag v-if="serverTag" :tag="serverTag" />
         <span class="message-time shrink-0 text-[10px] font-medium text-zinc-500 group-hover:text-zinc-400">{{ entry.timeLabel }}</span>
         <span v-if="editedLabel" class="shrink-0 text-[10px] text-zinc-500">{{ editedLabel }}</span>
         <Pin v-if="message?.pinned_at" class="h-3 w-3 shrink-0 self-center text-zinc-500" role="img" aria-label="Pinned" />

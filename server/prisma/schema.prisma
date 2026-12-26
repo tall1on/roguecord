@@ -393,6 +393,14 @@ model message_origins {
   command_user_id String?
 }
 
+model member_tags {
+  user_id   String  @id
+  server_id String
+  text      String
+  emoji     String?
+  address   String
+}
+
 model messages {
   id                  String                @id
   channel_id          String
@@ -541,6 +549,11 @@ model servers {
   dm_file_quota                Int            @default(250)
   dm_file_days                 Int            @default(30)
   open_mcp                     Int            @default(0)
+  tag_text                     String?
+  tag_emoji                    String?
+  tag_description              String         @default("")
+  tag_invite_id                String?
+  foreign_tags                 Int            @default(1)
   server_roles                 server_roles[]
 }
 

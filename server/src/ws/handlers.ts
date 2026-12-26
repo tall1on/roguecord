@@ -36,6 +36,7 @@ import { pollHandlers } from './features/polls';
 import { privilegeKeyHandlers } from './features/privilegeKeys';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
+import { serverTagHandlers } from './features/serverTags';
 import { serverSettingsHandlers } from './features/serverSettings';
 import { soundboardHandlers } from './features/soundboard';
 import { forumHandlers } from './features/forums';
@@ -96,6 +97,7 @@ const registry = createRegistry(
   profileHandlers,
   roleHandlers,
   serverSettingsHandlers,
+  serverTagHandlers,
   soundboardHandlers,
   threadHandlers,
   forumHandlers,

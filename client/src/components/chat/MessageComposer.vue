@@ -29,7 +29,8 @@ const messageText = useMessageTextStore()
 const draft = computed(() => composer.getDraft(props.channel.id))
 const postingProblem = computed(() => getPostingProblem(props.channel))
 const mayAttach = computed(() => canAttachFiles(props.channel))
-const messagePlaceholder = computed(() => postingProblem.value ?? `Message #${props.channel.name}`)
+const fieldLabel = computed(() => props.channel.type === 'thread' ? `Message in “${props.channel.name}”` : `Message #${props.channel.name}`)
+const messagePlaceholder = computed(() => postingProblem.value ?? fieldLabel.value)
 const messageAttachmentInput = ref<HTMLInputElement | null>(null)
 const textField = ref<InstanceType<typeof MessageTextField> | null>(null)
 const messageEmojiPickerOpen = ref(false)
@@ -277,7 +278,7 @@ const sendMessage = async () => {
         v-model="draft.text"
         class="my-1.5 phone:my-2"
         :channel-id="channel.id"
-        :label="`Message #${channel.name}`"
+        :label="fieldLabel"
         :placeholder="messagePlaceholder"
         commands
         :disabled="!!postingProblem || composer.isSending"
