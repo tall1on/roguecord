@@ -26,6 +26,8 @@ import { privilegeKeyHandlers } from './features/privilegeKeys';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
+import { forumHandlers } from './features/forums';
+import { threadHandlers } from './features/threads';
 import { timeoutHandlers } from './features/timeouts';
 import { typingHandlers } from './features/typing';
 import { uploadHandlers } from './features/uploads';
@@ -69,6 +71,8 @@ const registry = createRegistry(
   profileHandlers,
   roleHandlers,
   serverSettingsHandlers,
+  threadHandlers,
+  forumHandlers,
   timeoutHandlers,
   typingHandlers,
   uploadHandlers,

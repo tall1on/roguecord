@@ -143,6 +143,7 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
   const device = devices.get(client);
   if (type === 'dm:watch') {
     const [member] = await rows<{uid: string}>(`SELECT uid FROM ${members} WHERE fingerprint=?`, sender);
+    client.threads = p?.threads === true;
     if (member && sessions.get(client) === sender && client.ws.readyState === 1) await startWatching(client, member.uid);
     return;
   }

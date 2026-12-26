@@ -12,6 +12,7 @@ import {probeTurnServerConfig} from './turnProbe';
 import {connectionManager} from './ws/connectionManager';
 import {handleMessage, handleClientDisconnect} from './ws/handlers';
 import {startAfkCheck} from './ws/features/voiceActivity';
+import {startAutoArchive} from './ws/features/threads';
 import {startTemporaryChannels} from './ws/features/voiceChannels';
 import { setAdminKeyEnabled } from './admin';
 import { startRssPolling } from './rssPolling';
@@ -715,6 +716,7 @@ async function startServer() {
         }
         startRssPolling();
         startAfkCheck();
+        startAutoArchive();
         startTemporaryChannels().catch((error) => console.error('Could not check temporary channels:', error));
         const adminKey = setAdminKeyEnabled(!(await hasAdminUser()));
         if (adminKey) {

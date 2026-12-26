@@ -3,7 +3,7 @@ export type AuditEntry = {
   actorId: string;
   /** What was done, such as `channel.update` or `member.ban`. */
   action: string;
-  targetType?: 'member' | 'role' | 'channel' | 'category' | 'message' | 'server' | 'invite' | 'key';
+  targetType?: 'member' | 'role' | 'channel' | 'category' | 'message' | 'server' | 'invite' | 'key' | 'thread';
   targetId?: string | null;
   /** The name at that time, because the target can be gone later. */
   targetName?: string | null;

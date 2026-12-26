@@ -60,6 +60,7 @@ export const ensureChannelReadStatesForUser = async (userId: string): Promise<vo
         ${latestMessage('created_at', 'c.id')},
         CURRENT_TIMESTAMP
       FROM channels c
+      WHERE c.type <> 'thread'
     `,
     [userId]
   );
@@ -102,6 +103,7 @@ export const markChannelReadUpToMessage = async (input: {
   memberStateChanged.emit(input.userId);
 };
 
+/** All channels, and the threads that the member follows. */
 export const getChannelUnreadStatesForUser = async (userId: string): Promise<ChannelUnreadState[]> => {
   await ensureChannelReadStatesForUser(userId);
 
@@ -128,10 +130,10 @@ export const getChannelUnreadStatesForUser = async (userId: string): Promise<Cha
         AND crs.channel_id = c.id
       LEFT JOIN messages latest_message
         ON latest_message.id = ${latestMessage('id', 'c.id')}
-      WHERE c.type IN ('text', 'rss')
+      WHERE c.type IN ('text', 'rss') OR c.id IN (SELECT thread_id FROM thread_followers WHERE user_id = ?)
       ORDER BY c.position ASC
     `,
-    [userId]
+    [userId, userId]
   );
   return states.map((state) => ({ ...state, mention_message_ids: mentions.get(state.channel_id) ?? [] }));
 };

@@ -31,6 +31,7 @@ test('startup waits for schema before listening and never logs GPS payloads', as
     './ws/connectionManager': { connectionManager: { addClient: (ws: EventEmitter) => ({ ws, userId: 'user', isAlive: true }) } },
     './ws/handlers': { handleMessage: async (_client: unknown, message: string) => { handled = message; } },
     './ws/features/voiceActivity': { startAfkCheck: () => {} },
+    './ws/features/threads': { startAutoArchive: () => {} },
     './ws/features/voiceChannels': { startTemporaryChannels: async () => {} },
     './admin': {},
     './rssPolling': {},

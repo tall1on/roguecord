@@ -1,4 +1,5 @@
 import { getAccess, type AccessSnapshot } from '../../access';
+import { hasMessages } from '../../channelRules';
 import { getLengthProblem } from '../../messageText';
 import { dbAll, getMessageById, hydrateMessages, type Channel, type Message, type MessageRow } from '../../models';
 import { getHighestRolePosition } from '../../permissions';
@@ -18,7 +19,7 @@ export const isId = (value: unknown): value is string => typeof value === 'strin
 export async function requireMessageChannel(client: ClientConnection, channelId: unknown): Promise<{ access: AccessSnapshot; channel: Channel } | null> {
   const access = await getAccess();
   const channel = isId(channelId) ? access.channel(channelId) : undefined;
-  if (channel && (channel.type === 'text' || channel.type === 'rss') && access.can(client.userId, channel.id, 'view_channel')) return { access, channel };
+  if (channel && hasMessages(channel.type) && access.can(client.userId, channel.id, 'view_channel')) return { access, channel };
   sendError(client, 'Message channel not found');
   return null;
 }

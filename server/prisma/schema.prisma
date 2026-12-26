@@ -93,6 +93,7 @@ model channels {
   has_password         Int                    @default(0)
   temporary_owner_id   String?
   afk_minutes          Int?
+  tag_required         Int                    @default(0)
   channel_read_states  channel_read_states[]
   categories           categories?            @relation(fields: [category_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   folder_channel_files folder_channel_files[]
@@ -526,4 +527,50 @@ model voice_whisper_blocks {
   blocked_user_id String
 
   @@id([user_id, blocked_user_id])
+}
+
+/// Belongs to the row with the same id in channels. Times are milliseconds since 1970.
+model threads {
+  channel_id           String  @id
+  parent_id            String
+  creator_id           String
+  starter_message_id   String?
+  created_at           BigInt
+  last_activity_at     BigInt
+  message_count        Int     @default(0)
+  archived             Int     @default(0)
+  auto_archive_minutes Int     @default(4320)
+  locked               Int     @default(0)
+  pinned_at            BigInt?
+
+  @@index([parent_id, last_activity_at, channel_id], map: "idx_threads_activity")
+  @@index([parent_id, created_at, channel_id], map: "idx_threads_created")
+  @@index([parent_id, archived, last_activity_at, channel_id], map: "idx_threads_archived")
+  @@index([creator_id, created_at], map: "idx_threads_creator")
+}
+
+model thread_followers {
+  user_id   String
+  thread_id String
+
+  @@id([user_id, thread_id])
+  @@index([thread_id], map: "idx_thread_followers_thread")
+}
+
+model forum_tags {
+  id         String  @id
+  channel_id String
+  name       String
+  emoji      String?
+  position   Int     @default(0)
+
+  @@index([channel_id, position], map: "idx_forum_tags_channel")
+}
+
+model thread_tags {
+  thread_id String
+  tag_id    String
+
+  @@id([thread_id, tag_id])
+  @@index([tag_id], map: "idx_thread_tags_tag")
 }

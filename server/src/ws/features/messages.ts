@@ -208,7 +208,7 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
 };
 
 // Emoji only: other clients render this text.
-const isReactionEmoji = (value: string) => value.length <= 64
+export const isReactionEmoji = (value: string) => value.length <= 64
   && /^[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(value)
   && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value);
 

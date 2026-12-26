@@ -1,5 +1,7 @@
 import { getAccess, type AccessSnapshot } from '../../access';
-import { isMessageContentKind, searchMessages } from '../../models';
+import { hasMessages, hasThreads } from '../../channelRules';
+import { getThreads, isMessageContentKind, searchMessages } from '../../models';
+import { findThread, threadsIn } from '../../threadIndex';
 import type { ClientConnection } from '../connectionManager';
 import type { HandlerMap } from '../registry';
 import { sendError } from '../shared/channelAccess';
@@ -45,11 +47,13 @@ const answerSearch = async (client: ClientConnection, payload: SearchPayload) =>
   if (!text.trim() && !authorId && !has.length && !after && !before) return sendError(client, 'Enter something to search for');
 
   const access = await getAccess();
-  const channelIds = access.channels
-    .filter(({ id, type }) => (type === 'text' || type === 'rss') && (!channelId || id === channelId) && mayRead(access, userId, id))
-    .map(({ id }) => id);
+  // A channel is searched with its threads.
+  const channelIds = (channelId ? [access.channel(channelId)].filter((channel) => channel !== undefined) : access.channels)
+    .filter(({ id, type }) => (hasMessages(type) || hasThreads(type)) && mayRead(access, userId, id))
+    .flatMap(({ id, type }) => [...(hasMessages(type) && (type !== 'thread' || client.threads) ? [id] : []), ...(client.threads ? [...threadsIn(id)].map((thread) => thread.id) : [])]);
   const { rows, next } = await searchMessages({ text, channelIds, authorId, has, after, before, cursor }, SEARCH_PAGE_SIZE);
   const found = await toClientMessages(rows, { embeds: false });
+  const threads = await getThreads([...new Set(found.map((message) => message.channel_id))].filter(findThread));
   // Permissions can have changed while the database was busy.
   const now = await getAccess();
   client.ws.send(JSON.stringify({
@@ -57,6 +61,8 @@ const answerSearch = async (client: ClientConnection, payload: SearchPayload) =>
     payload: {
       request_id: typeof payload.request_id === 'string' ? payload.request_id.slice(0, 64) : null,
       messages: found.filter((message) => mayRead(now, userId, message.channel_id)),
+      // Apps know only some of the threads, and need their names.
+      ...(threads.length ? { threads: threads.filter(({ id }) => mayRead(now, userId, id)) } : {}),
       next
     }
   }));

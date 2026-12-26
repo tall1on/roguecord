@@ -1,4 +1,5 @@
 import { getAccess } from '../../access';
+import { hasMessages } from '../../channelRules';
 import { getUserById } from '../../models';
 import type { ClientConnection } from '../connectionManager';
 import type { HandlerMap } from '../registry';
@@ -20,7 +21,7 @@ const handleTyping = async (client: ClientConnection, payload: { channel_id?: un
   last.set(client, { channelId, at: now });
 
   const channel = (await getAccess()).channel(channelId);
-  if (!channel || (channel.type !== 'text' && channel.type !== 'rss') || await postingProblem(client.userId, channel, false)) return;
+  if (!channel || !hasMessages(channel.type) || await postingProblem(client.userId, channel, false)) return;
   // It would give away that somebody who looks offline is there.
   if ((await getUserById(client.userId))?.presence_status === 'invisible') return;
   await broadcastToChannel(channelId, { type: 'user_typing', payload: { channel_id: channelId, user_id: client.userId } });

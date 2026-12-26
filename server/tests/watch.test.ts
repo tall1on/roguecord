@@ -24,9 +24,9 @@ async function enrolled(name: string) {
     await socket.send('dm:login', proof);
     return socket;
   };
-  const watch = async () => {
+  const watch = async (payload: object = {}) => {
     const socket = await login();
-    await socket.send('dm:watch', {});
+    await socket.send('dm:watch', payload);
     return socket;
   };
   return { ...member, login, watch };
@@ -142,4 +142,49 @@ test('members whose app watches are online, and removed ones stop watching', asy
   assert.equal(again.client.ws.readyState, 3);
   assert.ok(!app.connectionManager.isUserOnline(reader.id));
   assert.equal((await app.models.getPendingModerationActions(reader.id)).length, 1, 'they learn why when they come back');
+});
+
+test('threads count for those who follow them, and only in apps that know them', async () => {
+  const { id: channelId } = await app.channel();
+  const [writer, reader] = [await app.member('thread writer'), await enrolled('thread reader')];
+  await writer.send('get_channels', { threads: true });
+  await writer.send('create_thread', { channel_id: channelId, name: 'Side talk' });
+  const threadId = writer.last('thread_created').thread.id;
+  const say = async (content: string) => {
+    await writer.send('send_message', { channel_id: threadId, content });
+    await settle(50);
+  };
+  const old = await reader.watch();
+  await settle();
+  await say(`<@${reader.id}>`);
+  assert.deepEqual([old.last('dm:watch_state').unread, old.last('dm:watch_message')], [false, undefined], 'an app that cannot show it says nothing');
+
+  const watcher = await reader.watch({ threads: true });
+  await settle(700);
+  assert.deepEqual([watcher.last('dm:watch_state').unread, watcher.last('dm:watch_state').mentions], [true, 1]);
+  await say('more');
+  assert.deepEqual([watcher.last('dm:watch_message').channel, watcher.last('dm:watch_message').text], ['Side talk', 'more']);
+  assert.equal(old.last('dm:watch_message'), undefined);
+
+  // The channel decides where the thread has no setting of its own.
+  watcher.clear();
+  await reader.send('set_notification_settings', { channel_id: channelId, mute_for: 0 });
+  await settle(700);
+  assert.equal(watcher.last('dm:watch_state').unread, false);
+  await say('quiet');
+  assert.equal(watcher.last('dm:watch_message'), undefined);
+  await reader.send('set_notification_settings', { channel_id: channelId, mute_for: null, level: 'mentions' });
+  await settle(700);
+  await say('quiet');
+  assert.equal(watcher.last('dm:watch_message'), undefined);
+  await reader.send('set_notification_settings', { channel_id: threadId, level: 'all' });
+  await settle(700);
+  await say('loud');
+  assert.equal(watcher.last('dm:watch_message').text, 'loud');
+
+  watcher.clear();
+  await reader.send('follow_thread', { thread_id: threadId, following: false });
+  await settle(700);
+  await say('nobody hears this');
+  assert.deepEqual([watcher.last('dm:watch_state').unread, watcher.last('dm:watch_message')], [false, undefined]);
 });

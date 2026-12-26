@@ -183,6 +183,7 @@ test('drive signaling rejects unrelated sockets and screen media while allowing 
   let driveExists = true;
   let deleteDuringLookup = false;
   require.cache[modelPath] = { id: modelPath, filename: modelPath, loaded: true, exports: {
+    addMessageExtra: () => {},
     registerPersistedS3ConfigResolver: () => {},
     getChannelById: async (id: string) => id === 'drive' && driveExists ? { id, type: 'drive' } : { id, type: 'text' },
     getUserById: async (id: string) => {
