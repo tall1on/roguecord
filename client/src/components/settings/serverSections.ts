@@ -42,6 +42,14 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     component: defineAsyncComponent(() => import('./server/JoinSection.vue'))
   },
   {
+    id: 'inbox-settings',
+    label: 'Private Messages',
+    title: 'Private Messages',
+    group: 'server',
+    allowed: (chat) => chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/InboxSection.vue'))
+  },
+  {
     id: 'role-settings',
     label: 'Roles',
     title: 'Role Management',

@@ -13,8 +13,8 @@ import SuggestionList from './SuggestionList.vue'
  */
 defineOptions({ inheritAttrs: false })
 const text = defineModel<string>({ required: true })
-const props = defineProps<{ channelId: string; label: string; placeholder?: string; disabled?: boolean }>()
-/** `cancel` is Escape without anything to close first. */
+const props = defineProps<{ channelId?: string; label: string; placeholder?: string; disabled?: boolean }>()
+/** Without a channel there is nobody to mention, only emojis. `cancel` is Escape without anything to close first. */
 const emit = defineEmits<{ submit: []; cancel: [] }>()
 
 const isTouchPhone = useTouchPhone()

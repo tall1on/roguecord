@@ -132,6 +132,18 @@ model channel_slowmode {
   @@id([channel_id, user_id])
 }
 
+model dm_files {
+  name     String @id
+  owner    String
+  size     Int
+  received Int    @default(0)
+  created  BigInt
+  expires  BigInt
+
+  @@index([owner], map: "dm_files_owner")
+  @@index([expires], map: "dm_files_expires")
+}
+
 model dm_members {
   uid         String @id
   fingerprint String @unique
@@ -452,6 +464,11 @@ model servers {
   storage_migration_updated_at DateTime?
   join_mode                    String         @default("open")
   join_password                String?
+  dm_files                     Int            @default(1)
+  dm_calls                     Int            @default(1)
+  dm_file_size                 Int            @default(25)
+  dm_file_quota                Int            @default(250)
+  dm_file_days                 Int            @default(30)
   server_roles                 server_roles[]
 }
 

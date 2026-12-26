@@ -136,4 +136,15 @@ export async function openMicrophone(device: string, v: VoiceSettings, gain: num
   return { input, output, destroy, update: (next: VoiceSettings, volume: number) => meter?.port.postMessage(parameters(next, volume)) };
 }
 
+/** Takes the default microphone if the chosen one is missing and the member allows that. */
+export async function openChosenMicrophone(...[device, v, gain, onMeter, warn, signal]: Parameters<typeof openMicrophone>) {
+  try { return await openMicrophone(device, v, gain, onMeter, warn, signal); }
+  catch (error) {
+    if (signal.aborted || !v.fallback || device === 'default' ||
+      !(error instanceof DOMException && ['OverconstrainedError', 'NotFoundError'].includes(error.name))) throw error;
+    warn('Selected microphone unavailable. Using the system default.');
+    return openMicrophone('default', v, gain, onMeter, warn, signal);
+  }
+}
+
 export type Microphone = Awaited<ReturnType<typeof openMicrophone>>;

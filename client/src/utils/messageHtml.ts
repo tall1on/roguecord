@@ -76,3 +76,7 @@ const render = (nodes: readonly TextNode[], context: Context): string => {
  */
 export const renderMessageHtml = (content: string, names: MentionNames, mentions?: MessageMentions | null): string =>
   render(readMessageText(content), { names, mentions })
+
+/** Text that was read before, for places without members and channels to mention. */
+export const renderNodes = (nodes: readonly TextNode[]): string =>
+  render(nodes, { names: { users: new Map(), roles: new Map(), channels: new Map() }, mentions: null })

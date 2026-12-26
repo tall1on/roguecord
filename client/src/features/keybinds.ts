@@ -10,6 +10,7 @@ import { goToChannel } from '../ui/navigation'
 import { sortChannels } from '../utils/channelListCore'
 import { setGlobalKeys } from '../utils/globalShortcuts'
 import { isTauri } from '../utils/isTauri'
+import { inPrivateCall } from '../utils/privateCallState'
 import { getCode, KEYBINDS, matchesBinding, worksWhileTyping, type Binding, type KeybindAction } from '../utils/keybinds'
 
 const QuickSwitcher = defineAsyncComponent(() => import('../components/dialogs/QuickSwitcher.vue'))
@@ -55,7 +56,7 @@ export const startKeybinds = () => {
     }
   }
 
-  const inCall = () => !!webrtc.activeVoiceChannelId
+  const inCall = () => !!webrtc.activeVoiceChannelId || inPrivateCall.value
   /** Returns whether it did something, so that other keys keep their meaning. */
   const actions: Record<KeybindAction, (pressed: boolean) => boolean> = {
     toggleMute: () => inCall() && (webrtc.toggleMute(), true),

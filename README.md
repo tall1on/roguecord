@@ -108,6 +108,8 @@ This section reflects the current state of the codebase. Items marked **✅ Impl
 | Invites, join modes &amp; privilege keys | A server is open to everyone with the address, asks new members for a password, or needs an invite link (with expiry, number of uses and roles). Privilege keys give a role to an existing member. |
 | Notifications, keybinds &amp; appearance | Notification level and mute per server and channel (synced), desktop notifications, configurable keys (also outside the window in the desktop app during a call), a quick switcher (Ctrl+K), light/dark theme, accent colour, compact view and text size. |
 | Several servers at once | Unread messages, mentions and notifications of all saved servers, and calls that go on while another server is open. |
+| Private messages | End-to-end encrypted messages and groups between devices, relayed by the servers people share: replies, reactions, edits, deleting for everybody, formatting, encrypted drafts, safety numbers and blocking. Files of any kind (25 MB unless an admin changes it) are encrypted on the device and wait on the server for up to 30 days, with a quota per member. |
+| Private calls | Calls between two people with microphone, camera and screen, relayed by a server both use. The media is encrypted from device to device with keys the server never has; browsers that cannot do that cannot call. Servers that existed before an update relay files and calls only after an admin turns that on. |
 | Connection keep-alive | WebSocket ping/pong heartbeat that terminates stale connections. |
 
 ### 🚧 Partial / In-progress

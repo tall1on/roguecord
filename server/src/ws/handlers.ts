@@ -9,6 +9,7 @@ import { complaintHandlers } from './features/complaints';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { folderHandlers } from './features/folders';
+import { inboxSettingsHandlers } from './features/inboxSettings';
 import { inviteHandlers } from './features/invites';
 import { mentionHandlers } from './features/mentions';
 import { messageCleanupHandlers } from './features/messageCleanup';
@@ -55,6 +56,7 @@ const registry = createRegistry(
   messageCleanupHandlers,
   messageEditingHandlers,
   mentionHandlers,
+  inboxSettingsHandlers,
   inviteHandlers,
   messageHandlers,
   messagePinHandlers,

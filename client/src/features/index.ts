@@ -7,6 +7,8 @@ import { startMessages } from './messages'
 import { startModeration } from './moderation'
 import { startPermissions } from './permissions'
 import { startNotifications } from './notifications'
+import { startPrivateMessages } from './privateMessages'
+import { startPrivateCalls } from './privateCalls'
 import { startVoice } from './voice'
 
 let started = false
@@ -28,4 +30,6 @@ export const startFeatures = () => {
   startNotifications()
   startJoining()
   startKeybinds()
+  startPrivateMessages()
+  startPrivateCalls()
 }

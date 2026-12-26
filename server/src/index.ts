@@ -13,6 +13,7 @@ import {connectionManager} from './ws/connectionManager';
 import {handleMessage, handleClientDisconnect} from './ws/handlers';
 import {startAfkCheck} from './ws/features/voiceActivity';
 import {startTemporaryChannels} from './ws/features/voiceChannels';
+import {startInboxFiles} from './ws/inboxFiles';
 import { setAdminKeyEnabled } from './admin';
 import { startRssPolling } from './rssPolling';
 import { getServer, getServerStorageSettings, getUsersWithLegacyDataUrlAvatars, hasAdminUser, updateUserProfile } from './models';
@@ -715,6 +716,7 @@ async function startServer() {
         }
         startRssPolling();
         startAfkCheck();
+        startInboxFiles();
         startTemporaryChannels().catch((error) => console.error('Could not check temporary channels:', error));
         const adminKey = setAdminKeyEnabled(!(await hasAdminUser()));
         if (adminKey) {

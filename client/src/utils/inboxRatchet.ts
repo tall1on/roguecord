@@ -91,6 +91,13 @@ export async function openRatchet(id: string) {
 
   return {
     device, commit, load,
+    /** Everything with a name that starts like this. */
+    async list<T>(prefix: string): Promise<[string, T][]> {
+      const range = IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+      const store = db.transaction('ratchet').objectStore('ratchet');
+      const [names, values] = await Promise.all([request(store.getAllKeys(range)), request(store.getAll(range))]);
+      return Promise.all(names.map(async (name, index): Promise<[string, T]> => [String(name), await decrypt(key, String(name), values[index])]));
+    },
     close: () => db.close(),
     async history(legacy: (name: string, value: string) => Promise<unknown>) {
       const rows = await request(db.transaction('letters').objectStore('letters').getAll());

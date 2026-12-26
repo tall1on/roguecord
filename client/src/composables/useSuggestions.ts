@@ -8,7 +8,7 @@ import { mentionToken } from '../utils/mentions'
 const MAX_SUGGESTIONS = 8
 
 /** Completes members, roles, channels and emojis while somebody types in a channel. */
-export const useSuggestions = (channelId: () => string) => {
+export const useSuggestions = (channelId: () => string | undefined) => {
   const chat = useChatStore()
   const messageText = useMessageTextStore()
   const trigger = ref<SuggestionTrigger | null>(null)
@@ -17,7 +17,7 @@ export const useSuggestions = (channelId: () => string) => {
   /** Where a suggestion was picked or refused. It stays quiet there. */
   let quietAt = -1
 
-  const mayMentionAll = computed(() => chat.canInChannel(channelId(), 'mention_everyone'))
+  const mayMentionAll = computed(() => chat.canInChannel(channelId() ?? '', 'mention_everyone'))
   const people = computed((): SuggestionCandidate[] => {
     const labelOf = (kind: 'user' | 'role', id: string) => messageText.directory.labels.get(mentionToken(kind, id))
     return [
@@ -43,7 +43,7 @@ export const useSuggestions = (channelId: () => string) => {
   const suggestions = computed((): SuggestionCandidate[] => {
     if (!trigger.value) return []
     const { sign, query } = trigger.value
-    return sign === ':' ? emojis.value : rankSuggestions(sign === '@' ? people.value : channels.value, query, MAX_SUGGESTIONS)
+    return sign === ':' ? emojis.value : !channelId() ? [] : rankSuggestions(sign === '@' ? people.value : channels.value, query, MAX_SUGGESTIONS)
   })
   watch(() => suggestions.value.map(({ key }) => key).join(' '), () => { activeIndex.value = 0 })
 

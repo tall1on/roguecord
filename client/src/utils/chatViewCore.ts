@@ -1,8 +1,11 @@
 import type { MessageAttachment, MessageEmbed, MessageMentions, MessageReaction, PresenceStatus } from '../stores/chat'
+import { formatFileSize } from './fileSize'
 import { mentionsUser, type MentionNames } from './mentions'
 import { renderMessageHtml } from './messageHtml'
 import { toPlainText } from './messageText'
 import { isAdminRoleKey, isAllUsersRoleKey } from './serverPermissions'
+
+export { formatFileSize }
 
 export type FolderFileCategory = 'image' | 'video' | 'audio' | 'archive' | 'code' | 'text' | 'pdf' | 'generic'
 
@@ -56,17 +59,6 @@ export const getFolderFileIconClassForCategory = (category: FolderFileCategory):
 
 export const getFolderFileIconClass = (fileName: string): string => {
   return getFolderFileIconClassForCategory(getFolderFileCategory(fileName))
-}
-
-export const formatFileSize = (sizeBytes: number): string => {
-  if (!Number.isFinite(sizeBytes) || sizeBytes < 0) return '0 B'
-  if (sizeBytes < 1024) return `${sizeBytes} B`
-  const kb = sizeBytes / 1024
-  if (kb < 1024) return `${kb.toFixed(1)} KB`
-  const mb = kb / 1024
-  if (mb < 1024) return `${mb.toFixed(1)} MB`
-  const gb = mb / 1024
-  return `${gb.toFixed(1)} GB`
 }
 
 export const normalizeDisplayDate = (dateString: string): Date => {

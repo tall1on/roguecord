@@ -39,6 +39,7 @@ const SENTENCES: Record<string, string> = {
   'server.update': 'changed the server settings',
   'server.storage': 'changed the storage settings',
   'server.join_settings': 'changed who can join',
+  'server.inbox_settings': 'changed the settings for private messages',
   'invite.create': 'created an invite',
   'invite.revoke': 'revoked an invite',
   'invite.use': 'joined with an invite',

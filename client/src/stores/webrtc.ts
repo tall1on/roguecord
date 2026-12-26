@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref, shallowReactive, shallowRef, watch, watchEffect } from 'vue';
 import { createMediaPublication, type MediaSourceType } from '../utils/mediaPublication';
 import { Device } from 'mediasoup-client';
+import { inPrivateCall } from '../utils/privateCallState';
 import { useCallHostStore } from './callHost';
 import { applyVoiceFlags, withKnownUser, withKnownUsers } from './chat/callLists';
 import { onCallEvent } from './serverEvents';
@@ -1357,12 +1358,12 @@ export const useWebRtcStore = defineStore('webrtc', () => {
   function releaseKey() { talking.value = false; syncTransmission(); }
   /** The keys come from `features/keybinds.ts`. Returns whether the key means something right now. */
   function holdTalk(held: boolean) {
-    if (held && (!usesTalkKey.value || !activeVoiceChannelId.value || isMicSuppressed())) return false;
+    if (held && (!usesTalkKey.value || !(activeVoiceChannelId.value || inPrivateCall.value) || isMicSuppressed())) return false;
     if (talking.value !== held) { talking.value = held; syncTransmission(); }
     return true;
   }
   function holdMute(held: boolean) {
-    if (held && !activeVoiceChannelId.value) return false;
+    if (held && !activeVoiceChannelId.value && !inPrivateCall.value) return false;
     if (muteHeld.value !== held) { muteHeld.value = held; syncTransmission(); }
     return true;
   }
@@ -1453,18 +1454,10 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     capture = new AbortController();
     const { signal } = capture;
     try {
-      const { openMicrophone } = await import('../audio/AudioProcessingPipeline');
-      const open = (id: string) => openMicrophone(id, { ...voiceSettings.value }, inputVolume.value,
+      const { openChosenMicrophone } = await import('../audio/AudioProcessingPipeline');
+      const session = await openChosenMicrophone(selectedInputDeviceId.value, { ...voiceSettings.value }, inputVolume.value,
         value => { if (!signal.aborted) micMeter.value = value; },
         message => { if (!signal.aborted) micWarning.value = message; }, signal);
-      let session: Microphone;
-      try { session = await open(selectedInputDeviceId.value); }
-      catch (error) {
-        if (signal.aborted || !voiceSettings.value.fallback || selectedInputDeviceId.value === 'default' ||
-          !(error instanceof DOMException && ['OverconstrainedError', 'NotFoundError'].includes(error.name))) throw error;
-        micWarning.value = 'Selected microphone unavailable. Using the system default.';
-        session = await open('default');
-      }
       if (signal.aborted) return null;
       audioPipeline = session;
       session.update(voiceSettings.value, inputVolume.value);
@@ -3566,6 +3559,7 @@ export const useWebRtcStore = defineStore('webrtc', () => {
     recvTransport,
     micBitrate,
     usesTalkKey,
+    isTransmitting: computed(canTransmit),
     applyOutputSettingsToAudioElement,
     remoteStreams,
     userScreenStreams: listedStreams('screen'),

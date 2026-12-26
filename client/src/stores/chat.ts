@@ -142,7 +142,7 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const { prepareAuthentication, inboxKeys, ...identity } = useIdentityVault();
-  const inbox = useInbox(identity.identityInfo, inboxKeys, ws, () => useNotificationsStore().notifyPrivateMessage(), (event) => useOtherServersStore().receive(event));
+  const inbox = useInbox(identity.identityInfo, inboxKeys, ws, (letter) => useNotificationsStore().notifyPrivateMessage(letter), (event) => useOtherServersStore().receive(event));
   const pendingAuth = new WeakMap<WebSocket, Awaited<ReturnType<typeof prepareAuthentication>>>();
 
   const {
