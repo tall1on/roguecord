@@ -168,3 +168,20 @@ test('moves wait for running uploads and refuse new ones', async () => {
   await gate.withStorageWrite(async () => { order.push('after'); });
   assert.equal(order.length, 3);
 });
+
+test('pictures of events move as well', async () => {
+  const name = 'party.png';
+  files.ensureChannelFilesDir('event-images');
+  writeFileSync(files.resolveSafeStoredFilePath('event-images', name), 'picture');
+  await models.createEvent('party', 'uploader', {
+    name: 'Party', description: '', channel_id: null, location: 'Here', starts_at: Date.now() + 60_000, ends_at: null, time_zone: 'UTC', recurrence: null, reminder_minutes: null
+  }, { image_storage_provider: 'data_dir', image_storage_key: null, image_storage_name: name, image_mime_type: 'image/png' });
+  await move('s3', null, config);
+  const { image_storage_provider, image_storage_key } = (await models.getEvent('party'))!;
+  assert.deepEqual([image_storage_provider, image_storage_key], ['s3', `rc/channels/event-images/${name}`]);
+  assert.equal(objects.get(`/bucket/${image_storage_key}`)?.toString(), 'picture');
+  await move('data_dir', config, null);
+  assert.equal((await models.getEvent('party'))!.image_storage_provider, 'data_dir');
+  assert.equal(readFileSync(files.resolveSafeStoredFilePath('event-images', name), 'utf8'), 'picture');
+  await models.deleteEvent('party');
+});

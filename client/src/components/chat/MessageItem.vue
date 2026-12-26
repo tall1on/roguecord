@@ -33,6 +33,7 @@ const editedLabel = computed(() => {
   return `(edited ${sameDay ? '' : `${formatDateDivider(message.edited_at)}, `}${formatTime(message.edited_at, getHour12())})`
 })
 const blocks = computed(() => props.message ? getMessageBlocks(props.message) : [])
+const hasText = computed(() => props.entry.contentHtml !== null && !blocks.value.some((block) => block.replacesText?.(props.message!)))
 const originalId = computed(() => props.message?.reply_to_message?.id ?? null)
 
 const selection = computed(() => props.message && messageSelection.value?.channelId === props.message.channel_id ? messageSelection.value.ids : null)
@@ -117,7 +118,7 @@ watch(openedMenu, (menu) => {
         </span>
       </button>
       <MessageEditor v-if="editing" :message="message!" />
-      <MessageText v-else-if="entry.contentHtml !== null" class="message-text" :html="entry.contentHtml" />
+      <MessageText v-else-if="hasText" class="message-text" :html="entry.contentHtml!" />
       <MessageAttachments v-if="entry.attachments.length" :attachments="entry.attachments" />
       <MessageEmbeds v-if="entry.embeds.length" :embeds="entry.embeds" />
       <component :is="block.component" v-for="block in blocks" :key="block.id" :message="message!" />

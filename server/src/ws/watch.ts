@@ -189,6 +189,17 @@ function countMessage(message: NewMessage, access: AccessSnapshot) {
   if (targets.length) notify(targets, message, access).catch((error) => console.error('Could not announce a message to other apps:', error));
 }
 
+/** Tells apps that show another server about an event these members are interested in. */
+export function announceEvent(userIds: ReadonlySet<string>, event: { channel_id: string | null } & Record<string, unknown>) {
+  const now = Date.now();
+  const data = JSON.stringify({ type: 'dm:watch_event', payload: event });
+  for (const { userId, clients, settings, doNotDisturb, sent } of watchers.values()) {
+    if (!userIds.has(userId) || doNotDisturb || sent === null) continue;
+    const { muted, level } = resolveNotifications(settings, event.channel_id ?? '', now);
+    if (!muted && level !== 'none') for (const client of clients) send(client, data);
+  }
+}
+
 channelEvents.on(({ access, channelId, message: { type, payload } }) => {
   if (!watchers.size) return;
   if (type === 'new_message') countMessage(payload.message, access);

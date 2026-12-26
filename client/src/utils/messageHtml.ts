@@ -2,6 +2,7 @@ import type { MessageMentions } from '../stores/chat'
 import { escapeHtml } from './escapeHtml'
 import type { MentionNames } from './mentions'
 import { emojiLabel, mentionLabel, readMessageText, type TextNode } from './messageText'
+import { formatTimestamp } from './timestamps'
 
 type Context = { names: MentionNames; mentions: MessageMentions | null | undefined }
 
@@ -61,6 +62,8 @@ const renderNode = (node: TextNode, context: Context): string => {
         + `<pre><code${language ? ` data-lang="${language}"` : ''}>${escapeHtml(node.text)}</code></pre></div>`
     }
     case 'link': return renderLink(node, context)
+    // The hour format and what is relative to now come later, see `MessageText.vue`.
+    case 'time': return `<time class="msg-time" datetime="${new Date(node.at).toISOString()}" data-format="${node.format}">${escapeHtml(formatTimestamp(node.at, node.format))}</time>`
     case 'user': {
       const user = names.users.get(node.id)
       return renderPill(mentionLabel(node, names), user?.color, user && button('user', node.id))

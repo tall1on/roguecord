@@ -550,3 +550,61 @@ model message_stickers {
   message_id String @id
   sticker_id String
 }
+
+model polls {
+  message_id        String  @id
+  question          String
+  answers           String
+  multiple          Int     @default(0)
+  anonymous         Int     @default(0)
+  results           String  @default("always")
+  ends_at           BigInt?
+  ended_at          BigInt?
+  result_message_id String?
+
+  @@index([ended_at, ends_at], map: "idx_polls_ends")
+}
+
+model poll_votes {
+  message_id String
+  user_id    String
+  answer     Int
+
+  @@id([message_id, user_id, answer])
+  @@index([message_id, answer], map: "idx_poll_votes_answer")
+  @@index([user_id], map: "idx_poll_votes_user")
+}
+
+model events {
+  id                     String  @id
+  creator_id             String
+  name                   String
+  description            String  @default("")
+  channel_id             String?
+  location               String?
+  first_starts_at        BigInt
+  starts_at              BigInt
+  ends_at                BigInt?
+  time_zone              String
+  recurrence             String?
+  status                 String  @default("planned")
+  reminder_minutes       Int?
+  reminded_for           BigInt?
+  finished_at            BigInt?
+  image_storage_provider String?
+  image_storage_key      String?
+  image_storage_name     String?
+  image_mime_type        String?
+  created_at             BigInt
+
+  @@index([status, starts_at], map: "idx_events_status")
+  @@index([channel_id], map: "idx_events_channel")
+}
+
+model event_interests {
+  event_id String
+  user_id  String
+
+  @@id([event_id, user_id])
+  @@index([user_id], map: "idx_event_interests_user")
+}

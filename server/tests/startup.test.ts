@@ -30,6 +30,8 @@ test('startup waits for schema before listening and never logs GPS payloads', as
     './turnProbe': { probeTurnServerConfig: async () => {} },
     './ws/connectionManager': { connectionManager: { addClient: (ws: EventEmitter) => ({ ws, userId: 'user', isAlive: true }) } },
     './ws/handlers': { handleMessage: async (_client: unknown, message: string) => { handled = message; } },
+    './ws/features/events': { startEvents: async () => {} },
+    './ws/features/polls': { startPolls: async () => {} },
     './ws/features/voiceActivity': { startAfkCheck: () => {} },
     './ws/features/voiceChannels': { startTemporaryChannels: async () => {} },
     './admin': {},

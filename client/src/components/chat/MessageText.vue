@@ -1,10 +1,16 @@
 <script setup lang="ts">
 import { defineAsyncComponent, ref, watch } from 'vue'
 import { useChatStore } from '../../stores/chat'
+import { useEventsStore } from '../../stores/events'
 import { openDialog } from '../../ui/dialogs'
+import { openEvents } from '../../ui/eventDialogs'
 import { openMenu } from '../../ui/menus'
 import { highlightCodeInWorker } from '../../utils/chatViewWorkerClient'
+import { readEventLink } from '../../utils/events'
 import { isTrustedLinkHost } from '../../utils/linkTrust'
+import { useNow } from '../../composables/useNow'
+import { getHour12 } from '../../utils/timeFormat'
+import { formatTimestamp, type TimeFormat } from '../../utils/timestamps'
 import './messageText.css'
 
 // The HTML comes from `renderMessageHtml`. What can be clicked in it is handled here, for the whole text.
@@ -12,6 +18,7 @@ const props = defineProps<{ html: string }>()
 
 const ExternalLinkDialog = defineAsyncComponent(() => import('../dialogs/ExternalLinkDialog.vue'))
 const chatStore = useChatStore()
+const events = useEventsStore()
 const root = ref<HTMLElement | null>(null)
 
 /** The text of an element, with the emojis that became pictures. */
@@ -71,6 +78,12 @@ const onClick = (event: MouseEvent) => {
     return
   }
   if (event.button !== 0) return
+  const eventId = readEventLink(target.closest<HTMLAnchorElement>('a[href]')?.href ?? '')
+  if (eventId && events.events.has(eventId)) {
+    event.preventDefault()
+    openEvents(eventId)
+    return
+  }
   const element = target.closest<HTMLElement>('[data-copy], [data-user], [data-channel]')
   if (!element) return
   if (element.dataset.user) openMember(event, element.dataset.user)
@@ -97,6 +110,17 @@ watch([root, () => props.html], () => {
     highlightCodeInWorker(readText(code), code.dataset.lang!)
       .then((html) => { if (html !== null && code.isConnected) code.innerHTML = html })
       .catch(() => {})
+  }
+}, { flush: 'post' })
+
+const isRelative = () => props.html.includes('data-format="R"')
+const now = useNow(isRelative)
+watch([root, () => props.html, () => isRelative() && now.value, getHour12], () => {
+  for (const time of root.value?.querySelectorAll<HTMLTimeElement>('time[data-format]') ?? []) {
+    const at = Date.parse(time.dateTime)
+    const text = formatTimestamp(at, time.dataset.format as TimeFormat, getHour12(), now.value)
+    if (time.textContent !== text) time.textContent = text
+    time.title = formatTimestamp(at, 'F', getHour12())
   }
 }, { flush: 'post' })
 </script>

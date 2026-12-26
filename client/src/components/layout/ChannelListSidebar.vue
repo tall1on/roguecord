@@ -18,6 +18,7 @@ import {
 import { computeChannelListViewInWorker, isChannelListWorkerAvailable } from '../../utils/channelListWorkerClient'
 import { openCreateChannel } from '../../ui/channelDialogs'
 import ChannelListItem from './sidebar/ChannelListItem.vue'
+import EventsButton from '../events/EventsButton.vue'
 import UserPanel from './sidebar/UserPanel.vue'
 import VoiceConnectionPanel from './sidebar/VoiceConnectionPanel.vue'
 
@@ -496,6 +497,7 @@ onUnmounted(() => {
       </header>
 
       <div class="channel-scroll min-h-0 flex-1 overflow-auto p-3 space-y-1 custom-scrollbar" @contextmenu="openMenu($event, 'channelList', {})">
+        <EventsButton />
         <div
           v-for="category in channelListView.categories"
           :key="category.id"

@@ -11,6 +11,8 @@ import {getClientIceConfig} from './turn';
 import {probeTurnServerConfig} from './turnProbe';
 import {connectionManager} from './ws/connectionManager';
 import {handleMessage, handleClientDisconnect} from './ws/handlers';
+import {startEvents} from './ws/features/events';
+import {startPolls} from './ws/features/polls';
 import {startAfkCheck} from './ws/features/voiceActivity';
 import {startTemporaryChannels} from './ws/features/voiceChannels';
 import { setAdminKeyEnabled } from './admin';
@@ -718,6 +720,8 @@ async function startServer() {
         }
         startRssPolling();
         startAfkCheck();
+        startPolls().catch((error) => console.error('Could not start the polls:', error));
+        startEvents().catch((error) => console.error('Could not start the events:', error));
         startTemporaryChannels().catch((error) => console.error('Could not check temporary channels:', error));
         const adminKey = setAdminKeyEnabled(!(await hasAdminUser()));
         if (adminKey) {

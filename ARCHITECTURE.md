@@ -39,14 +39,15 @@ client/src/
 3. Rights: check them in the handler with `requireServerPermission` or `requireChannelPermission`. Never trust the client.
 4. Sending: `broadcastToChannel` for everything that belongs to a channel, so that nobody hears of channels they cannot see. `connectionManager.broadcastToAuthenticated` is only for what every member may know.
 5. Messages in channels: `createMessage` and then `publishMessage` from `ws/shared/publish.ts` post one, `publishMessageUpdate` sends it again. `addMessageExtra(field, load)` puts something of a feature (a poll, say) into every message clients get, live and in the history. `addMessageFilter` can refuse a text; whatever posts or edits for a member asks `filterMessage` first. The `channelEvents` signal in `ws/shared/channelAccess.ts` hears everything that is sent to a channel.
-6. Tests: `tests/harness.ts` starts a real server with an empty database.
+6. At a certain time: `createSchedule` from `schedule.ts` runs what is due in the database, also what was missed while the server was off (polls, events). `createCombiner` from `ws/shared/combine.ts` puts many quick changes into one message.
+7. Tests: `tests/harness.ts` starts a real server with an empty database.
 
 **Client**
 1. `onServerEvent(type, handler)` from `stores/serverEvents.ts` receives server messages in a store of its own; `onServerReset` clears that store when the app leaves the server. `chatStore.request(type, payload, matcher)` waits for an answer and rejects with the error of the server.
 2. `features/<name>.ts` exports a start function, called from `features/index.ts`. It adds menu entries with `addMenuSection(kind, …)`.
 3. Dialogs: a component with `DialogFrame`, opened with `openDialog(component, props)`. Settings pages: one entry in `userSections.ts`, `serverSections.ts` or, for the window that edits a channel or category, `channelSections.ts`.
 4. Show only what is allowed: `chatStore.canInChannel(channelId, permission)`, `chatStore.canInCategory(categoryId, permission)`, `chatStore.currentUserHasPermission(permission)`.
-5. In a message: `addMessageBlock` from `ui/messageBlocks.ts` shows a component under its text, `addHeaderAction` a button above the messages. `addMenuSection('composer', …)` adds to the menu of the + next to the message field.
+5. In a message: `addMessageBlock` from `ui/messageBlocks.ts` shows a component under its text (or instead of it, with `replacesText`), `addHeaderAction` a button above the messages. `addMenuSection('composer', …)` adds to the menu of the + next to the message field.
 6. Load pages and dialogs with a dynamic `import()`, and move heavy calculations to a worker.
 
 ### Several servers at once

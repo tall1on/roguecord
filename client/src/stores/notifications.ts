@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
+import { notify } from '../ui/notices'
 import { notificationPrivacy, showDesktopNotification } from '../utils/desktopNotifications'
 import {
   isMuted, nextUnmute, resolveNotifications, wantsNotification, type NotificationLevel, type NotificationSetting
@@ -103,6 +104,29 @@ export const useNotificationsStore = defineStore('notifications', () => {
     })
   }
 
+  /** Events in a channel follow its settings, all others those of the server. */
+  const wantsEvents = (channelId: string | null) => {
+    readClock()
+    const { muted, level } = resolveNotifications(settings.value, channelId ?? '', now.value)
+    return !doNotDisturb() && !muted && level !== 'none'
+  }
+
+  /** About an event that the member is interested in. With `channelId` they can join right away. */
+  const notifyEvent = (
+    { text, serverName, tag, address, eventId, channelId }: { text: string; serverName?: string; tag: string; address: string; eventId: string; channelId: string | null }
+  ) => {
+    if (!webrtc.isDeafened) playSound('message')
+    const join = () => openChannel(channelId!, address)
+    const showDetails = async () => (await import('../ui/eventDialogs')).openEventOn(address, eventId)
+    notify(serverName ? `${text} (${serverName})` : text, channelId ? { label: 'Join', run: join } : { label: 'Show', run: showDetails })
+    const server = serverName ?? chat.server?.title ?? 'Roguecord'
+    showDesktopNotification({
+      ...(notificationPrivacy.value === 'nothing' ? { title: 'An event', body: server } : { title: text, body: server }),
+      tag,
+      onOpen: channelId ? join : showDetails
+    })
+  }
+
   /** The member can be on another server by the time they click. */
   const openChannel = async (channelId: string, address: string | undefined) => (await loadNavigation()).goToChannelOn(address, channelId)
 
@@ -114,6 +138,6 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   return {
     settings, available, isServerMuted, mutedChannelIds, unreadChannelIds,
-    get, isChannelMuted, change, markRead, notifyMessage, notifyElsewhere, notifyPrivateMessage
+    get, isChannelMuted, change, markRead, notifyMessage, notifyElsewhere, notifyPrivateMessage, wantsEvents, notifyEvent
   }
 })

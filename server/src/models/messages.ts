@@ -118,8 +118,7 @@ const enrichMessagesWithReactions = async <T extends { id: string }>(messages: T
   }));
 };
 
-export const createMessage = async (channel_id: string, user_id: string, content: string, replyToMessageId: string | null = null): Promise<Message> => {
-  const id = crypto.randomUUID();
+export const createMessage = async (channel_id: string, user_id: string, content: string, replyToMessageId: string | null = null, id: string = crypto.randomUUID()): Promise<Message> => {
   await dbRun('INSERT INTO messages (id, channel_id, user_id, content, reply_to_message_id) VALUES (?, ?, ?, ?, ?)', [id, channel_id, user_id, content, replyToMessageId]);
   const message = (await dbGet<Omit<Message, 'reactions'>>('SELECT * FROM messages WHERE id = ?', [id]))!;
   return {

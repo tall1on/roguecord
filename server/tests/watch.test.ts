@@ -143,3 +143,35 @@ test('members whose app watches are online, and removed ones stop watching', asy
   assert.ok(!app.connectionManager.isUserOnline(reader.id));
   assert.equal((await app.models.getPendingModerationActions(reader.id)).length, 1, 'they learn why when they come back');
 });
+
+test('an app hears about events its member is interested in on a server it does not have open', async () => {
+  const { startEvents } = require('../src/ws/features/events') as typeof import('../src/ws/features/events');
+  const channel = await app.channel('voice');
+  const [admin, fan, stranger] = [await app.member('host'), await enrolled('fan'), await enrolled('stranger')];
+  await app.makeAdmin(admin.id);
+  const [watcher, other] = [await fan.watch(), await stranger.watch()];
+  const create = async (name: string) => {
+    await admin.send('create_event', { name, channel_id: channel.id, starts_at: Date.now() + 3_600_000, time_zone: 'UTC' });
+    const id = admin.last('event_saved').event_id as string;
+    await fan.send('set_event_interest', { event_id: id, interested: true });
+    return id;
+  };
+  const start = async (id: string) => {
+    await app.database.prisma.events.update({ where: { id }, data: { starts_at: Date.now() - 1000 } });
+    await startEvents();
+  };
+  const id = await create('Party');
+  await settle();
+  await start(id);
+  const { starts_at, ...event } = watcher.last('dm:watch_event');
+  assert.deepEqual(event, { kind: 'start', id, name: 'Party', channel_id: channel.id, channel: channel.name, location: null });
+  assert.ok(starts_at < Date.now());
+  assert.equal(other.last('dm:watch_event'), undefined);
+
+  await fan.send('set_notification_settings', { channel_id: null, mute_for: 3600 });
+  const quiet = await create('Quiet party');
+  await settle();
+  watcher.clear();
+  await start(quiet);
+  assert.equal(watcher.last('dm:watch_event'), undefined, 'not from a muted server');
+});

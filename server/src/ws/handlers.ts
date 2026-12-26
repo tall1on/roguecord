@@ -9,6 +9,7 @@ import { complaintHandlers } from './features/complaints';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
 import { expressionHandlers } from './features/expressions';
+import { eventHandlers } from './features/events';
 import { folderHandlers } from './features/folders';
 import { inviteHandlers } from './features/invites';
 import { mentionHandlers } from './features/mentions';
@@ -23,6 +24,7 @@ import { nicknameHandlers } from './features/nicknames';
 import { notificationHandlers } from './features/notifications';
 import { overrideHandlers } from './features/overrides';
 import { permissionInsightHandlers } from './features/permissionInsight';
+import { pollHandlers } from './features/polls';
 import { privilegeKeyHandlers } from './features/privilegeKeys';
 import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
@@ -54,6 +56,7 @@ const registry = createRegistry(
   driveHandlers,
   driveRecordingHandlers,
   expressionHandlers,
+  eventHandlers,
   folderHandlers,
   messageCleanupHandlers,
   messageEditingHandlers,
@@ -64,6 +67,7 @@ const registry = createRegistry(
   messageSearchHandlers,
   moderationHandlers,
   notificationHandlers,
+  pollHandlers,
   privilegeKeyHandlers,
   moderationSyncHandlers,
   nicknameHandlers,

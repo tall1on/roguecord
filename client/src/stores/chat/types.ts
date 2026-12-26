@@ -1,3 +1,4 @@
+import type { Poll } from '../../utils/polls';
 import type { ServerPermission } from '../../utils/serverPermissions';
 
 /** What a part of the store does with messages from the server, by message type. */
@@ -109,6 +110,7 @@ export interface Message {
   mentions?: MessageMentions;
   /** Set if the message is a sticker. The name is the one it had when it was sent. */
   sticker?: { id: string; name: string } | null;
+  poll?: Poll;
 }
 
 export interface MessageMentions {

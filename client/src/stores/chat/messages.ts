@@ -388,6 +388,17 @@ export const useMessages = ({
     message_pin_updated: ({ channel_id, message_id, pinned_at, pinned_by }: any) => {
       changeMessages(channel_id, (message) => message.id === message_id ? { ...message, pinned_at, pinned_by } : message);
     },
+    poll_updated: ({ channel_id, message_id, poll }: any) => {
+      changeMessages(channel_id, (message) => message.id === message_id ? { ...message, poll } : message);
+    },
+    /** The answer to an own vote has the newest numbers. Those that not everybody may see are kept in the poll store. */
+    poll_votes: ({ channel_id, polls }: any) => {
+      const newest = new Map<string, any>(polls.map((entry: any) => [entry.message_id, entry]));
+      changeMessages(channel_id, (message) => {
+        const entry = newest.get(message.id);
+        return entry && message.poll ? { ...message, poll: { ...message.poll, voters: entry.voters, counts: message.poll.counts && entry.counts } } : message;
+      });
+    },
     message_reactions_updated: (payload: any, normalized: boolean) => {
       const reactions = normalized && Array.isArray(payload.reactions)
         ? payload.reactions as MessageReaction[]

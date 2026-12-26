@@ -36,6 +36,7 @@ const definitions = {
   manage_nicknames: { category: 'moderation', label: 'Manage nicknames', description: 'Change the nicknames of lower members.' },
   view_member_ips: { category: 'moderation', label: 'View IP addresses', description: 'See the last IP address of members.' },
   manage_messages: { category: 'moderation', channel: true, label: 'Manage messages', description: 'Delete and pin messages posted by other users while preserving self-delete for everyone.' },
+  manage_events: { category: 'moderation', label: 'Manage events', description: 'Create events, and change, end or cancel those of lower members.' },
 
   view_channel: { category: 'content', channel: true, everyone: true, label: 'View channels', description: 'See the channel and everything in it. Without it, the channel does not exist for them.' },
   manage_channels: { category: 'content', channel: true, label: 'Manage channels', description: 'Create, edit, delete, and reorder channels and categories, and edit their permissions.' },
@@ -45,11 +46,13 @@ const definitions = {
   embed_links: { category: 'content', channel: true, everyone: true, label: 'Embed links', description: 'Links they send show a preview.' },
   add_reactions: { category: 'content', channel: true, everyone: true, label: 'Add reactions', description: 'React to messages.' },
   mention_everyone: { category: 'content', channel: true, label: 'Mention everyone and roles', description: 'Notify everybody with @everyone or @here, or all members of a role.' },
+  create_polls: { category: 'content', channel: true, everyone: true, label: 'Create polls', description: 'Ask everybody in a text channel to vote.' },
   bypass_slowmode: { category: 'content', channel: true, label: 'Bypass slowmode', description: 'Write without waiting in channels with slowmode.' },
   send_rss_messages: { category: 'content', channel: true, label: 'Send RSS-channel messages', description: 'Post manually in RSS channels, which are otherwise read-only.' },
   manage_folder_files: { category: 'content', channel: true, label: 'Manage folder files', description: 'Upload and delete files in folder channels.' },
   create_invites: { category: 'content', everyone: true, label: 'Create invites', description: 'Invite other people to this server.' },
   change_nickname: { category: 'content', everyone: true, label: 'Change own nickname', description: 'Choose a nickname for this server.' },
+  create_events: { category: 'content', label: 'Create events', description: 'Plan events, and change and cancel their own.' },
 
   connect: { category: 'voice', channel: true, everyone: true, label: 'Connect', description: 'Join voice and drive channels.' },
   speak: { category: 'voice', channel: true, everyone: true, label: 'Speak', description: 'Talk in voice and drive channels.' },
