@@ -18,6 +18,7 @@ import {startPolls} from './ws/features/polls';
 import {startAfkCheck} from './ws/features/voiceActivity';
 import {startAutoArchive} from './ws/features/threads';
 import {startTemporaryChannels} from './ws/features/voiceChannels';
+import {startInboxFiles} from './ws/inboxFiles';
 import { setAdminKeyEnabled } from './admin';
 import { startRssPolling } from './rssPolling';
 import { getServer, getServerStorageSettings, getUsersWithLegacyDataUrlAvatars, hasAdminUser, updateUserProfile } from './models';
@@ -734,6 +735,7 @@ async function startServer() {
         startPolls().catch((error) => console.error('Could not start the polls:', error));
         startEvents().catch((error) => console.error('Could not start the events:', error));
         startAutoArchive();
+        startInboxFiles();
         startTemporaryChannels().catch((error) => console.error('Could not check temporary channels:', error));
         const adminKey = setAdminKeyEnabled(!(await hasAdminUser()));
         if (adminKey) {

@@ -11,6 +11,8 @@ export function signal<T>() {
 
 /** The read channels, notification settings or presence of a member, by id. */
 export const memberStateChanged = signal<string>();
+/** What the server relays for private messages. */
+export const inboxSettingsChanged = signal<void>();
 /** The name or icon of the server. */
 export const serverLookChanged = signal<void>();
 /** Members started or stopped to follow a thread. */

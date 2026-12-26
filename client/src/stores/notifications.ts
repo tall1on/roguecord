@@ -8,6 +8,7 @@ import {
 } from '../utils/notificationRules'
 import { nameWithBadge } from '../utils/messageOrigins'
 import { storedRef } from '../utils/preferences'
+import { threadKey, type Letter } from '../utils/inboxTypes'
 import { playSound } from '../utils/sounds'
 import { useChatStore, type Message } from './chat'
 import { useMessageTextStore } from './messageText'
@@ -137,14 +138,28 @@ export const useNotificationsStore = defineStore('notifications', () => {
   /** The member can be on another server by the time they click. */
   const openChannel = async (channelId: string, address: string | undefined) => (await loadNavigation()).goToChannelOn(address, channelId)
 
-  const notifyPrivateMessage = () => {
+  /** Something new in a private conversation. The text itself never leaves the app. */
+  const notifyPrivate = (event: string, letter: Letter, hint = 'Open Roguecord to read it.') => {
     if (doNotDisturb()) return
-    if (!webrtc.isDeafened) playSound('privateMessage')
-    showDesktopNotification({ title: 'New private message', body: 'Open Roguecord to read it.', tag: 'private', onOpen: async () => (await loadNavigation()).goToPrivateMessages() })
+    const thread = threadKey(letter.members)
+    const reading = chat.inbox.readThread === thread && document.hasFocus()
+    if (!webrtc.isDeafened && (!reading || soundWhileReading.value)) playSound('privateMessage')
+    if (reading) return
+    const name = chat.inbox.contacts.find(({ id }) => id === letter.sender)?.name ?? letter.names[letter.sender]
+    showDesktopNotification({
+      title: name && notificationPrivacy.value !== 'nothing' ? `${event} from ${name}` : event,
+      body: hint,
+      tag: `private:${thread}`,
+      onOpen: async () => (await loadNavigation()).goToConversation(thread)
+    })
+  }
+  const notifyPrivateMessage = (letter: Letter) => {
+    // Calls ring instead.
+    if (!letter.call) notifyPrivate('New private message', letter)
   }
 
   return {
     settings, available, isServerMuted, mutedChannelIds, unreadChannelIds,
-    get, isChannelMuted, change, markRead, notifyMessage, notifyElsewhere, notifyPrivateMessage, wantsEvents, notifyEvent
+    get, isChannelMuted, change, markRead, notifyMessage, notifyElsewhere, notifyPrivate, notifyPrivateMessage, wantsEvents, notifyEvent, doNotDisturb
   }
 })

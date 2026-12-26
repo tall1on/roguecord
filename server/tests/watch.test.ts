@@ -104,7 +104,7 @@ test('deleting what was unread, and a new name, reach the app', async () => {
   await app.makeAdmin(admin.id);
   const watcher = await reader.watch();
   await admin.send('send_message', { channel_id: channel.id, content: `<@${reader.id}>` });
-  await until(() => watcher.last('dm:watch_state')?.mentions === 1);
+  await until(() => watcher.last('dm:watch_message'));
   assert.equal(watcher.last('dm:watch_state').mentions, 1);
   await admin.send('delete_message', { channel_id: channel.id, message_id: watcher.last('dm:watch_message').id });
   await until(() => !watcher.last('dm:watch_state').unread);

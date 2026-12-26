@@ -60,6 +60,12 @@ export const goToCall = () => {
 export const goToPrivateMessages = (fingerprint?: string) => {
   const chat = useChatStore()
   const me = chat.identityInfo?.fingerprint
-  if (fingerprint && me) chat.inbox.activeThread = [me, fingerprint].sort().join(':')
-  void router.push({ name: 'messages', hash: fingerprint ? openHash() : '' })
+  if (fingerprint && me) goToConversation([me, fingerprint].sort().join(':'))
+  else void router.push({ name: 'messages' })
+}
+
+/** Opens a private conversation by the fingerprints of everybody in it. */
+export const goToConversation = (thread: string) => {
+  useChatStore().inbox.activeThread = thread
+  void router.push({ name: 'messages', hash: openHash() })
 }

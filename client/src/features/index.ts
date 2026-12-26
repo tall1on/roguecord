@@ -14,6 +14,8 @@ import { startPermissions } from './permissions'
 import { startPolls } from './polls'
 import { startNotifications } from './notifications'
 import { startThreads } from './threads'
+import { startPrivateMessages } from './privateMessages'
+import { startPrivateCalls } from './privateCalls'
 import { startVoice } from './voice'
 
 let started = false
@@ -42,4 +44,6 @@ export const startFeatures = () => {
   startAutomod()
   startCommunity()
   startThreads()
+  startPrivateMessages()
+  startPrivateCalls()
 }

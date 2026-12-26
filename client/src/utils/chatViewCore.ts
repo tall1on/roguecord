@@ -1,4 +1,5 @@
 import type { Message, MessageAttachment, MessageEmbed, MessageMentions, MessageReaction, PresenceStatus, RichEmbed } from '../stores/chat'
+import { formatFileSize } from './fileSize'
 import { mentionsUser, type MentionNames } from './mentions'
 import { renderMessageHtml } from './messageHtml'
 import { getAuthorBadge, type AuthorBadge } from './messageOrigins'
@@ -8,21 +9,11 @@ import { toPlainText } from './messageText'
 import { isAdminRoleKey, isAllUsersRoleKey } from './serverPermissions'
 
 export * from './fileCategories'
+export { formatFileSize }
 
 const INLINE_IMAGE_EXTENSIONS = ['apng', 'avif', 'bmp', 'gif', 'ico', 'cur', 'jpg', 'jpeg', 'jfif', 'pjpeg', 'pjp', 'png', 'webp']
 const INLINE_VIDEO_EXTENSIONS = ['mp4', 'webm', 'ogv', 'mov']
 const INLINE_AUDIO_EXTENSIONS = ['mp3', 'm4a', 'ogg', 'oga', 'wav', 'weba', 'flac', 'aac']
-
-export const formatFileSize = (sizeBytes: number): string => {
-  if (!Number.isFinite(sizeBytes) || sizeBytes < 0) return '0 B'
-  if (sizeBytes < 1024) return `${sizeBytes} B`
-  const kb = sizeBytes / 1024
-  if (kb < 1024) return `${kb.toFixed(1)} KB`
-  const mb = kb / 1024
-  if (mb < 1024) return `${mb.toFixed(1)} MB`
-  const gb = mb / 1024
-  return `${gb.toFixed(1)} GB`
-}
 
 export const normalizeDisplayDate = (dateString: string): Date => {
   const normalizedDateString = /(?:[zZ]|[+-]\d{2}:\d{2})$/.test(dateString)

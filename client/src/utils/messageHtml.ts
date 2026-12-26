@@ -96,12 +96,18 @@ const render = (nodes: readonly TextNode[], context: Context): string => {
   return html
 }
 
+const renderWhole = (nodes: readonly TextNode[], context: Context): string => {
+  const html = render(nodes, context)
+  return isOnlyEmoji(nodes, context.names) ? `<span class="msg-large">${html}</span>` : html
+}
+
 /**
  * The markup of a message as HTML. Everything in it that comes from people went through `escapeHtml`, and every tag and
  * attribute is written here.
  */
-export const renderMessageHtml = (content: string, names: MentionNames, mentions?: MessageMentions | null): string => {
-  const nodes = readMessageText(content)
-  const html = render(nodes, { names, mentions })
-  return isOnlyEmoji(nodes, names) ? `<span class="msg-large">${html}</span>` : html
-}
+export const renderMessageHtml = (content: string, names: MentionNames, mentions?: MessageMentions | null): string =>
+  renderWhole(readMessageText(content), { names, mentions })
+
+/** Text that was read before, for places without members and channels to mention. */
+export const renderNodes = (nodes: readonly TextNode[]): string =>
+  renderWhole(nodes, { names: { users: new Map(), roles: new Map(), channels: new Map() }, mentions: null })

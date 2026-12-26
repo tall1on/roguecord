@@ -14,8 +14,8 @@ import SuggestionList from './SuggestionList.vue'
  */
 defineOptions({ inheritAttrs: false })
 const text = defineModel<string>({ required: true })
-const props = defineProps<{ channelId: string; label: string; placeholder?: string; disabled?: boolean; commands?: boolean }>()
-/** `cancel` is Escape without anything to close first. */
+const props = defineProps<{ channelId?: string; label: string; placeholder?: string; disabled?: boolean; commands?: boolean }>()
+/** Without a channel there is nobody to mention, only emojis. `cancel` is Escape without anything to close first. */
 const emit = defineEmits<{ submit: []; cancel: [] }>()
 
 const isTouchPhone = useTouchPhone()
@@ -87,7 +87,7 @@ const completeEmoji = async (value: string, cursor: number) => {
   if (!match) return
   const name = match[1]!
   // Those of the server keep their name in the text.
-  if (expressions.emojisByName.has(name.toLowerCase())) return
+  if (props.channelId && expressions.emojisByName.has(name.toLowerCase())) return
   const [found] = await searchEmojis(name, 1).catch(() => [])
   const start = cursor - name.length - 2
   if (found?.names[0] !== name.toLowerCase() || field.value?.value !== value || field.value.selectionStart !== cursor) return

@@ -11,6 +11,7 @@ export * from './messagePins';
 export * from './memberSteps';
 export * from './mentions';
 export * from './invites';
+export * from './inboxSettings';
 export * from './joinSettings';
 export * from './messages';
 export * from './messageSearch';

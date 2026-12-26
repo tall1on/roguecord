@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
+import KeptFilesSetting from './KeptFilesSetting.vue'
 import EmojiPickerPanel, { preloadEmojiPicker } from '../../common/EmojiPickerPanel.vue'
 import { useChatStore } from '../../../stores/chat'
 import { autoConnectLastServer } from '../../../utils/preferences'
@@ -260,6 +261,8 @@ onBeforeUnmount(() => {
         <input type="checkbox" :checked="autostart" class="size-4 accent-indigo-500" @change="changeAutostart" />
       </label>
     </div>
+
+    <KeptFilesSetting />
 
     <div class="bg-zinc-900 border border-white/5 rounded-xl p-5 shadow-xs space-y-4">
       <div>

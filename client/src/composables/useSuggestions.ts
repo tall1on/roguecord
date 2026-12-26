@@ -10,8 +10,8 @@ import { findCommandTrigger, toCommandCandidates } from '../utils/slashCommands'
 
 const MAX_SUGGESTIONS = 8
 
-/** Completes members, roles, channels, emojis and, where they can be used, commands while somebody types in a channel. */
-export const useSuggestions = (channelId: () => string, withCommands: () => boolean = () => false) => {
+/** Completes members, roles, channels, emojis and, where they can be used, commands while somebody types in a channel. Without one, only emojis that everybody has. */
+export const useSuggestions = (channelId: () => string | undefined, withCommands: () => boolean = () => false) => {
   const chat = useChatStore()
   const messageText = useMessageTextStore()
   const expressions = useExpressionsStore()
@@ -22,7 +22,7 @@ export const useSuggestions = (channelId: () => string, withCommands: () => bool
   /** Where a suggestion was picked or refused. It stays quiet there. */
   let quietAt = -1
 
-  const mayMentionAll = computed(() => chat.canInChannel(channelId(), 'mention_everyone'))
+  const mayMentionAll = computed(() => chat.canInChannel(channelId() ?? '', 'mention_everyone'))
   const people = computed((): SuggestionCandidate[] => {
     const labelOf = (kind: 'user' | 'role', id: string) => messageText.directory.labels.get(mentionToken(kind, id))
     return [
@@ -49,18 +49,18 @@ export const useSuggestions = (channelId: () => string, withCommands: () => bool
 
   const customEmojis = computed((): SuggestionCandidate[] => expressions.emojis.map(({ id, name, url }) =>
     ({ key: id, name, insert: `:${name}:`, detail: 'This server', imageUrl: url, kind: 'emoji' })))
-  const commands = computed(() => toCommandCandidates(slashCommands.commandsOf(channelId()),
+  const commands = computed(() => toCommandCandidates(slashCommands.commandsOf(channelId() ?? ''),
     (id) => chat.users.find((user) => user.id === id)?.username ?? 'Bot',
-    (command) => { slashCommands.draft = { channelId: channelId(), command } }))
+    (command) => { slashCommands.draft = { channelId: channelId() ?? '', command } }))
 
   const suggestions = computed((): SuggestionCandidate[] => {
     if (!trigger.value) return []
     const { sign, query } = trigger.value
     if (sign === ':') {
-      const custom = rankSuggestions(customEmojis.value, query, MAX_SUGGESTIONS).map((entry) => ({ ...entry, name: entry.insert }))
+      const custom = !channelId() ? [] : rankSuggestions(customEmojis.value, query, MAX_SUGGESTIONS).map((entry) => ({ ...entry, name: entry.insert }))
       return [...custom, ...emojis.value].slice(0, MAX_SUGGESTIONS)
     }
-    return rankSuggestions(sign === '@' ? people.value : sign === '/' ? commands.value : channels.value, query, MAX_SUGGESTIONS)
+    return !channelId() ? [] : rankSuggestions(sign === '@' ? people.value : sign === '/' ? commands.value : channels.value, query, MAX_SUGGESTIONS)
   })
   watch(() => suggestions.value.map(({ key }) => key).join(' '), () => { activeIndex.value = 0 })
 
@@ -77,7 +77,7 @@ export const useSuggestions = (channelId: () => string, withCommands: () => bool
     if (next?.start !== quietAt) quietAt = -1
     const wasCommand = trigger.value?.sign === '/'
     trigger.value = next && next.start !== quietAt ? next : null
-    if (trigger.value?.sign === '/' && !wasCommand) slashCommands.load(channelId())
+    if (trigger.value?.sign === '/' && !wasCommand) slashCommands.load(channelId() ?? '')
     if (trigger.value?.sign === ':') void loadEmojis(trigger.value)
     else emojis.value = []
   }

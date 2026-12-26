@@ -1,5 +1,6 @@
 import { shallowRef, type Component } from 'vue'
 import type { Channel, Message, User } from '../stores/chat'
+import type { Letter } from '../utils/inboxTypes'
 
 /** What a context menu was opened on. */
 export type MenuTargets = {
@@ -11,6 +12,8 @@ export type MenuTargets = {
   /** The empty space of the channel list. */
   channelList: Record<string, never>
   message: { message: Message }
+  /** A private message. */
+  letter: { letter: Letter }
   /** The + next to the message field. */
   composer: { channel: Channel }
 }

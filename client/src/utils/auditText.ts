@@ -55,6 +55,7 @@ const SENTENCES: Record<string, string> = {
   'community.ask_again': 'asked everybody to accept the rules again',
   'community.questions': 'changed the questions for new members',
   'community.welcome': 'changed the welcome of new members',
+  'server.inbox_settings': 'changed the settings for private messages',
   'invite.create': 'created an invite',
   'invite.revoke': 'revoked an invite',
   'invite.use': 'joined with an invite',
