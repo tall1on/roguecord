@@ -6,17 +6,20 @@ import {
   type ChatViewMembersInput,
   type ChatViewMessagesInput
 } from '../utils/chatViewCore'
+import { createCalendarFile, type CalendarEvent } from '../utils/calendarFile'
 import { highlightCode } from '../utils/highlightCode'
 
 export type ChatViewWorkerInboundMessage =
   | { type: 'messages'; requestId: number; input: ChatViewMessagesInput }
   | { type: 'members'; requestId: number; input: ChatViewMembersInput }
   | { type: 'highlight'; requestId: number; text: string; language: string }
+  | { type: 'calendar'; requestId: number; event: CalendarEvent }
 
 export type ChatViewWorkerResult =
   | { kind: 'messages'; entries: ChatViewEntry[] }
   | { kind: 'members'; view: ChatViewMemberListView }
   | { kind: 'highlight'; html: string | null }
+  | { kind: 'calendar'; text: string }
 
 export type ChatViewWorkerOutboundMessage =
   | { type: 'result'; requestId: number; result: ChatViewWorkerResult }
@@ -59,6 +62,9 @@ const handleMessage = (message: ChatViewWorkerInboundMessage) => {
         })
         return
       }
+      case 'calendar':
+        scope.postMessage({ type: 'result', requestId: message.requestId, result: { kind: 'calendar', text: createCalendarFile(message.event) } })
+        return
       default:
         throw new Error('Unsupported chat view worker request')
     }

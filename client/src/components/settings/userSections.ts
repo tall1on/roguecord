@@ -1,4 +1,5 @@
 import { defineAsyncComponent, type Component } from 'vue'
+import { useCommunityStore } from '../../stores/community'
 
 export type UserSettingsSection = {
   id: string
@@ -8,6 +9,8 @@ export type UserSettingsSection = {
   component: Component
   /** Draws a line above this entry. */
   divided?: boolean
+  /** Left out while this is false. */
+  shown?: () => boolean
 }
 
 export const userSettingsSections: UserSettingsSection[] = [
@@ -61,11 +64,26 @@ export const userSettingsSections: UserSettingsSection[] = [
     component: defineAsyncComponent(() => import('./user/ConnectionsSection.vue'))
   },
   {
+    id: 'server-tag',
+    label: 'Server Tag',
+    title: 'Server Tag',
+    description: 'Show off one of your servers next to your name. Whoever clicks the tag can join it.',
+    component: defineAsyncComponent(() => import('./user/ServerTagSection.vue'))
+  },
+  {
     id: 'identity',
     label: 'Identity',
     title: 'Client Identity',
     description: 'Export or replace the cryptographic identity used to authenticate this client.',
     component: defineAsyncComponent(() => import('./user/IdentitySection.vue'))
+  },
+  {
+    id: 'server-roles',
+    label: 'Roles & Channels',
+    title: 'Roles & Channels',
+    description: 'Your answers on this server decide which roles you have and which channels you see.',
+    component: defineAsyncComponent(() => import('./user/RolesAndChannelsSection.vue')),
+    shown: () => !!useCommunityStore().state.questions
   },
   {
     id: 'server',

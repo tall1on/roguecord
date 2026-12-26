@@ -2,9 +2,11 @@
 import { computed, defineAsyncComponent, nextTick, ref, watch } from 'vue'
 import { MoreHorizontal, Pin, Reply } from 'lucide-vue-next'
 import { useChatStore, type Message } from '../../stores/chat'
+import { useServerTagsStore } from '../../stores/serverTags'
 import { openedMenu, openMenu } from '../../ui/menus'
 import { jumpToMessage } from '../../ui/messageNavigation'
 import { editedMessageId, messageSelection, toggleMessageSelection } from '../../ui/messageTools'
+import { getMessageBlocks } from '../../ui/messageBlocks'
 import { formatDateDivider, formatTime, getMessageDayKey, type ChatViewMessageEntry } from '../../utils/chatViewCore'
 import { canDeleteMessage } from '../../utils/messageRights'
 import { getHour12 } from '../../utils/timeFormat'
@@ -12,6 +14,8 @@ import AppAvatar from '../common/AppAvatar.vue'
 import MessageAttachments from './MessageAttachments.vue'
 import MessageEmbeds from './MessageEmbeds.vue'
 import MessageText from './MessageText.vue'
+import AuthorBadge from '../common/AuthorBadge.vue'
+import ServerTag from '../common/ServerTag.vue'
 
 const props = defineProps<{
   entry: ChatViewMessageEntry
@@ -22,7 +26,10 @@ const props = defineProps<{
 
 const MessageReactionChip = defineAsyncComponent(() => import('./MessageReactionChip.vue'))
 const MessageEditor = defineAsyncComponent(() => import('./MessageEditor.vue'))
+const RichEmbeds = defineAsyncComponent(() => import('./RichEmbeds.vue'))
 const chatStore = useChatStore()
+const serverTags = useServerTagsStore()
+const serverTag = computed(() => serverTags.get(props.message?.user_id))
 
 const editing = computed(() => !!props.message && editedMessageId.value === props.message.id)
 const editedLabel = computed(() => {
@@ -31,6 +38,8 @@ const editedLabel = computed(() => {
   const sameDay = getMessageDayKey(message.edited_at) === getMessageDayKey(message.created_at)
   return `(edited ${sameDay ? '' : `${formatDateDivider(message.edited_at)}, `}${formatTime(message.edited_at, getHour12())})`
 })
+const blocks = computed(() => props.message ? getMessageBlocks(props.message) : [])
+const hasText = computed(() => props.entry.contentHtml !== null && !blocks.value.some((block) => block.replacesText?.(props.message!)))
 const originalId = computed(() => props.message?.reply_to_message?.id ?? null)
 
 const selection = computed(() => props.message && messageSelection.value?.channelId === props.message.channel_id ? messageSelection.value.ids : null)
@@ -96,28 +105,33 @@ watch(openedMenu, (menu) => {
           class="message-author role-color min-w-0 truncate font-semibold text-[14px] cursor-pointer transition-colors hover:brightness-110"
           :style="{ color: entry.roleColor || 'var(--color-zinc-200)' }"
         >{{ entry.authorUsername }}</span>
+        <AuthorBadge v-if="entry.authorBadge" :badge="entry.authorBadge" />
+        <ServerTag v-if="serverTag" :tag="serverTag" />
         <span class="message-time shrink-0 text-[10px] font-medium text-zinc-500 group-hover:text-zinc-400">{{ entry.timeLabel }}</span>
         <span v-if="editedLabel" class="shrink-0 text-[10px] text-zinc-500">{{ editedLabel }}</span>
         <Pin v-if="message?.pinned_at" class="h-3 w-3 shrink-0 self-center text-zinc-500" role="img" aria-label="Pinned" />
       </div>
+      <p v-if="entry.command" class="mb-1 truncate text-xs text-zinc-400"><span class="font-medium text-zinc-300">{{ entry.command.userName }}</span> used <span class="font-medium text-indigo-300">/{{ entry.command.name }}</span></p>
       <button
         v-if="entry.reply"
         type="button"
-        class="mb-1 flex max-w-full items-center gap-2 rounded-md border border-white/5 bg-zinc-900/50 px-2.5 py-1.5 text-left transition-colors enabled:hover:border-white/10 enabled:hover:bg-zinc-900 sm:max-w-[420px]"
+        class="mb-1 flex max-w-full items-center gap-2 rounded-md border border-white/5 bg-zinc-900/50 px-2.5 py-1.5 text-left transition-colors enabled:hover:border-white/10 enabled:hover:bg-zinc-900 sm:max-w-[min(100%,420px)]"
         :disabled="!originalId"
         :aria-label="`Go to the message from ${entry.reply.authorName}: ${entry.reply.previewText}`"
         @click="originalId && jumpToMessage(entry.channelId, originalId)"
       >
         <Reply class="w-3.5 h-3.5 shrink-0 text-zinc-500" />
         <span class="min-w-0">
-          <span class="block text-[11px] font-medium text-zinc-400 truncate">{{ entry.reply.authorName }}</span>
+          <span class="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400"><span class="truncate">{{ entry.reply.authorName }}</span><AuthorBadge v-if="entry.reply.authorBadge" :badge="entry.reply.authorBadge" /></span>
           <span class="block text-[12px] text-zinc-500 truncate">{{ entry.reply.previewText }}</span>
         </span>
       </button>
       <MessageEditor v-if="editing" :message="message!" />
-      <MessageText v-else-if="entry.contentHtml !== null" class="message-text" :html="entry.contentHtml" />
+      <MessageText v-else-if="hasText" class="message-text" :html="entry.contentHtml!" />
       <MessageAttachments v-if="entry.attachments.length" :attachments="entry.attachments" />
       <MessageEmbeds v-if="entry.embeds.length" :embeds="entry.embeds" />
+      <RichEmbeds v-if="entry.richEmbeds.length" :embeds="entry.richEmbeds" />
+      <component :is="block.component" v-for="block in blocks" :key="block.id" :message="message!" />
       <div v-if="entry.reactions.length > 0" class="mt-2 flex flex-wrap gap-2">
         <MessageReactionChip
           v-for="reaction in entry.reactions"

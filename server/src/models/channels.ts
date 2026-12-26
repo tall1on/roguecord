@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { invalidateAccess } from '../access';
+import type { ChannelType } from '../channelRules';
 import { db, prisma } from '../db';
+import { findThread, forgetThread, threadsIn } from '../threadIndex';
 import { deleteMessagesWhere } from './messages';
 import { dbAll, dbGet, dbRun } from './store';
 import { shownName } from './users';
@@ -57,16 +59,23 @@ export const categoryHasChannels = async (id: string): Promise<boolean> => {
 };
 
 // --- Channels ---
+export type ForumTag = { id: string; name: string; emoji: string | null };
+
 export interface Channel extends VoiceChannelFields {
   id: string;
   category_id: string | null;
   name: string;
-  type: 'text' | 'voice' | 'rss' | 'folder' | 'drive';
+  type: ChannelType;
   position: number;
   feed_url: string | null;
   topic: string | null;
   /** How long members wait between two messages. 0 is off. */
   slowmode_seconds: number;
+  /** Only means something in forums, like `tags`: 1 if posts need a tag. */
+  tag_required: number;
+  tags?: ForumTag[];
+  /** The channel a thread belongs to. */
+  parent_id?: string;
 }
 
 export type ChannelChanges = Partial<Pick<Channel, 'name' | 'topic' | 'feed_url' | 'slowmode_seconds' | 'category_id' | 'position'>>;
@@ -78,7 +87,7 @@ export const createChannel = async (
   position: number = 0,
   feedUrl: string | null = null
 ): Promise<Channel> => {
-  const channel = await prisma.channels.create({ data: { id: crypto.randomUUID(), category_id, name, type, position, feed_url: feedUrl } }) as Channel;
+  const channel = await prisma.channels.create({ data: { id: crypto.randomUUID(), category_id, name, type, position, feed_url: feedUrl } }) as unknown as Channel;
   invalidateAccess();
   return channel;
 };
@@ -107,16 +116,17 @@ export const claimSlowmodePost = async (channelId: string, userId: string, inter
 };
 
 export const getNextChannelPosition = async (categoryId: string | null): Promise<number> => {
-  const { _max } = await prisma.channels.aggregate({ where: { category_id: categoryId }, _max: { position: true } });
+  const { _max } = await prisma.channels.aggregate({ where: { category_id: categoryId, type: { not: 'thread' } }, _max: { position: true } });
   return (_max.position ?? -1) + 1;
 };
 
+/** Without threads. */
 export const getChannels = async (): Promise<Channel[]> => {
-  return dbAll<Channel>('SELECT * FROM channels ORDER BY COALESCE(category_id, id) ASC, position ASC, name COLLATE NOCASE ASC');
+  return dbAll<Channel>("SELECT * FROM channels WHERE type <> 'thread' ORDER BY COALESCE(category_id, id) ASC, position ASC, name COLLATE NOCASE ASC");
 };
 
 export const getChannelById = async (id: string): Promise<Channel | undefined> => {
-  return (await prisma.channels.findUnique({ where: { id } }) as Channel | null) ?? undefined;
+  return (await prisma.channels.findUnique({ where: { id } }) as unknown as Channel | null) ?? undefined;
 };
 
 export const getRssChannels = async (): Promise<Channel[]> => {
@@ -125,19 +135,24 @@ export const getRssChannels = async (): Promise<Channel[]> => {
   );
 };
 
-/** Returns the records of all files the channel had, whose files the caller removes. */
+/** Deletes a channel with its threads, or a single thread. Returns the records of all files in them, whose files the caller removes. */
 export const deleteChannel = async (id: string) => {
-  const attachments = await deleteMessagesWhere('channel_id = ?', [id]);
+  // A thread has none, so this is also the way to delete one of them.
+  const ids = `(SELECT ? UNION ALL SELECT channel_id FROM threads WHERE parent_id = ?)`;
+  const attachments = await deleteMessagesWhere(`channel_id IN ${ids}`, [id, id]);
   const files = await getFolderChannelFiles(id);
   await prisma.$transaction([
     prisma.rss_channel_items.deleteMany({ where: { channel_id: id } }),
     prisma.folder_channel_files.deleteMany({ where: { channel_id: id } }),
-    prisma.channel_read_states.deleteMany({ where: { channel_id: id } }),
-    prisma.channel_slowmode.deleteMany({ where: { channel_id: id } }),
+    prisma.$executeRawUnsafe(`DELETE FROM channel_read_states WHERE channel_id IN ${ids}`, id, id),
+    prisma.$executeRawUnsafe(`DELETE FROM channel_slowmode WHERE channel_id IN ${ids}`, id, id),
     prisma.channel_permission_overrides.deleteMany({ where: { target_type: 'channel', target_id: id } }),
-    prisma.channels.deleteMany({ where: { id } })
+    // Triggers delete what belongs to these rows in other tables.
+    prisma.$executeRawUnsafe(`DELETE FROM channels WHERE id IN ${ids}`, id, id)
   ]);
-  invalidateAccess();
+  for (const thread of [...threadsIn(id)]) forgetThread(thread.id);
+  if (findThread(id)) forgetThread(id);
+  else invalidateAccess();
   return [...attachments, ...files];
 };
 

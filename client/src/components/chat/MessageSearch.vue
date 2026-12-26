@@ -20,8 +20,8 @@ const input = ref<HTMLInputElement | null>(null)
 const list = ref<HTMLElement | null>(null)
 
 const channels = computed(() => chatStore.channels.filter((channel) =>
-  (channel.type === 'text' || channel.type === 'rss') && chatStore.canInChannel(channel.id, 'read_message_history')))
-const channelNames = computed(() => new Map(chatStore.channels.map((channel) => [channel.id, channel.name])))
+  (channel.type === 'text' || channel.type === 'rss' || channel.type === 'forum') && chatStore.canInChannel(channel.id, 'read_message_history')))
+const channelNames = computed(() => new Map(chatStore.channels.map((channel) => [channel.id, `${channel.type === 'thread' ? '' : '#'}${channel.name}`])))
 const filterCount = computed(() => {
   const { authorId, channelId, has, since, until } = search.filters
   return [authorId, channelId, since, until].filter(Boolean).length + has.length

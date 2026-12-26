@@ -29,9 +29,13 @@ export const groupPermissions = (search = '', keys?: readonly ServerPermission[]
 
 const EVERYWHERE: ServerPermission[] = ['view_channel', 'manage_channels']
 const MESSAGES: ServerPermission[] = ['read_message_history', 'attach_files', 'embed_links', 'add_reactions', 'mention_everyone', 'manage_messages', 'bypass_slowmode']
+const THREADS: ServerPermission[] = ['create_threads', 'send_messages_in_threads', 'manage_threads']
 const VOICE = SERVER_PERMISSION_METADATA.filter(({ category, channel }) => category === 'voice' && channel).map(({ key }) => key)
 const BY_TYPE: Record<Channel['type'], ServerPermission[]> = {
-  text: [...EVERYWHERE, 'send_messages', ...MESSAGES],
+  text: [...EVERYWHERE, 'send_messages', 'create_polls', ...MESSAGES, ...THREADS, 'manage_webhooks'],
+  forum: [...EVERYWHERE, 'create_polls', ...MESSAGES, ...THREADS],
+  // Threads have those of their channel.
+  thread: [],
   rss: [...EVERYWHERE, 'send_rss_messages', ...MESSAGES],
   folder: [...EVERYWHERE, 'manage_folder_files'],
   voice: [...EVERYWHERE, ...VOICE],
@@ -101,5 +105,6 @@ export const describeReason = (reason: PermissionReason, names: ReasonNames): st
   }
   if (reason.by === 'roles') return reason.granted ? `Allowed by ${roles(reason.roleIds)}` : 'No role allows it'
   if (reason.by === 'timeout') return 'Not possible during a timeout'
+  if (reason.by === 'rules') return 'Not possible before accepting the rules of the server'
   return reason.by === 'admin' ? 'Admins can do everything' : 'Not possible, because the channel is hidden'
 }

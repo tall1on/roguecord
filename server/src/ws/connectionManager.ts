@@ -4,7 +4,11 @@ export interface ClientConnection {
   ws: WebSocket;
   userId?: string;
   ipAddress?: string;
+  /** Whose app this is, if it only watches the server in the background. Such a client has no `userId`. */
+  watcherId?: string;
   authBusy?: boolean;
+  /** Signed in with the token of a bot. */
+  isBot?: boolean;
   isAlive: boolean;
   missedPongs?: number;
   identityVersion?: number;
@@ -14,6 +18,8 @@ export interface ClientConnection {
   voiceSessionId?: string;
   /** What this client was told about channels, categories and its permissions in them. */
   view?: { channels: Map<string, string>; categories: string; permissions: string };
+  /** Whether this app knows threads and forums. Older ones never hear of them. */
+  threads?: boolean;
   /** The roles whose view of the server this client looks at, and what it was last told about it. */
   rolePreview?: { roleIds: string[]; sent: string };
 }
@@ -40,22 +46,28 @@ class ConnectionManager {
     client.userId = userId;
   }
 
+  /** Everybody whose app runs, whether they have this server open or another one. */
   getOnlineUserIds(): string[] {
     const ids = new Set<string>();
     for (const client of this.clients) {
-      if (client.userId) {
-        ids.add(client.userId);
-      }
+      const id = client.userId ?? client.watcherId;
+      if (id) ids.add(id);
     }
     return Array.from(ids);
   }
 
   isUserOnline(userId: string, excludeClient?: ClientConnection): boolean {
     for (const client of this.clients) {
-      if (client !== excludeClient && client.userId === userId) {
+      if (client !== excludeClient && (client.userId === userId || client.watcherId === userId)) {
         return true;
       }
     }
+    return false;
+  }
+
+  /** Whether they have this server open. */
+  isUserConnected(userId: string): boolean {
+    for (const client of this.clients) if (client.userId === userId) return true;
     return false;
   }
 

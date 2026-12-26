@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { createMessageAttachment, getMessageAttachments } from '../../models';
+import { getMessageAttachments } from '../../models';
 import { signFilePath } from '../../storage/fileSignature';
 import { resolveSafeStoredFilePath } from '../../storage/localFiles';
 import { createPresignedReadUrlForS3, deleteFileFromS3, type S3StorageConfig } from '../../storage/s3Storage';
@@ -138,36 +138,3 @@ export const storeFile = async (client: ClientConnection, handler: () => Promise
   }
 };
 
-export const createMessageAttachmentRecord = async (input: {
-  channelId: string;
-  messageId: string;
-  originalName: string;
-  storageName: string;
-  storageProvider: 'data_dir' | 's3';
-  storageKey: string | null;
-  mimeType: string | null;
-  sizeBytes: number;
-}) => {
-  const createdAttachment = await createMessageAttachment({
-    messageId: input.messageId,
-    originalName: input.originalName,
-    storageName: input.storageName,
-    storageProvider: input.storageProvider,
-    storageKey: input.storageKey,
-    mimeType: input.mimeType,
-    sizeBytes: input.sizeBytes
-  });
-
-  return {
-    ...createdAttachment,
-    url: await buildAttachmentReadUrl({
-      storageProvider: input.storageProvider,
-      channelId: input.channelId,
-      storageName: input.storageName,
-      storageKey: input.storageKey,
-      originalName: input.originalName,
-      mimeType: input.mimeType,
-      persistedS3Config: await getPersistedS3Config()
-    })
-  };
-};

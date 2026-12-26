@@ -1,45 +1,43 @@
 import type { HandlerMap } from '../registry';
-import crypto from 'node:crypto';
-import fs from 'node:fs';
-import path from 'node:path';
 import { getAccess } from '../../access';
 import { recordAudit } from '../../audit';
-import { withMessageEmbeds } from '../../messages/embeds';
+import { isUnicodeEmoji } from '../../emojiText';
+import { customEmojiText, readCustomEmoji } from '../../expressions/rules';
+import { filterMessage } from '../../messages/filters';
+import { embedText } from '../../messages/richEmbeds';
 import {
   createMessage,
-  createMessageAttachment,
   deleteMessageById,
   getChannelById,
   getChannelMessages,
   getChannelMessagesAfter,
   getChannelMessagesAround,
   getMessageAttachments,
-  getMessageById,
   getMessageReactionSummary,
+  getExpression,
   getUserById,
   markChannelReadUpToMessage,
+  saveMessageEmbeds,
   type MessagePage,
   type MessagePageCursor,
   toggleMessageReaction
 } from '../../models';
-import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../../storage/localFiles';
-import { buildS3StorageKey, uploadFileToS3 } from '../../storage/s3Storage';
 import type { ClientConnection } from '../connectionManager';
-import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermission, sendError } from '../shared/channelAccess';
+import { broadcastToChannel, postingProblem, requireChannelPermission, sendError } from '../shared/channelAccess';
+import { replyError } from '../shared/reply';
+import { readBotEmbeds, withEmbedText } from '../shared/botEmbeds';
 import { claimSlowmode } from '../shared/slowmode';
 import {
-  BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
-  buildAttachmentReadUrl,
   deleteStoredMessageAttachment,
   enrichMessageAttachmentsForClient,
-  getNormalizedFileExtension,
   MAX_FOLDER_FILE_SIZE_BYTES,
   sanitizeFileName,
   storeFile
 } from '../shared/files';
-import { getResolvedUser } from '../shared/members';
-import { isId, messageTextProblem, moderatableAuthors, requireMessage } from '../shared/messageTargets';
-import { getStorageRuntimeConfig } from '../shared/storageConfig';
+import { isId, messageTextProblem, moderatableAuthors, replyProblem, requireMessage } from '../shared/messageTargets';
+import { isBlockedFileName, storeMessageFile } from '../shared/messageFiles';
+import { requestIdOf } from '../shared/moderation';
+import { publishMessage } from '../shared/publish';
 
 const MESSAGE_PAGE_SIZE = 25;
 
@@ -101,7 +99,7 @@ const handleGetMessages = async (
   }));
 };
 
-const handleSendMessage = async (client: ClientConnection, payload: { channel_id: string, content: string, reply_to_message_id?: string | null, attachments?: Array<{ file_name?: string; mime_type?: string; data_base64?: string }> }) => {
+const handleSendMessage = async (client: ClientConnection, payload: { channel_id: string, content: string, reply_to_message_id?: string | null, embeds?: unknown, request_id?: unknown, attachments?: Array<{ file_name?: string; mime_type?: string; data_base64?: string }> }) => {
   if (!client.userId) return;
   const { channel_id } = payload;
   const content = typeof payload.content === 'string' ? payload.content : '';
@@ -109,30 +107,25 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     ? payload.reply_to_message_id.trim()
     : null;
   const attachments = Array.isArray(payload.attachments) ? payload.attachments : [];
-  if (!isId(channel_id) || (!content && attachments.length === 0)) return;
+  const cards = readBotEmbeds(client, payload.embeds);
+  if (cards === false) return;
+  const hasMore = attachments.length > 0 || Boolean(cards?.length);
+  if (!isId(channel_id) || (!content && !hasMore)) return;
 
   const channel = await getChannelById(channel_id);
   const problem = (channel ? await postingProblem(client.userId, channel, attachments.length > 0) : 'Channel not found')
-    ?? messageTextProblem(content, attachments.length > 0);
+    ?? messageTextProblem(content, hasMore);
   if (problem) {
     client.ws.send(JSON.stringify({ type: 'error', payload: { message: problem } }));
     return;
   }
 
-  const user = await getResolvedUser(client.userId);
-  if (!user) {
-    client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'User not found' } }));
-    return;
-  }
+  const wrongReply = await replyProblem(client.userId, channel_id, replyToMessageId);
+  if (wrongReply) return sendError(client, wrongReply);
 
-  let replyToMessage = null;
-  if (replyToMessageId) {
-    replyToMessage = await getMessageById(replyToMessageId);
-    if (!replyToMessage || replyToMessage.channel_id !== channel_id || !(await canInChannel(client.userId, channel_id, 'read_message_history'))) {
-      client.ws.send(JSON.stringify({ type: 'error', payload: { message: 'Reply target not found' } }));
-      return;
-    }
-  }
+  const fileNames = attachments.map((attachment) => sanitizeFileName(typeof attachment?.file_name === 'string' ? attachment.file_name : 'attachment'));
+  const refusal = await filterMessage({ userId: client.userId, channelId: channel_id, content: withEmbedText(content, cards), fileNames, isEdit: false });
+  if (refusal) return replyError(client, refusal, { refused: { channel_id, content, reply_to_message_id: replyToMessageId } });
 
   const tooSoon = await claimSlowmode(client.userId, channel_id);
   if (tooSoon) {
@@ -141,8 +134,7 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
   }
 
   const message = await createMessage(channel_id, client.userId, content, replyToMessageId);
-
-  const createdAttachments: Array<Record<string, unknown>> = [];
+  if (cards?.length) await saveMessageEmbeds(message.id, cards, embedText(cards));
 
   for (const attachment of attachments) {
     const originalName = sanitizeFileName(typeof attachment?.file_name === 'string' ? attachment.file_name : 'attachment');
@@ -166,54 +158,11 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
       continue;
     }
 
-    const extension = getNormalizedFileExtension(originalName);
-    if (extension && BLOCKED_FOLDER_UPLOAD_EXTENSIONS.has(extension)) {
+    if (isBlockedFileName(originalName)) {
       continue;
     }
 
-    const ext = path.extname(originalName).slice(0, 20);
-    const storageName = `${crypto.randomUUID()}${ext}`;
-    const storageRuntime = await getStorageRuntimeConfig();
-    let storageProvider: 'data_dir' | 's3' = 'data_dir';
-    let storageKey: string | null = null;
-
-    if (storageRuntime.storageType === 's3' && storageRuntime.s3Config) {
-      storageProvider = 's3';
-      storageKey = buildS3StorageKey(storageRuntime.s3Config.prefix, channel_id, storageName);
-      await uploadFileToS3({
-        config: storageRuntime.s3Config,
-        key: storageKey,
-        buffer: fileBuffer,
-        mimeType
-      });
-    } else {
-      const filePath = resolveSafeStoredFilePath(channel_id, storageName);
-      ensureChannelFilesDir(channel_id);
-      fs.writeFileSync(filePath, fileBuffer);
-    }
-
-    const createdAttachment = await createMessageAttachment({
-      messageId: message.id,
-      originalName,
-      storageName,
-      storageProvider,
-      storageKey,
-      mimeType,
-      sizeBytes: fileBuffer.length
-    });
-
-    createdAttachments.push({
-      ...createdAttachment,
-      url: await buildAttachmentReadUrl({
-        storageProvider,
-        channelId: channel_id,
-        storageName,
-        storageKey,
-        originalName,
-        mimeType,
-        persistedS3Config: storageRuntime.storageType === 's3' ? storageRuntime.s3Config : null
-      })
-    });
+    await storeMessageFile(message, { originalName, mimeType, data: fileBuffer });
   }
 
   await markChannelReadUpToMessage({
@@ -222,34 +171,10 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     messageId: message.id,
     messageCreatedAt: message.created_at
   });
-  
-  const replyAttachmentMap = replyToMessage ? await getMessageAttachments([replyToMessage.id]) : {};
-  const replyUser = replyToMessage ? await getResolvedUser(replyToMessage.user_id) : null;
-
-  const messageWithUser = await withMessageEmbeds({
-    ...message,
-    user,
-    attachments: createdAttachments,
-    reactions: message.reactions || [],
-    reply_to_message: replyToMessage && replyUser
-      ? {
-          ...replyToMessage,
-          user: replyUser,
-          attachments: replyAttachmentMap[replyToMessage.id] || []
-        }
-      : null
-  }, (await getAccess()).embedsLinksOf(user, channel_id));
-
-  await broadcastToChannel(channel_id, {
-    type: 'new_message',
-    payload: { message: messageWithUser }
-  });
+  await publishMessage(message);
+  // Bots edit and delete what they sent, so they need its id.
+  if (client.isBot) client.ws.send(JSON.stringify({ type: 'message_sent', payload: { request_id: requestIdOf(payload), channel_id, message_id: message.id } }));
 };
-
-// Emoji only: other clients render this text.
-const isReactionEmoji = (value: string) => value.length <= 64
-  && /^[\p{Extended_Pictographic}\p{Emoji_Component}]+$/u.test(value)
-  && /[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]/u.test(value);
 
 const handleToggleMessageReaction = async (
   client: ClientConnection,
@@ -257,18 +182,26 @@ const handleToggleMessageReaction = async (
 ) => {
   if (!client.userId) return;
 
-  const emoji = typeof payload?.emoji === 'string' ? payload.emoji.trim() : '';
-  if (!isReactionEmoji(emoji)) return sendError(client, 'Invalid reaction payload');
+  const wanted = typeof payload?.emoji === 'string' && payload.emoji.length <= 128 ? payload.emoji.trim() : '';
+  const custom = readCustomEmoji(wanted);
+  // Clients show this text, so it cannot be anything.
+  if (!custom && !isUnicodeEmoji(wanted)) return sendError(client, 'Invalid reaction payload');
   const target = await requireMessage(client, payload);
   if (!target) return;
   const channelId = target.channel.id;
   const messageId = target.message.id;
 
+  // The name of an emoji can change, so its first reaction decides how all of them are stored.
+  const existing = (await getMessageReactionSummary(messageId)).find((reaction) =>
+    custom ? readCustomEmoji(reaction.emoji)?.id === custom.id : reaction.emoji === wanted);
   // Taking back an own reaction is always possible.
   const { userId } = client;
-  const isOwn = (await getMessageReactionSummary(messageId)).some((reaction) => reaction.emoji === emoji && reaction.user_ids.includes(userId));
+  const isOwn = existing?.user_ids.includes(userId) === true;
   if (!(await requireChannelPermission(client, channelId, isOwn ? 'view_channel' : 'add_reactions', 'You cannot add reactions in this channel', 'Message channel not found'))) return;
 
+  const known = custom && !isOwn ? await getExpression(custom.id) : undefined;
+  if (custom && !isOwn && known?.kind !== 'emoji') return sendError(client, 'This emoji does not exist any more');
+  const emoji = existing?.emoji ?? (known ? customEmojiText({ ...known, animated: known.animated === 1 }) : wanted);
   await toggleMessageReaction(messageId, userId, emoji);
   const reactions = await getMessageReactionSummary(messageId);
 

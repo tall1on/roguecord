@@ -4,18 +4,29 @@
  */
 type EventHandler = (payload: any, type: string) => void
 
-const eventHandlers = new Map<string, Set<EventHandler>>()
+type Registry = Map<string, Set<EventHandler>>
+
+const eventHandlers: Registry = new Map()
+const callHandlers: Registry = new Map()
 const resetHandlers = new Set<() => void>()
 
-/** Calls `handler` for messages of these types. Returns a function that stops it. */
-export const onServerEvent = (types: string | string[], handler: EventHandler) => {
+const listen = (registry: Registry, types: string | string[], handler: EventHandler) => {
   const wanted = Array.isArray(types) ? types : [types]
   for (const type of wanted) {
-    if (!eventHandlers.has(type)) eventHandlers.set(type, new Set())
-    eventHandlers.get(type)!.add(handler)
+    if (!registry.has(type)) registry.set(type, new Set())
+    registry.get(type)!.add(handler)
   }
-  return () => { for (const type of wanted) eventHandlers.get(type)?.delete(handler) }
+  return () => { for (const type of wanted) registry.get(type)?.delete(handler) }
 }
+
+/** Calls `handler` for messages of these types from the open server. Returns a function that stops it. */
+export const onServerEvent = (types: string | string[], handler: EventHandler) => listen(eventHandlers, types, handler)
+
+/**
+ * The same for messages from the server of the current call. That can be another one than the open server, see
+ * `stores/callHost.ts`.
+ */
+export const onCallEvent = (types: string | string[], handler: EventHandler) => listen(callHandlers, types, handler)
 
 /** Calls `handler` when the app leaves a server, to forget what belongs to it. Not when a lost connection comes back. */
 export const onServerReset = (handler: () => void) => {
@@ -32,10 +43,14 @@ const run = (handler: () => void) => {
   }
 }
 
-export const emitServerEvent = (message: { type?: unknown; payload?: unknown }) => {
+type ServerMessage = { type?: unknown; payload?: unknown }
+
+const emit = (registry: Registry, message: ServerMessage) => {
   const type = String(message.type)
-  for (const handler of [...eventHandlers.get(type) ?? []]) run(() => handler(message.payload ?? {}, type))
+  for (const handler of [...registry.get(type) ?? []]) run(() => handler(message.payload ?? {}, type))
 }
+export const emitServerEvent = (message: ServerMessage) => emit(eventHandlers, message)
+export const emitCallEvent = (message: ServerMessage) => emit(callHandlers, message)
 
 export const emitServerReset = () => {
   for (const handler of [...resetHandlers]) run(handler)

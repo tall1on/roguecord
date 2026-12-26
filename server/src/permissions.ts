@@ -27,7 +27,10 @@ const definitions = {
   manage_storage_settings: { category: 'administration', label: 'Manage storage settings', description: 'View, test, and update local or S3-compatible storage configuration.' },
   manage_roles: { category: 'administration', label: 'Manage roles', description: 'Create roles, edit lower roles, reorder lower roles, assign manageable roles to lower members, and create privilege keys for them.' },
   manage_invites: { category: 'administration', label: 'Manage invites', description: 'See and revoke the invites of everybody.' },
+  manage_expressions: { category: 'administration', label: 'Manage emoji, stickers and sounds', description: 'Upload them, and change or delete their own and those of lower members.' },
+  manage_bots: { category: 'administration', label: 'Manage bots', description: 'Create bots, change them, and make new tokens for them.' },
   view_audit_log: { category: 'administration', label: 'View audit log', description: 'See who changed what on this server.' },
+  manage_automod: { category: 'administration', label: 'Manage AutoMod', description: 'Edit the rules that check messages and names of everybody except admins and those who manage messages, and pause joining.' },
 
   kick_members: { category: 'moderation', label: 'Kick members', description: 'Kick lower members and optionally remove their message history.' },
   ban_members: { category: 'moderation', label: 'Ban members', description: 'Ban lower members, see the ban list, and lift bans.' },
@@ -35,6 +38,7 @@ const definitions = {
   manage_nicknames: { category: 'moderation', label: 'Manage nicknames', description: 'Change the nicknames of lower members.' },
   view_member_ips: { category: 'moderation', label: 'View IP addresses', description: 'See the last IP address of members.' },
   manage_messages: { category: 'moderation', channel: true, label: 'Manage messages', description: 'Delete and pin messages posted by other users while preserving self-delete for everyone.' },
+  manage_events: { category: 'moderation', label: 'Manage events', description: 'Create events, and change, end or cancel those of lower members.' },
 
   view_channel: { category: 'content', channel: true, everyone: true, label: 'View channels', description: 'See the channel and everything in it. Without it, the channel does not exist for them.' },
   manage_channels: { category: 'content', channel: true, label: 'Manage channels', description: 'Create, edit, delete, and reorder channels and categories, and edit their permissions.' },
@@ -44,11 +48,17 @@ const definitions = {
   embed_links: { category: 'content', channel: true, everyone: true, label: 'Embed links', description: 'Links they send show a preview.' },
   add_reactions: { category: 'content', channel: true, everyone: true, label: 'Add reactions', description: 'React to messages.' },
   mention_everyone: { category: 'content', channel: true, label: 'Mention everyone and roles', description: 'Notify everybody with @everyone or @here, or all members of a role.' },
+  create_polls: { category: 'content', channel: true, everyone: true, label: 'Create polls', description: 'Ask everybody in a text channel to vote.' },
   bypass_slowmode: { category: 'content', channel: true, label: 'Bypass slowmode', description: 'Write without waiting in channels with slowmode.' },
+  create_threads: { category: 'content', channel: true, everyone: true, label: 'Create threads', description: 'Start threads in text channels and posts in forums.' },
+  send_messages_in_threads: { category: 'content', channel: true, everyone: true, label: 'Send messages in threads', description: 'Write in the threads of a channel and the posts of a forum.' },
+  manage_threads: { category: 'moderation', channel: true, label: 'Manage threads', description: 'Rename, archive, lock, pin and delete the threads of lower members.' },
+  manage_webhooks: { category: 'content', channel: true, label: 'Manage webhooks', description: 'Create addresses that other programs use to post in the channel.' },
   send_rss_messages: { category: 'content', channel: true, label: 'Send RSS-channel messages', description: 'Post manually in RSS channels, which are otherwise read-only.' },
   manage_folder_files: { category: 'content', channel: true, label: 'Manage folder files', description: 'Upload and delete files in folder channels.' },
   create_invites: { category: 'content', everyone: true, label: 'Create invites', description: 'Invite other people to this server.' },
   change_nickname: { category: 'content', everyone: true, label: 'Change own nickname', description: 'Choose a nickname for this server.' },
+  create_events: { category: 'content', label: 'Create events', description: 'Plan events, and change and cancel their own.' },
 
   connect: { category: 'voice', channel: true, everyone: true, label: 'Connect', description: 'Join voice and drive channels.' },
   speak: { category: 'voice', channel: true, everyone: true, label: 'Speak', description: 'Talk in voice and drive channels.' },
@@ -56,6 +66,7 @@ const definitions = {
   share_screen: { category: 'voice', channel: true, everyone: true, label: 'Share screen', description: 'Share the screen and its sound in voice channels.' },
   use_voice_activity: { category: 'voice', channel: true, everyone: true, label: 'Use voice activity', description: 'Talk without push to talk.' },
   whisper: { category: 'voice', channel: true, everyone: true, label: 'Whisper', description: 'Talk to chosen people or channels only.' },
+  use_soundboard: { category: 'voice', channel: true, everyone: true, label: 'Use soundboard', description: 'Play sounds of this server for everybody in a voice channel.' },
   priority_speaker: { category: 'voice', channel: true, label: 'Priority speaker', description: 'Others get quieter while they talk.' },
   mute_members: { category: 'voice', channel: true, label: 'Mute members', description: 'Mute other members in voice channels for everybody.' },
   deafen_members: { category: 'voice', channel: true, label: 'Deafen members', description: 'Stop other members from hearing a voice channel.' },
@@ -262,7 +273,7 @@ export type ChannelPermissionInput = {
 
 /** Why a member has a permission in a channel or not: the last step that decided it. */
 export type PermissionReason =
-  | { granted: boolean; by: 'admin' | 'hidden' | 'timeout' }
+  | { granted: boolean; by: 'admin' | 'hidden' | 'timeout' | 'rules' }
   | { granted: boolean; by: 'roles'; roleIds: string[] }
   | { granted: boolean; by: 'override'; target_type: OverrideTarget; subject_type: OverrideSubject; subjectIds: string[] };
 

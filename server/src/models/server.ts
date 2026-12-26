@@ -1,6 +1,8 @@
 import crypto from 'node:crypto';
 import { ensureDefaultRolesForServer } from './roles';
+import { tagOf } from './serverTags';
 import { dbGet, dbRun } from './store';
+import type { TagLook } from '../tags';
 
 // --- Servers ---
 export interface Server {
@@ -14,6 +16,8 @@ export interface Server {
   storageType: 'data_dir' | 's3';
   storageLastError?: string | null;
   storageUpdatedAt?: string | null;
+  /** What members can wear to show off this server. */
+  tag: TagLook | null;
 }
 
 export interface ServerS3Config {
@@ -52,7 +56,8 @@ const mapServerRow = (row: any): Server => ({
   welcomeChannelId: row.welcome_channel_id,
   storageType: row.storage_type === 's3' ? 's3' : 'data_dir',
   storageLastError: row.storage_last_error || null,
-  storageUpdatedAt: row.storage_updated_at || null
+  storageUpdatedAt: row.storage_updated_at || null,
+  tag: tagOf(row)
 });
 
 const mapServerStorageSettings = (row: any): ServerStorageSettings => ({

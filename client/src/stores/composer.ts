@@ -27,5 +27,8 @@ export const useComposerStore = defineStore('composer', () => {
   /** Writes at the cursor of the field that is shown. Set by that field. */
   const writeAtCursor = shallowRef<((channelId: string, text: string) => void) | null>(null)
 
-  return { isSending, getDraft, clearDraft, writeAtCursor }
+  /** The channel whose field should open the choice of files. */
+  const fileRequest = ref<string | null>(null)
+
+  return { isSending, getDraft, clearDraft, writeAtCursor, fileRequest }
 })

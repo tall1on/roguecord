@@ -3,7 +3,7 @@ import type { JoinMode } from '../../utils/accessTypes';
 import type { MessageHandlers } from './types';
 
 export type JoinCredentials = { code?: string; password?: string };
-export type JoinRequest = { address: string; mode: JoinMode; reason: 'missing' | 'invalid' | 'blocked'; message: string };
+export type JoinRequest = { address: string; mode: JoinMode; reason: 'missing' | 'invalid' | 'blocked' | 'paused'; message: string };
 
 type JoiningContext = {
   isConnecting: Ref<boolean>;
@@ -29,7 +29,8 @@ export const useJoining = ({ isConnecting, isAuthPending, getAddress, signIn, di
       if (!address) return;
       isConnecting.value = false;
       isAuthPending.value = false;
-      credentials.delete(address);
+      // Nobody looked at them yet when joining is paused, so they can be sent again.
+      if (payload.reason !== 'paused') credentials.delete(address);
       const mode: JoinMode = payload.mode === 'password' ? 'password' : 'invite';
       const known = joinRequest.value;
       // After a reconnect the dialog is still open, and says more than that something is missing.
@@ -44,6 +45,8 @@ export const useJoining = ({ isConnecting, isAuthPending, getAddress, signIn, di
     signIn();
   };
 
+  const joinAgain = () => joinWith(getJoinCredentials());
+
   const finishJoining = () => {
     credentials.delete(getAddress() ?? '');
     joinRequest.value = null;
@@ -54,6 +57,7 @@ export const useJoining = ({ isConnecting, isAuthPending, getAddress, signIn, di
     setJoinCredentials,
     getJoinCredentials,
     joinWith,
+    joinAgain,
     cancelJoining: () => disconnect(),
     finishJoining,
     /** Leaving a server keeps what was entered for the next one. */

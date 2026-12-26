@@ -7,6 +7,7 @@ import type {
   ServerRole,
   User
 } from '../stores/chat';
+import { applyMessageOrigin } from './messageOrigins';
 import { normalizeServerPermissions } from './serverPermissions';
 
 export const WS_MESSAGE_WORKER_THRESHOLD = 64 * 1024;
@@ -304,10 +305,10 @@ export const normalizeIncomingMessage = (
   wsAddress: string | null | undefined,
   context: WsMessageNormalizationContext
 ): Message => {
-  const normalizedMessage = normalizeMessageShape(
+  const normalizedMessage = applyMessageOrigin(normalizeMessageShape(
     normalizeMessageAttachments({ ...message, mentions: normalizeMessageMentions(message.mentions) }, wsAddress, context),
     context
-  );
+  ), (url) => resolveAttachmentUrl(url, wsAddress, context));
 
   if (!normalizedMessage.reply_to_message) {
     return normalizedMessage;

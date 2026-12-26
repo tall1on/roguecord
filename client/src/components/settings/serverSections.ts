@@ -1,6 +1,9 @@
 import { defineAsyncComponent, type Component } from 'vue'
 import type { useChatStore } from '../../stores/chat'
+import { useCommunityStore } from '../../stores/community'
+import { useExpressionsStore } from '../../stores/expressions'
 import { useModerationStore } from '../../stores/moderation'
+import { useServerTagsStore } from '../../stores/serverTags'
 import { supportsVoiceSettings } from '../../utils/voiceChannels'
 
 type ChatStore = ReturnType<typeof useChatStore>
@@ -42,6 +45,22 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     component: defineAsyncComponent(() => import('./server/JoinSection.vue'))
   },
   {
+    id: 'server-tag',
+    label: 'Server Tag',
+    title: 'Server Tag',
+    group: 'server',
+    allowed: (chat) => useServerTagsStore().supported && chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/TagSection.vue'))
+  },
+  {
+    id: 'inbox-settings',
+    label: 'Private Messages',
+    title: 'Private Messages',
+    group: 'server',
+    allowed: (chat) => chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/InboxSection.vue'))
+  },
+  {
     id: 'role-settings',
     label: 'Roles',
     title: 'Role Management',
@@ -58,6 +77,14 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     allowed: (chat) => chat.currentUserHasPermission('manage_storage_settings'),
     component: defineAsyncComponent(() => import('./server/StorageSection.vue')),
     sharedForm: true
+  },
+  {
+    id: 'expressions',
+    label: 'Emoji & Sounds',
+    title: 'Emoji, Stickers & Sounds',
+    group: 'server',
+    allowed: () => useExpressionsStore().mayManage,
+    component: defineAsyncComponent(() => import('./server/ExpressionsSection.vue'))
   },
   {
     id: 'afk-settings',
@@ -84,12 +111,45 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     component: defineAsyncComponent(() => import('./server/BansSection.vue'))
   },
   {
+    id: 'automod',
+    label: 'AutoMod',
+    title: 'AutoMod',
+    group: 'moderation',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_automod'),
+    component: defineAsyncComponent(() => import('./server/AutomodSection.vue'))
+  },
+  {
+    id: 'raids',
+    label: 'Raid Protection',
+    title: 'Raid Protection',
+    group: 'moderation',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_automod'),
+    component: defineAsyncComponent(() => import('./server/RaidSection.vue'))
+  },
+  {
     id: 'audit-log',
     label: 'Audit Log',
     title: 'Audit Log',
     group: 'moderation',
     allowed: (chat) => useModerationStore().supported && chat.currentUserHasPermission('view_audit_log'),
     component: defineAsyncComponent(() => import('./server/AuditLogSection.vue'))
+  },
+  {
+    id: 'bots',
+    label: 'Bots',
+    title: 'Bots',
+    group: 'server',
+    // Older servers do not say who is a bot.
+    allowed: (chat) => chat.currentUser?.is_bot !== undefined && chat.currentUserHasPermission('manage_bots'),
+    component: defineAsyncComponent(() => import('./server/BotsSection.vue'))
+  },
+  {
+    id: 'assistants',
+    label: 'AI Assistants',
+    title: 'AI Assistants',
+    group: 'server',
+    allowed: (chat) => chat.currentUser?.is_bot !== undefined && (chat.currentUserHasPermission('manage_bots') || chat.currentUserHasPermission('manage_server_settings')),
+    component: defineAsyncComponent(() => import('./server/AssistantsSection.vue'))
   },
   {
     id: 'invites',
@@ -106,6 +166,30 @@ export const serverSettingsSections: ServerSettingsSection[] = [
     group: 'members',
     allowed: (chat) => chat.currentUserHasPermission('manage_roles'),
     component: defineAsyncComponent(() => import('./server/PrivilegeKeysSection.vue'))
+  },
+  {
+    id: 'welcome',
+    label: 'Welcome',
+    title: 'Welcome',
+    group: 'members',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/WelcomeSection.vue'))
+  },
+  {
+    id: 'member-rules',
+    label: 'Rules',
+    title: 'Rules for New Members',
+    group: 'members',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/MemberRulesSection.vue'))
+  },
+  {
+    id: 'questions',
+    label: 'Questions',
+    title: 'Questions for New Members',
+    group: 'members',
+    allowed: (chat) => useCommunityStore().supported && chat.currentUserHasPermission('manage_server_settings'),
+    component: defineAsyncComponent(() => import('./server/QuestionsSection.vue'))
   }
 ]
 

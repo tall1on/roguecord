@@ -20,6 +20,12 @@
   color: var(--color-blue-300);
 }
 
+.msg-time {
+  padding: 0 0.2em;
+  border-radius: 0.25em;
+  background: var(--color-zinc-800);
+}
+
 .msg-h1,
 .msg-h2,
 .msg-h3 {
@@ -125,6 +131,28 @@ ol.msg-list {
 
 .msg-mention[role="button"]:hover {
   text-decoration: underline;
+}
+
+.msg-emoji {
+  display: inline-block;
+  width: auto;
+  max-width: 5em;
+  height: 1.5em;
+  margin: -0.1em 0.05em;
+  object-fit: contain;
+  vertical-align: -0.35em;
+}
+
+/* A message of emoji only. */
+.msg-large {
+  font-size: 40px;
+  line-height: 1.25;
+}
+
+.msg-large .msg-emoji {
+  height: 1.2em;
+  margin: 0 0.05em;
+  vertical-align: -0.2em;
 }
 
 .msg-spoiler {

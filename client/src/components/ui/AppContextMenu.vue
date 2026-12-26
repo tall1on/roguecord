@@ -11,7 +11,7 @@ const sections = computed(() => openedMenu.value ? getMenuSections(openedMenu.va
 watch([element, openedMenu, sections], () => {
   const menu = openedMenu.value
   if (!menu) return
-  position.value = element.value ? keepMenuInView(element.value, menu.x, menu.y) : { x: menu.x, y: menu.y }
+  position.value = element.value ? keepMenuInView(element.value, menu.x, menu.side === 'above' ? menu.y - element.value.offsetHeight : menu.y) : { x: menu.x, y: menu.y }
 }, { flush: 'post' })
 watch(sections, (current) => { if (openedMenu.value && !current.length) closeMenu() })
 
@@ -23,8 +23,19 @@ const choose = (item: MenuItem) => {
 const closeFromOutside = (event: Event) => {
   if (openedMenu.value && !element.value?.contains(event.target as Node)) closeMenu()
 }
-const closeWithEscape = (event: KeyboardEvent) => {
-  if (event.key !== 'Escape' || !openedMenu.value) return
+const moveFocus = (event: KeyboardEvent) => {
+  const items = [...element.value?.querySelectorAll<HTMLElement>('[role="menuitem"]:enabled') ?? []]
+  const index = items.indexOf(document.activeElement as HTMLElement)
+  const next = { ArrowDown: index + 1, ArrowUp: index < 0 ? items.length - 1 : index - 1, Home: 0, End: items.length - 1 }[event.key]
+  // Sliders in a menu need the arrows themselves.
+  if (next === undefined || !items.length || (index < 0 && element.value?.contains(document.activeElement))) return
+  event.preventDefault()
+  event.stopPropagation()
+  items[(next + items.length) % items.length]!.focus()
+}
+const onKeydown = (event: KeyboardEvent) => {
+  if (!openedMenu.value) return
+  if (event.key !== 'Escape') return moveFocus(event)
   event.stopPropagation()
   closeMenu()
 }
@@ -32,13 +43,13 @@ const closeWithEscape = (event: KeyboardEvent) => {
 onMounted(() => {
   window.addEventListener('mousedown', closeFromOutside, true)
   window.addEventListener('contextmenu', closeFromOutside, true)
-  window.addEventListener('keydown', closeWithEscape, true)
+  window.addEventListener('keydown', onKeydown, true)
   window.addEventListener('resize', closeMenu)
 })
 onUnmounted(() => {
   window.removeEventListener('mousedown', closeFromOutside, true)
   window.removeEventListener('contextmenu', closeFromOutside, true)
-  window.removeEventListener('keydown', closeWithEscape, true)
+  window.removeEventListener('keydown', onKeydown, true)
   window.removeEventListener('resize', closeMenu)
 })
 </script>

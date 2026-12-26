@@ -36,20 +36,48 @@ const SENTENCES: Record<string, string> = {
   'voice.deafen': 'deafened {target} for everybody',
   'voice.undeafen': 'undeafened {target}',
   'voice.disconnect': 'disconnected {target} from voice',
+  'poll.end': 'ended a poll of {target}',
+  'event.start': 'started the event {target}',
+  'event.end': 'ended the event {target}',
+  'event.skip': 'left out the next time of the event {target}',
+  'event.cancel': 'cancelled the event {target}',
   'server.update': 'changed the server settings',
   'server.storage': 'changed the storage settings',
   'server.join_settings': 'changed who can join',
+  'automod.create': 'created the AutoMod rule {target}',
+  'automod.update': 'changed the AutoMod rule {target}',
+  'automod.delete': 'deleted the AutoMod rule {target}',
+  'raid.update': 'changed the raid protection',
+  'raid.alert': 'noticed many new members',
+  'raid.pause': 'paused joining',
+  'raid.resume': 'allowed joining again',
+  'community.rules': 'changed the rules for new members',
+  'community.ask_again': 'asked everybody to accept the rules again',
+  'community.questions': 'changed the questions for new members',
+  'community.welcome': 'changed the welcome of new members',
+  'server.inbox_settings': 'changed the settings for private messages',
+  'server.tag': 'changed the tag of the server',
+  'server.assistants': 'changed what AI assistants can do',
   'invite.create': 'created an invite',
   'invite.revoke': 'revoked an invite',
   'invite.use': 'joined with an invite',
   'key.create': 'created a privilege key',
   'key.revoke': 'revoked a privilege key',
-  'key.use': 'used a privilege key'
+  'key.use': 'used a privilege key',
+  'webhook.create': 'created the webhook {target}',
+  'webhook.update': 'changed the webhook {target}',
+  'webhook.token': 'made a new address for the webhook {target}',
+  'webhook.delete': 'deleted the webhook {target}',
+  'bot.create': 'created the bot {target}',
+  'bot.update': 'changed the bot {target}',
+  'bot.token': 'made a new token for the bot {target}',
+  'bot.delete': 'deleted the bot {target}'
 }
 
 const NOUNS: Record<string, string> = {
-  channel: 'channel', category: 'category', role: 'role', override: 'channel permissions', message: 'message', voice: 'voice', invite: 'invite',
-  key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint'
+  channel: 'channel', category: 'category', role: 'role', override: 'channel permissions', message: 'message', thread: 'thread', voice: 'voice', invite: 'invite',
+  emoji: 'emoji', sticker: 'sticker', sound: 'sound', key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint', event: 'event', poll: 'poll',
+  automod: 'AutoMod', raid: 'raid protection', community: 'new members', webhook: 'webhook', bot: 'bot'
 }
 const VERBS: Record<string, string> = { create: 'created', update: 'changed', delete: 'deleted', reorder: 'reordered', use: 'used' }
 

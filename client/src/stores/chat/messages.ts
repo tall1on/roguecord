@@ -1,8 +1,9 @@
 import { computed, ref, watch, type ComputedRef, type Ref } from 'vue';
+import { hasMessages } from '../../utils/channelRules';
 import { MAX_MESSAGE_LENGTH } from '../../utils/messageText';
 import type { ServerPermission } from '../../utils/serverPermissions';
 import type {
-  ActiveMainPanel, Channel, ChannelMessagePageState, ChannelUnreadState, Message, MessageHandlers, MessageReaction, User
+  ActiveMainPanel, Channel, ChannelMessagePageState, ChannelUnreadState, Message, MessageHandlers, MessageReaction, Thread, User
 } from './types';
 
 type MessagesContext = {
@@ -12,6 +13,10 @@ type MessagesContext = {
   activeMainPanel: Ref<ActiveMainPanel>;
   lastError: Ref<string | null>;
   isInboxOpen: () => boolean;
+  /** Only threads that the member follows are unread and notify. */
+  isFollowed: (threadId: string) => boolean;
+  /** Whether a message can be in a thread that this app does not know. */
+  hasThreads: () => boolean;
   canInChannel: (channelId: string, permission: ServerPermission) => boolean;
   send: (type: string, payload?: any) => boolean;
   normalizeMessageReactions: (reactions: unknown) => MessageReaction[];
@@ -53,7 +58,7 @@ const insertByTime = (list: Message[], message: Message): Message[] => {
 
 /** The messages of the channels that were opened, and which channels have unread ones. */
 export const useMessages = ({
-  currentUser, channels, activeChannelId, activeMainPanel, lastError, isInboxOpen, canInChannel, send,
+  currentUser, channels, activeChannelId, activeMainPanel, lastError, isInboxOpen, isFollowed, hasThreads, canInChannel, send,
   normalizeMessageReactions, normalizeIncomingMessage, normalizeIncomingMessages, playNewMessageNotificationSound
 }: MessagesContext) => {
   const messages = ref<Record<string, Message[]>>({}); // channel_id -> Message[]
@@ -87,9 +92,8 @@ export const useMessages = ({
     return messagePageState.value[channelId]!;
   };
 
-  const isUnreadEligibleChannel = (channel: Channel | undefined) => {
-    return channel?.type === 'text' || channel?.type === 'rss';
-  };
+  const isUnreadEligibleChannel = (channel: Channel | undefined) =>
+    !!channel && hasMessages(channel.type) && (channel.type !== 'thread' || isFollowed(channel.id));
 
   const markChannelUnread = (channelId: string) => {
     const channel = channels.value.find((c) => c.id === channelId);
@@ -186,7 +190,7 @@ export const useMessages = ({
   const pruneUnreadChannels = (availableChannels: Channel[]) => {
     const allowedIds = new Set(
       availableChannels
-        .filter((c) => c.type === 'text' || c.type === 'rss')
+        .filter(isUnreadEligibleChannel)
         .map((c) => c.id)
     );
 
@@ -349,6 +353,8 @@ export const useMessages = ({
       const msg = normalized && payload.message && typeof payload.message === 'object'
         ? payload.message as Message
         : normalizeIncomingMessage(payload.message as Message);
+      const channel = channels.value.find(({ id }) => id === msg.channel_id);
+      if (!channel && hasThreads()) return;
       const pageState = ensureMessagePageState(msg.channel_id);
       const alreadyPresent = Boolean(messages.value[msg.channel_id]?.some((existing) => existing.id === msg.id));
       if (!messages.value[msg.channel_id]) {
@@ -358,7 +364,7 @@ export const useMessages = ({
         if (pageState.hasNewer) pageState.missed.push(msg.id);
         else insertByTime(messages.value[msg.channel_id]!, msg);
         openRequests.get(msg.channel_id)?.added.set(msg.id, msg);
-        if (msg.user_id !== currentUser.value?.id) {
+        if (msg.user_id !== currentUser.value?.id && (channel?.type !== 'thread' || isFollowed(channel.id))) {
           playNewMessageNotificationSound(msg);
         }
       }
@@ -369,7 +375,7 @@ export const useMessages = ({
         if (pageState.hasNewer) return;
         markChannelReadOnServer(msg.channel_id, msg);
         clearChannelUnread(msg.channel_id);
-      } else {
+      } else if (msg.user_id !== currentUser.value?.id) {
         markChannelUnread(msg.channel_id);
       }
     },
@@ -388,6 +394,17 @@ export const useMessages = ({
     message_pin_updated: ({ channel_id, message_id, pinned_at, pinned_by }: any) => {
       changeMessages(channel_id, (message) => message.id === message_id ? { ...message, pinned_at, pinned_by } : message);
     },
+    poll_updated: ({ channel_id, message_id, poll }: any) => {
+      changeMessages(channel_id, (message) => message.id === message_id ? { ...message, poll } : message);
+    },
+    /** The answer to an own vote has the newest numbers. Those that not everybody may see are kept in the poll store. */
+    poll_votes: ({ channel_id, polls }: any) => {
+      const newest = new Map<string, any>(polls.map((entry: any) => [entry.message_id, entry]));
+      changeMessages(channel_id, (message) => {
+        const entry = newest.get(message.id);
+        return entry && message.poll ? { ...message, poll: { ...message.poll, voters: entry.voters, counts: message.poll.counts && entry.counts } } : message;
+      });
+    },
     message_reactions_updated: (payload: any, normalized: boolean) => {
       const reactions = normalized && Array.isArray(payload.reactions)
         ? payload.reactions as MessageReaction[]
@@ -395,6 +412,11 @@ export const useMessages = ({
       changeMessages(payload.channel_id, (message) => message.id === payload.message_id ? { ...message, reactions } : message);
     }
   };
+
+  const showThread = (thread: Thread) =>
+    changeMessages(thread.parent_id, (message) => message.id === thread.starter_message_id ? { ...message, thread } : message);
+  const removeThread = (threadId: string, parentId: string) =>
+    changeMessages(parentId, (message) => message.thread?.id === threadId ? { ...message, thread: null } : message);
 
   // Whoever leaves while reading old messages has not seen the new ones.
   watch(() => activeMainPanel.value.type === 'text' ? activeMainPanel.value.channelId : null, (_, previous) => {
@@ -427,6 +449,9 @@ export const useMessages = ({
   return {
     messages,
     unreadChannelIds,
+    markChannelUnread,
+    showThread,
+    removeThread,
     activeChannelMessages: activeChannelMessages as ComputedRef<Message[]>,
     clearChannelUnread,
     markActiveChannelReadFromMessages,

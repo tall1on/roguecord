@@ -39,7 +39,8 @@ export const useMessageEntries = (listId: () => string, messages: () => readonly
     currentUserId: chat.currentUser?.id || null,
     currentUserRoleIds: [...chat.currentUser?.role_ids ?? []],
     roleContext: createChatViewRoleContext(chat.serverRoles),
-    mentionNames: messageText.namesIn(messages().flatMap((message) => [message.content, message.reply_to_message?.content ?? '']))
+    mentionNames: messageText.namesIn(messages().flatMap(({ content, embed_text, reply_to_message: reply, command }) =>
+      [content, embed_text ?? '', reply?.content || reply?.embed_text || '', command?.user_id ? `<@${command.user_id}>` : '']))
   }), (input) => {
     const generation = ++requested
     const id = input.channelId

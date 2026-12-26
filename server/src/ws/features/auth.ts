@@ -3,14 +3,11 @@ import crypto from 'node:crypto';
 import { getAccess } from '../../access';
 import { consumeAdminKey, setAdminKeyEnabled } from '../../admin';
 import { isMlDsaKey, refuseHost, validHistory, validPublicKey, verifyAuthSignature } from '../../authKeys';
-import { withMessageEmbeds } from '../../messages/embeds';
 import {
-  createMessage,
   createUser,
   findPreviousIdentity,
   getLastIps,
   getMatchingActiveBan,
-  getOrCreateSystemUser,
   getPendingModerationActions,
   getServer,
   getServerRoles,
@@ -37,8 +34,8 @@ import {
 } from '../../storage/driverAvatarStorage';
 import { buildUserAvatarClientUrl, type ParsedUserAvatarDataUrl, parseUserAvatarDataUrl } from '../../storage/userAvatarStorage';
 import { ClientConnection, connectionManager } from '../connectionManager';
-import { broadcastToChannel } from '../shared/channelAccess';
-import { applyInvite, checkJoin, claimJoin, isRefusal, releaseJoin, sendJoinRefusal, type JoinProof, type JoinRequest } from '../shared/joining';
+import { nameProblem } from '../shared/automod';
+import { admitMember, checkJoin, claimJoin, isRefusal, releaseJoin, sendJoinRefusal, type JoinProof, type JoinRequest } from '../shared/joining';
 import { rememberView } from './accessSync';
 import { enableInbox } from '../inbox';
 import {
@@ -54,6 +51,7 @@ import {
   sanitizeUsernameForProfile,
   serializeMemberForViewer
 } from '../shared/members';
+import { postWelcome } from '../shared/newcomers';
 import { getActiveServerId, getPermissionContext } from '../shared/permissionContext';
 import { getPersistedS3Config } from '../shared/storageConfig';
 import { normalizeIp } from './moderation';
@@ -76,7 +74,7 @@ type PendingAuth = {
 
 const pendingAuth = new WeakMap<ClientConnection, PendingAuth>();
 
-const authError = (client: ClientConnection, message = 'Authentication failed') => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
+export const authError = (client: ClientConnection, message = 'Authentication failed') => client.ws.send(JSON.stringify({ type: 'error', payload: { message } }));
 
 const handleAuthRequest = async (client: ClientConnection, payload: AuthRequest) => {
   pendingAuth.delete(client);
@@ -133,8 +131,10 @@ const handleAuthRequest = async (client: ClientConnection, payload: AuthRequest)
   const pending: PendingAuth = { challenge, serverId, payload, userId: current?.id ?? previous?.id, previous, normalizedAvatar, normalizedDriverAvatar };
   if (await rejectBannedAuth(client, pending)) return;
   if (!pending.userId || await mustRejoin(pending.userId)) {
-    const join = await checkJoin(client, payload.join);
+    const join = await checkJoin(client, payload.join, pending.userId);
     if (isRefusal(join)) return sendJoinRefusal(client, join, payload.join !== undefined);
+    const problem = pending.userId ? null : await nameProblem(username);
+    if (problem) return authError(client, problem);
     pending.join = join;
   }
   pendingAuth.set(client, pending);
@@ -217,7 +217,7 @@ async function applyAuthProfile(pending: PendingAuth, user: Awaited<ReturnType<t
     );
   } else {
     const nextUsername = sanitizeUsernameForProfile(username);
-    const shouldUpdateUsername = Boolean(nextUsername && nextUsername !== user.account_name);
+    const shouldUpdateUsername = Boolean(nextUsername && nextUsername !== user.account_name) && !await nameProblem(nextUsername!, user.id);
     const shouldUpdateAvatar = payload.avatarUrl !== undefined;
     const shouldUpdateDriverAvatar = payload.driverAvatarUrl !== undefined;
     const shouldUpdateStatusEmoji = payload.statusEmoji !== undefined && (user.status_emoji || null) !== (nextStatusEmoji ?? null);
@@ -257,8 +257,8 @@ async function applyAuthProfile(pending: PendingAuth, user: Awaited<ReturnType<t
 /** Creates the account, or lets a removed member back in. Returns null if the invite or password became invalid since it was checked. */
 async function joinServer(client: ClientConnection, pending: PendingAuth, existing?: User) {
   const { join, payload } = pending;
-  if (!join || !await claimJoin(join)) {
-    const refusal = await checkJoin(client, {});
+  if (!join || !await claimJoin(join, existing?.id)) {
+    const refusal = await checkJoin(client, {}, existing?.id);
     if (isRefusal(refusal)) sendJoinRefusal(client, refusal, payload.join !== undefined);
     else authError(client, 'This invite does not work any more. Reconnect to join without it.');
     return null;
@@ -270,7 +270,7 @@ async function joinServer(client: ClientConnection, pending: PendingAuth, existi
       // They were let in again since, so an older kick does not count any more.
       if (join.by !== 'open') for (const { id } of await getPendingModerationActions(existing.id)) await markModerationActionEnforced(id);
     }
-    await applyInvite(join, user);
+    await admitMember(join, user);
     return user;
   } catch (error) {
     await releaseJoin(join);
@@ -314,7 +314,8 @@ const handleAuthResponse = async (client: ClientConnection, payload: { signature
   }
 };
 
-async function finishAuthentication(client: ClientConnection, user: Awaited<ReturnType<typeof createUser>>, isNewUser: boolean) {
+/** Tells a client that is signed in what it needs to know, and the others that somebody is online. */
+export async function finishAuthentication(client: ClientConnection, user: Awaited<ReturnType<typeof createUser>>, isNewUser: boolean) {
 
         const pendingActions = await getPendingModerationActions(user.id);
         if (pendingActions.length > 0) {
@@ -341,17 +342,18 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
 
         const server = await getServer();
         const userWithUpdatedIp = await getResolvedUser(user.id);
-        await enableInbox(client, user.id, user.public_key);
+        if (!client.isBot) await enableInbox(client, user.id, user.public_key);
         const onlineUserIds = new Set(connectionManager.getOnlineUserIds());
         rememberView(client, await getAccess(), user.id);
         client.ws.send(JSON.stringify({
           type: 'authenticated',
           // Clients keep this name for the next sign-in, so here it is the one of the account. The member list has the nickname.
-          payload: { user: { ...serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), username: user.account_name }, server, inbox: 1, permissionsVersion: PERMISSIONS_VERSION }
+          payload: { user: { ...serializeMemberForViewer(userWithUpdatedIp || user, user.id, onlineUserIds), username: user.account_name }, server, ...(client.isBot ? {} : { inbox: 1 }), permissionsVersion: PERMISSIONS_VERSION }
         }));
 
         // Send full member list to the newly authenticated user
-        const allUsers = await getUsers();
+        // The accounts that write for the server itself are no members.
+        const allUsers = (await getUsers()).filter(({ role }) => role !== 'system');
         const persistedS3Config = await getPersistedS3Config();
         const hydratedUsers = server?.id ? await hydrateUsersWithServerRoles(server.id, allUsers) : allUsers;
         const hydratedUsersWithResolvedAvatars = await Promise.all(
@@ -400,21 +402,7 @@ async function finishAuthentication(client: ClientConnection, user: Awaited<Retu
           await broadcastPresenceUpdate(user.id);
         }
 
-        // Send welcome message if new user
-        if (isNewUser) {
-          const server = await getServer();
-          if (server && server.welcomeChannelId) {
-            const systemUser = await getOrCreateSystemUser();
-            const welcomeContent = `Welcome ${user.username} to the server!`;
-            const message = await createMessage(server.welcomeChannelId, systemUser.id, welcomeContent);
-            const messageWithUser = await withMessageEmbeds({ ...message, user: systemUser });
-            
-            await broadcastToChannel(server.welcomeChannelId, {
-              type: 'new_message',
-              payload: { message: messageWithUser }
-            });
-          }
-        }
+        if (isNewUser) await postWelcome(user.username);
 }
 
 const handleSubmitAdminKey = async (client: ClientConnection, payload: { key: string }) => {
@@ -457,7 +445,7 @@ const handleSubmitAdminKey = async (client: ClientConnection, payload: { key: st
   }
 };
 
-const exclusively = (handler: Handler): Handler => async (client, payload, type) => {
+export const exclusively = (handler: Handler): Handler => async (client, payload, type) => {
   if (client.authBusy) return authError(client);
   client.authBusy = true;
   try {

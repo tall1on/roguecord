@@ -3,7 +3,7 @@ import { isIPv6 } from 'node:net';
 type AttemptLimitOptions = { max: number; windowMs: number; now?: () => number };
 
 /** Whoever has one IPv6 address usually has all that share its first half. */
-function network(address = '') {
+export function network(address = '') {
   if (!isIPv6(address)) return address;
   const [head = '', tail] = address.toLowerCase().split('%')[0]!.split('::');
   const left = head ? head.split(':') : [];

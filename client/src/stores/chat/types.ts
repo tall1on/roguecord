@@ -1,4 +1,7 @@
+import type { Poll } from '../../utils/polls';
+import type { ChannelType } from '../../utils/channelRules';
 import type { ServerPermission } from '../../utils/serverPermissions';
+import type { TagLook } from '../../utils/serverTags';
 
 /** What a part of the store does with messages from the server, by message type. */
 export type MessageHandlers = Record<string, (payload: any, normalized: boolean) => void | Promise<void>>;
@@ -20,6 +23,10 @@ export interface User {
   role_ids?: string[];
   roles?: ServerRole[];
   created_at: string;
+  /** An account that a program uses. */
+  is_bot?: boolean | number;
+  /** Set by `utils/messageOrigins.ts` for the author of a message that came through a webhook. */
+  is_webhook?: boolean;
 }
 
 export type PresenceStatus = 'online' | 'idle' | 'dnd' | 'invisible';
@@ -34,7 +41,7 @@ export interface Channel {
   id: string;
   category_id: string | null;
   name: string;
-  type: 'text' | 'voice' | 'drive' | 'rss' | 'folder';
+  type: ChannelType;
   position: number;
   feed_url?: string | null;
   topic?: string | null;
@@ -49,6 +56,38 @@ export interface Channel {
   temporary_owner_id?: string | null;
   /** Set on the AFK channel only. */
   afk_minutes?: number | null;
+  /** What posts in a forum can be sorted with. */
+  tags?: ForumTag[];
+  tag_required?: number;
+  /** The rest is only set for threads. This is the channel they belong to. */
+  parent_id?: string;
+  locked?: boolean;
+  archived?: boolean;
+}
+
+export interface ForumTag {
+  id: string;
+  name: string;
+  emoji: string | null;
+}
+
+/** A conversation inside a text channel, or a post in a forum. Its messages are those of the channel with the same id. */
+export interface Thread {
+  id: string;
+  parent_id: string;
+  name: string;
+  creator_id: string;
+  /** The message it was started from, or the first message of a post. */
+  starter_message_id: string | null;
+  /** Times are milliseconds since 1970. */
+  created_at: number;
+  last_activity_at: number;
+  message_count: number;
+  archived: boolean;
+  auto_archive_minutes: number;
+  locked: boolean;
+  pinned: boolean;
+  tag_ids: string[];
 }
 
 export interface FolderChannelFile {
@@ -107,6 +146,42 @@ export interface Message {
   reactions: MessageReaction[];
   /** Whom the message mentions. The server decides this, so it only names what the author may mention. */
   mentions?: MessageMentions;
+  /** Set if the message is a sticker. The name is the one it had when it was sent. */
+  sticker?: { id: string; name: string } | null;
+  poll?: Poll;
+  /** The thread that was started from this message. */
+  thread?: Thread | null;
+  /** The webhook it came through, with the name and picture of this message. */
+  webhook?: MessageWebhook | null;
+  /** The command it answers, and who used it. */
+  command?: { name: string; user_id: string | null } | null;
+  rich_embeds?: RichEmbed[];
+  /** All text of the rich embeds, made by the client. */
+  embed_text?: string;
+  /** What the server adds about the message it replies to. */
+  reply_origin?: { webhook?: MessageWebhook; text?: string; is_bot?: boolean } | null;
+}
+
+export interface MessageWebhook {
+  id: string;
+  name: string;
+  avatar_url: string | null;
+}
+
+/** A card that a webhook or bot made. Pictures are on the server, or `attachment://name` for a file of the message. */
+export interface RichEmbed {
+  title?: string;
+  url?: string;
+  description?: string;
+  /** 0xRRGGBB */
+  color?: number;
+  author?: { name: string; url?: string; icon?: string };
+  fields?: { name: string; value: string; inline?: boolean }[];
+  image?: string;
+  thumbnail?: string;
+  footer?: { text: string; icon?: string };
+  /** ISO 8601 */
+  timestamp?: string;
 }
 
 export interface MessageMentions {
@@ -124,6 +199,7 @@ export interface MessageReplyReference {
   user?: User;
   attachments?: MessageAttachment[];
   reactions?: MessageReaction[];
+  embed_text?: string;
 }
 
 export interface MessageAttachment {
@@ -175,6 +251,9 @@ export interface SavedConnection {
   address: string;
   iconUrl?: string | null;
   cachedIconUrl?: string | null;
+  /** What the server said last about itself, for the tag that members wear on other servers. */
+  serverId?: string;
+  tag?: TagLook | null;
 }
 
 export interface Server {
@@ -186,6 +265,8 @@ export interface Server {
   rulesChannelId?: string | null;
   welcomeChannelId?: string | null;
   storageType?: 'data_dir' | 's3';
+  /** Missing on older servers. */
+  tag?: TagLook | null;
 }
 
 export interface ServerStorageS3Settings {
@@ -247,7 +328,7 @@ export type ServerRoleFormInput = {
 };
 
 export interface ActiveMainPanel {
-  type: 'text' | 'voice' | 'folder';
+  type: 'text' | 'voice' | 'folder' | 'forum';
   channelId: string | null;
 }
 

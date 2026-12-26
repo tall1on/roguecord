@@ -7,11 +7,16 @@ import ChannelTopic from '../components/chat/ChannelTopic.vue'
 import ChannelHeaderActions from '../components/chat/ChannelHeaderActions.vue'
 import MessageComposer from '../components/chat/MessageComposer.vue'
 import MessageList from '../components/chat/MessageList.vue'
+import CommandArea from '../components/chat/CommandArea.vue'
 import TypingIndicator from '../components/chat/TypingIndicator.vue'
 import PhoneBackButton from '../components/layout/PhoneBackButton.vue'
 import { usePhonePane } from '../composables/usePhonePane'
+import { hasMessages } from '../utils/channelRules'
 import { editLastMessage, messagePanel, messageSelection } from '../ui/messageTools'
 
+const ForumView = defineAsyncComponent(() => import('../components/forum/ForumView.vue'))
+const ThreadNotice = defineAsyncComponent(() => import('../components/threads/ThreadNotice.vue'))
+const ThreadTitle = defineAsyncComponent(() => import('../components/threads/ThreadTitle.vue'))
 const FolderView = defineAsyncComponent(() => import('../components/chat/FolderView.vue'))
 const MessagePanel = defineAsyncComponent(() => import('../components/chat/MessagePanel.vue'))
 const MessageSelectionBar = defineAsyncComponent(() => import('../components/chat/MessageSelectionBar.vue'))
@@ -25,8 +30,12 @@ const chatStore = useChatStore()
 const activeTextChannel = computed(() => {
   if (chatStore.activeMainPanel.type !== 'text' || !chatStore.activeMainPanel.channelId) return null
   const channels = chatStore.channels || []
-  return channels.find(c => c.id === chatStore.activeMainPanel.channelId && (c.type === 'text' || c.type === 'rss'))
+  return channels.find(c => c.id === chatStore.activeMainPanel.channelId && hasMessages(c.type))
 })
+
+const activeForum = computed(() => chatStore.activeMainPanel.type === 'forum'
+  ? chatStore.channels.find(({ id, type }) => id === chatStore.activeMainPanel.channelId && type === 'forum')
+  : undefined)
 
 const activeVoiceChannel = computed(() => {
   if (chatStore.activeMainPanel.type !== 'voice' || !chatStore.activeMainPanel.channelId) return null
@@ -55,7 +64,8 @@ const onComposerArrowUp = (event: KeyboardEvent) => {
       <header class="h-12 phone:h-14 border-b border-white/5 flex items-center px-4 shadow-xs shrink-0 bg-zinc-950/80 backdrop-blur-md relative z-10">
         <PhoneBackButton />
         <div class="flex min-w-0 flex-1 items-center gap-3 phone:flex-col phone:items-start phone:gap-0">
-          <h2 class="font-bold text-white flex items-center text-[15px] min-w-0 max-w-full">
+          <ThreadTitle v-if="activeTextChannel.type === 'thread'" :channel="activeTextChannel" />
+          <h2 v-else class="font-bold text-white flex items-center text-[15px] min-w-0 max-w-full">
             <span class="text-zinc-500 text-lg mr-1.5 font-medium">#</span>
             <span class="truncate">{{ activeTextChannel.name }}</span>
           </h2>
@@ -67,14 +77,18 @@ const onComposerArrowUp = (event: KeyboardEvent) => {
 
       <div class="relative flex min-h-0 flex-1">
         <div class="flex min-w-0 flex-1 flex-col">
+          <ThreadNotice v-if="activeTextChannel.type === 'thread'" :channel="activeTextChannel" />
           <MessageList :channel="activeTextChannel" />
           <TypingIndicator :channel-id="activeTextChannel.id" />
+          <CommandArea :channel-id="activeTextChannel.id" />
           <MessageSelectionBar v-if="messageSelection" :channel-id="activeTextChannel.id" />
           <MessageComposer v-else :channel="activeTextChannel" data-message-composer @keydown.up="onComposerArrowUp" />
         </div>
         <MessagePanel v-if="messagePanel" :channel="activeTextChannel" />
       </div>
     </template>
+
+    <ForumView v-else-if="activeForum" :channel="activeForum" @open-members="$emit('open-members')" />
 
     <FolderView v-else-if="activeFolderChannel" :channel="activeFolderChannel" @open-members="$emit('open-members')" />
 

@@ -109,34 +109,6 @@ const sendWorkerRequest = <T extends ResultType>(
   })
 }
 
-export const prepareEmojiUrls = async (prewarmedUrls: readonly string[]): Promise<string[]> => {
-  const result = await sendWorkerRequest(
-    (requestId) => ({
-      type: 'prepareUrls',
-      requestId,
-      prewarmedUrls: Array.from(prewarmedUrls)
-    }),
-    'prepareUrls'
-  )
-  return result.urls
-}
-
-export const serializeEmojiPrewarmCache = async (
-  urls: readonly string[],
-  maxEntries: number
-): Promise<string> => {
-  const result = await sendWorkerRequest(
-    (requestId) => ({
-      type: 'serializeCache',
-      requestId,
-      urls: Array.from(urls),
-      maxEntries
-    }),
-    'serializeCache'
-  )
-  return result.serialized
-}
-
 /** Emojis whose names fit, the best first. */
 export const searchEmojis = async (query: string, limit: number): Promise<EmojiName[]> => {
   const result = await sendWorkerRequest(

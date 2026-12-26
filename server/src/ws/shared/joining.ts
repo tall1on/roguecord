@@ -16,14 +16,16 @@ import { canGrantRole, isAllUsersRoleKey, userHasPermission } from '../../permis
 import { verifySecret } from '../../secrets';
 import type { ClientConnection } from '../connectionManager';
 import { useLimitProblem } from './limits';
+import { addNewcomerSteps } from './newcomers';
 import { getPermissionContext } from './permissionContext';
+import { claimPlace, pauseProblem } from './raids';
 import { reply, replyError } from './reply';
 
 export type JoinRequest = { code?: unknown; password?: unknown };
 
 /** What lets somebody become a member. It is checked again when they do, because that can be much later. */
 export type JoinProof = { by: 'open' } | { by: 'password'; hash: string } | { by: 'invite'; id: string };
-type JoinRefusal = { mode: JoinMode; reason: 'missing' | 'invalid' | 'blocked'; message: string };
+type JoinRefusal = { mode: JoinMode; reason: 'missing' | 'invalid' | 'blocked' | 'paused'; message: string };
 
 const text = (value: unknown) => typeof value === 'string' && value.length <= 256 ? value.trim() : '';
 
@@ -44,9 +46,11 @@ const MISSING: Record<JoinMode, string> = {
   password: 'This server asks new members for a password.'
 };
 
-/** Checks what somebody without an account shows to get in. */
-export async function checkJoin(client: ClientConnection, join: JoinRequest | undefined): Promise<JoinProof | JoinRefusal> {
+/** Checks what somebody without an account shows to get in. `userId` is the account of a removed member. */
+export async function checkJoin(client: ClientConnection, join: JoinRequest | undefined, userId?: string): Promise<JoinProof | JoinRefusal> {
   const { mode, passwordHash } = await getJoinSettings();
+  const paused = await pauseProblem(userId);
+  if (paused) return { mode, reason: 'paused', message: paused };
   const code = text(join?.code).toUpperCase();
   const password = typeof join?.password === 'string' && join.password.length <= 256 ? join.password : '';
   const refuse = (reason: JoinRefusal['reason'], message: string): JoinProof | JoinRefusal => mode === 'open' ? { by: 'open' } : { mode, reason, message };
@@ -75,11 +79,21 @@ export const isRefusal = (result: JoinProof | JoinRefusal): result is JoinRefusa
 /** Older apps cannot ask for an invite or a password, so they only get a text. */
 export function sendJoinRefusal(client: ClientConnection, refusal: JoinRefusal, understands: boolean) {
   if (understands) reply(client, 'auth:join_required', refusal);
+  // A newer app would not help.
+  else if (refusal.reason === 'paused') replyError(client, refusal.message);
   else replyError(client, `${refusal.message} Update Roguecord to join.`);
 }
 
-/** Uses the proof up, right before the account is created. Returns false if it became invalid. */
-export async function claimJoin(proof: JoinProof): Promise<boolean> {
+/** Uses the proof up, right before the account is created. Returns false if it became invalid, or if too many people join. */
+export async function claimJoin(proof: JoinProof, userId?: string): Promise<boolean> {
+  const giveBack = await claimPlace(userId);
+  if (!giveBack) return false;
+  if (await claimProof(proof)) return true;
+  giveBack();
+  return false;
+}
+
+async function claimProof(proof: JoinProof): Promise<boolean> {
   if (proof.by === 'invite') {
     const invite = await getInvite(proof.id);
     return !!invite && !await getInviteProblem(invite) && claimInvite(invite.id);
@@ -90,8 +104,14 @@ export async function claimJoin(proof: JoinProof): Promise<boolean> {
 
 export const releaseJoin = async (proof: JoinProof): Promise<void> => { if (proof.by === 'invite') await releaseInvite(proof.id); };
 
+/** What happens before somebody new can do anything. */
+export async function admitMember(proof: JoinProof, user: { id: string; username: string }) {
+  await addNewcomerSteps(user.id);
+  await applyInvite(proof, user);
+}
+
 /** Gives whoever joins the roles of their invite, as far as its creator may still hand them out. */
-export async function applyInvite(proof: JoinProof, user: { id: string; username: string }) {
+async function applyInvite(proof: JoinProof, user: { id: string; username: string }) {
   if (proof.by !== 'invite') return;
   const invite = await getInvite(proof.id);
   const inviter = invite && await getInviter(invite.creator_id);

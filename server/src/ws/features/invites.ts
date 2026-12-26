@@ -19,11 +19,10 @@ import { canGrantRoles, isAllUsersRoleKey, userHasPermission } from '../../permi
 import { hashSecret } from '../../secrets';
 import { connectionManager, type ClientConnection } from '../connectionManager';
 import { getInviteProblem } from '../shared/joining';
-import { readUseLimits } from '../shared/limits';
+import { MAX_INVITES_PER_MEMBER, readUseLimits } from '../shared/limits';
 import { hasResolvedPermission, requireServerPermission } from '../shared/permissionContext';
 import { reply, replyError } from '../shared/reply';
 
-const MAX_INVITES_PER_MEMBER = 100;
 const MIN_PASSWORD_LENGTH = 4;
 const MAX_PASSWORD_LENGTH = 128;
 

@@ -6,17 +6,26 @@ import {WebSocketServer} from 'ws';
 import dotenv from 'dotenv';
 import {clientAddress} from './clientAddress';
 import {databaseReady, dataDir} from './db';
+import {handlePictureRequest} from './http/pictures';
+import {handleMcpRequest} from './http/mcp';
+import {handleTagRequest} from './http/tag';
+import {handleWebhookRequest} from './http/webhooks';
 import {createWorker, logMediasoupNetworkConfig} from './mediasoup';
 import {getClientIceConfig} from './turn';
 import {probeTurnServerConfig} from './turnProbe';
 import {connectionManager} from './ws/connectionManager';
 import {handleMessage, handleClientDisconnect} from './ws/handlers';
+import {startEvents} from './ws/features/events';
+import {startPolls} from './ws/features/polls';
 import {startAfkCheck} from './ws/features/voiceActivity';
+import {startAutoArchive} from './ws/features/threads';
 import {startTemporaryChannels} from './ws/features/voiceChannels';
+import {startInboxFiles} from './ws/inboxFiles';
 import { setAdminKeyEnabled } from './admin';
 import { startRssPolling } from './rssPolling';
 import { getServer, getServerStorageSettings, getUsersWithLegacyDataUrlAvatars, hasAdminUser, updateUserProfile } from './models';
 import { hasValidFileSignature } from './storage/fileSignature';
+import { serveExpression } from './storage/expressionFiles';
 import type { S3StorageConfig } from './storage/s3Storage';
 import { getFileStreamFromS3 } from './storage/s3Storage';
 import { parseUserAvatarDataUrl, storeUserAvatar } from './storage/userAvatarStorage';
@@ -390,7 +399,19 @@ const resolveSafeStoredFilePath = (channelId: string, storageName: string) => {
 async function startServer() {
     await databaseReady();
     const server = http.createServer(async (req, res) => {
-        const requestUrl = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
+        // Null for what is no address, such as "//".
+        const requestUrl = URL.parse(req.url || '/', 'http://localhost');
+        if (!requestUrl) {
+            res.writeHead(400).end();
+            return;
+        }
+
+        if (await handleWebhookRequest(req, res, requestUrl)) return;
+        if (await handleMcpRequest(req, res, requestUrl)) return;
+        if (await handleTagRequest(req, res, requestUrl)) return;
+        if (req.method === 'GET' && await handlePictureRequest(res, requestUrl.pathname)) return;
+
+        if (await serveExpression(req, res, requestUrl.pathname)) return;
 
         if (req.method === 'GET' && /^(\/files)?\/server-icons\//.test(requestUrl.pathname)) {
             try {
@@ -715,6 +736,10 @@ async function startServer() {
         }
         startRssPolling();
         startAfkCheck();
+        startPolls().catch((error) => console.error('Could not start the polls:', error));
+        startEvents().catch((error) => console.error('Could not start the events:', error));
+        startAutoArchive();
+        startInboxFiles();
         startTemporaryChannels().catch((error) => console.error('Could not check temporary channels:', error));
         const adminKey = setAdminKeyEnabled(!(await hasAdminUser()));
         if (adminKey) {

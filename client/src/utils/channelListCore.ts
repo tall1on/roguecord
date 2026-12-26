@@ -1,4 +1,5 @@
-import type { Channel } from '../stores/chat'
+import type { ActiveMainPanel, Channel } from '../stores/chat'
+import { hasMessages } from './channelRules'
 
 export type ChannelListChannelType = Channel['type']
 
@@ -8,6 +9,9 @@ export type ChannelListChannelInput = {
   name: string
   type: ChannelListChannelType
   position: number
+  /** For a thread, its channel. */
+  parent_id?: string
+  locked?: boolean
   feed_url?: string | null
   allowed_role_ids?: string[]
   required_permissions?: string[]
@@ -29,13 +33,15 @@ export type ChannelListRoleInput = {
 }
 
 export type ChannelListActiveMainPanelInput = {
-  type: 'text' | 'voice' | 'folder'
+  type: ActiveMainPanel['type']
   channelId: string | null
 }
 
 export type ChannelListViewInput = {
   categories: ChannelListCategoryInput[]
   channels: ChannelListChannelInput[]
+  /** Those that are listed below their channels, in this order. */
+  threads?: ChannelListChannelInput[]
   roles: ChannelListRoleInput[]
   userRoleIds: string[]
   userRoleKeys: string[]
@@ -63,6 +69,7 @@ export type ChannelListViewChannel = ChannelListChannelInput & {
   baseRowClass: string
   iconClass: string
   showVoiceParticipants: boolean
+  threads: ChannelListViewChannel[]
 }
 
 export type ChannelListViewCategory = {
@@ -103,18 +110,16 @@ export const sortChannels = <T extends { position: number; name: string }>(chann
   })
 }
 
-const isUnreadEligible = (type: ChannelListChannelType): boolean => type === 'text' || type === 'rss'
-
 const isChannelActiveForPanel = (
   channel: ChannelListChannelInput,
   activeMainPanel: ChannelListActiveMainPanelInput
 ): boolean => {
-  if (channel.type === 'text' || channel.type === 'rss') {
+  if (hasMessages(channel.type)) {
     return activeMainPanel.type === 'text' && activeMainPanel.channelId === channel.id
   }
 
-  if (channel.type === 'folder') {
-    return activeMainPanel.type === 'folder' && activeMainPanel.channelId === channel.id
+  if (channel.type === 'folder' || channel.type === 'forum') {
+    return activeMainPanel.type === channel.type && activeMainPanel.channelId === channel.id
   }
 
   if (channel.type === 'voice' || channel.type === 'drive') {
@@ -129,11 +134,11 @@ const resolveChannelIconClass = (
   isActive: boolean,
   isHighlighted: boolean
 ): string => {
-  if (channel.type === 'text' || channel.type === 'rss') {
+  if (hasMessages(channel.type)) {
     return isActive || isHighlighted ? ACTIVE_CHANNEL_ICON_CLASS : DEFAULT_CHANNEL_ICON_CLASS
   }
 
-  if (channel.type === 'folder' || channel.type === 'drive') {
+  if (channel.type === 'folder' || channel.type === 'forum' || channel.type === 'drive') {
     return isActive ? ACTIVE_CHANNEL_ICON_CLASS : DEFAULT_CHANNEL_ICON_CLASS
   }
 
@@ -204,6 +209,17 @@ export const buildChannelListView = (input: ChannelListViewInput): ChannelListVi
     }
   }
 
+  const threadsByChannel = new Map<string, ChannelListChannelInput[]>()
+  for (const thread of input.threads ?? []) {
+    const parent = channelsById.get(thread.parent_id ?? '')
+    if (!parent) continue
+    // It is where its channel is, and keeps it in view while it is open.
+    const listed = { ...thread, category_id: parent.category_id }
+    channelsById.set(thread.id, listed)
+    if (activeChannelIds.has(thread.id)) activeChannelIds.add(parent.id)
+    threadsByChannel.set(parent.id, [...threadsByChannel.get(parent.id) ?? [], listed])
+  }
+
   const activeCategoryIds = new Set<string>()
   if (input.activeMainPanel.channelId) {
     const activePanelChannel = channelsById.get(input.activeMainPanel.channelId)
@@ -235,7 +251,7 @@ export const buildChannelListView = (input: ChannelListViewInput): ChannelListVi
   ): ChannelListViewChannel => {
     const isJoined = channel.id === input.activeVoiceChannelId
     const isActive = isJoined || isChannelActiveForPanel(channel, input.activeMainPanel)
-    const unreadEligible = isUnreadEligible(channel.type)
+    const unreadEligible = hasMessages(channel.type)
     const isUnread = unreadEligible && unreadChannelIdSet.has(channel.id)
     const hasMention = unreadEligible && mentionedChannelIdSet.has(channel.id)
     const isHighlighted = isUnread || hasMention
@@ -263,7 +279,8 @@ export const buildChannelListView = (input: ChannelListViewInput): ChannelListVi
             ? `${DEFAULT_CHANNEL_ROW_CLASS} ${MUTED_CHANNEL_CLASS}`
             : DEFAULT_CHANNEL_ROW_CLASS,
       iconClass: isJoined ? 'text-indigo-400' : resolveChannelIconClass(channel, isActive, isHighlighted),
-      showVoiceParticipants
+      showVoiceParticipants,
+      threads: (threadsByChannel.get(channel.id) ?? []).map((thread) => createChannelView(thread, categoryId)).filter((thread) => thread.isRendered)
     }
   }
 

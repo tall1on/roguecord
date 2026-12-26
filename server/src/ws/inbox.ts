@@ -2,6 +2,10 @@ import { randomBytes } from 'node:crypto';
 import { db } from '../db';
 import { keyId, refuseHost, verifyAuthSignature } from '../authKeys';
 import type { ClientConnection } from './connectionManager';
+import { inboxSettingsChanged } from '../signals';
+import { endCalls, handleInboxCall, leaveCalls } from './inboxCalls';
+import { forgetFiles, handleInboxFile, inboxFeatures } from './inboxFiles';
+import { startWatching, stopWatching } from './watch';
 
 const guild = new Map<ClientConnection, { uid: string; key: string }>();
 const sessions = new Map<ClientConnection, string>();
@@ -35,6 +39,13 @@ function broadcast(type: string, payload: unknown) {
   for (const client of sessions.keys()) send(client, type, payload);
 }
 
+inboxSettingsChanged.on(() => {
+  inboxFeatures().then((features) => broadcast('features', features)).catch((error) => console.error('Could not announce the inbox settings:', error));
+});
+
+/** All connected devices of a person. */
+const sessionsOf = (owner: string) => [...sessions].flatMap(([client, id]) => id === owner ? [client] : []);
+
 const touch = (owner: string, device: string, now: number) =>
   run('UPDATE dm_prekeys SET seen=? WHERE owner=? AND device=?', now, owner, device);
 
@@ -58,9 +69,12 @@ export async function revokeInbox(uid: string) {
   const id = old.fingerprint;
   for (const [client, owner] of sessions) if (owner === id) {
     sessions.delete(client);
+    stopWatching(client);
     client.ws.close(4003, 'Membership ended');
   }
   await run('DELETE FROM dm_queue WHERE sender=? OR recipient=?', id, id);
+  endCalls(id);
+  await forgetFiles(id);
   broadcast('removed', { id });
 }
 
@@ -71,13 +85,15 @@ export async function enableInbox(client: ClientConnection, uid: string, key: st
 }
 
 export function disconnectInbox(client: ClientConnection) {
+  leaveCalls(client);
   guild.delete(client);
   sessions.delete(client);
+  stopWatching(client);
   devices.delete(client);
   challenges.delete(client);
 }
 
-// Dedicated inbox sockets never acquire a guild userId or change voice/presence.
+// Dedicated inbox sockets never acquire a guild userId or touch voice. One that watches the server makes its owner online.
 export async function handleInbox(client: ClientConnection, type: string, p: any) {
   const auth = guild.get(client);
   if (type === 'dm:register' && auth && client.userId === auth.uid) {
@@ -128,6 +144,7 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
     if (device) devices.set(client, device);
     sessions.set(client, p.id);
     send(client, 'directory', await rows(directory));
+    if (device) send(client, 'features', await inboxFeatures());
     if (device && (!stock || stock.used >= 12)) send(client, 'refill', {});
     const waiting = await rows(`SELECT sender, id, body FROM dm_queue WHERE recipient=? AND device=?
       AND sender IN (SELECT fingerprint FROM ${members}) ORDER BY rowid`, p.id, device ?? '');
@@ -138,6 +155,17 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
   const sender = sessions.get(client);
   if (!sender) return;
   const device = devices.get(client);
+  if (type === 'dm:watch') {
+    const [member] = await rows<{uid: string}>(`SELECT uid FROM ${members} WHERE fingerprint=?`, sender);
+    client.threads = p?.threads === true;
+    if (member && sessions.get(client) === sender && client.ws.readyState === 1) await startWatching(client, member.uid);
+    return;
+  }
+  if (type.startsWith('dm:file_')) return handleInboxFile(client, sender, type.slice(3), p);
+  if (type.startsWith('dm:call_')) {
+    return handleInboxCall({ client, owner: sender, device, sessionsOf }, type.slice(3), p, async peer =>
+      (await rows(`SELECT 1 FROM ${members} WHERE fingerprint IN (?,?)`, sender, peer)).length === 2);
+  }
   if (type === 'dm:publish' && device) {
     if (!Array.isArray(p?.keys) || p.keys.length !== 16 || !p.keys.every(curveKey) || new Set(p.keys).size !== 16) return;
     const batch = JSON.stringify(p.keys);
@@ -162,6 +190,7 @@ export async function handleInbox(client: ClientConnection, type: string, p: any
         // The user's other devices stay, with the messages that wait for them.
         for (const [target, owner] of sessions) if (owner === sender && devices.get(target) === device) {
           sessions.delete(target);
+          stopWatching(target);
           target.ws.close(4003, 'Membership ended');
         }
         broadcast('removed', { id: sender });

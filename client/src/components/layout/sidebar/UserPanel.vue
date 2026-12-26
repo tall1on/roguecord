@@ -4,6 +4,7 @@ import { Circle, EyeOff, Headphones, Mic, MicOff, MinusCircle, Moon, Settings } 
 import AppAvatar from '../../common/AppAvatar.vue'
 import { useChatStore, type PresenceStatus } from '../../../stores/chat'
 import { useVoiceControlStore } from '../../../stores/voiceControl'
+import { inPrivateCall } from '../../../utils/privateCallState'
 import { useWebRtcStore } from '../../../stores/webrtc'
 import { keepMenuInView } from '../../../utils/menuPosition'
 import { getPresenceStatusColorClass, getPresenceStatusLabel } from '../../../utils/presence'
@@ -114,11 +115,11 @@ onUnmounted(() => {
         <button class="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-zinc-800 text-zinc-400 hover:text-white transition-colors" title="Settings" @click="emit('open-admin')">
           <Settings class="w-4 h-4" />
         </button>
-        <button class="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed" :disabled="!webrtcStore.activeVoiceChannelId" :class="voiceControl.isMicOff ? 'text-red-400' : 'text-zinc-400 hover:text-white'" :title="voiceControl.micLabel" :aria-label="voiceControl.micLabel" @click="webrtcStore.toggleMute()">
+        <button class="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors disabled:opacity-50 disabled:cursor-not-allowed" :disabled="!webrtcStore.activeVoiceChannelId && !inPrivateCall" :class="voiceControl.isMicOff ? 'text-red-400' : 'text-zinc-400 hover:text-white'" :title="voiceControl.micLabel" :aria-label="voiceControl.micLabel" @click="webrtcStore.toggleMute()">
           <MicOff v-if="voiceControl.isMicOff" class="w-4 h-4" />
           <Mic v-else class="w-4 h-4" />
         </button>
-        <button class="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors relative disabled:opacity-50 disabled:cursor-not-allowed" :disabled="!webrtcStore.activeVoiceChannelId" :class="webrtcStore.isDeafened ? 'text-red-400' : 'text-zinc-400 hover:text-white'" :title="webrtcStore.isDeafened ? 'Undeafen' : 'Deafen'" @click="webrtcStore.toggleDeafen()">
+        <button class="w-8 h-8 flex items-center justify-center rounded-lg hover:bg-zinc-800 transition-colors relative disabled:opacity-50 disabled:cursor-not-allowed" :disabled="!webrtcStore.activeVoiceChannelId && !inPrivateCall" :class="webrtcStore.isDeafened ? 'text-red-400' : 'text-zinc-400 hover:text-white'" :title="webrtcStore.isDeafened ? 'Undeafen' : 'Deafen'" @click="webrtcStore.toggleDeafen()">
           <Headphones class="w-4 h-4" />
           <div v-if="webrtcStore.isDeafened" class="absolute w-5 h-[1.5px] bg-red-400 rotate-45 rounded-full"></div>
         </button>

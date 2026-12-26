@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watchEffect } from 'vue'
 import { useChatStore } from '../../../stores/chat'
 import { soundWhileReading, useNotificationsStore } from '../../../stores/notifications'
 import { desktopNotifications, enableDesktopNotifications, notificationPrivacy } from '../../../utils/desktopNotifications'
@@ -33,8 +33,10 @@ const channels = computed(() => notifications.settings.flatMap((setting) => {
     ...(notifications.isChannelMuted(channel.id) && setting.muted_until !== null ? ['Muted'] : []),
     ...(setting.suppress_everyone === null ? [] : [setting.suppress_everyone ? '@everyone ignored' : '@everyone allowed'])
   ]
-  return parts.length ? [{ id: channel.id, name: channel.name, text: parts.join(', ') }] : []
+  return parts.length ? [{ id: channel.id, name: `${channel.type === 'thread' ? '' : '#'}${channel.name}`, text: parts.join(', ') }] : []
 }))
+// Threads are only known by name when they are open somewhere.
+watchEffect(() => { for (const { channel_id: id } of notifications.settings) if (id && !chatStore.channels.some((channel) => channel.id === id)) chatStore.askForThread(id) })
 const resetChannel = (id: string) => notifications.change(id, { level: null, suppress_everyone: null, mute_for: null })
 
 const sounds = Object.entries(SOUNDS) as [SoundId, { label: string }][]
@@ -94,8 +96,8 @@ const setSound = (id: SoundId, on: boolean) => { mutedSounds.value = on ? mutedS
           <h4 class="mb-2 text-sm font-medium text-zinc-200">Channels with their own settings</h4>
           <ul class="divide-y divide-white/5">
             <li v-for="channel in channels" :key="channel.id" class="flex items-center gap-3 py-2 text-sm">
-              <span class="min-w-0 flex-1"><span class="block truncate font-medium text-zinc-200">#{{ channel.name }}</span><span class="text-xs text-zinc-500">{{ channel.text }}</span></span>
-              <button type="button" class="rounded-lg px-3 py-1.5 font-medium text-zinc-400 hover:bg-zinc-800 hover:text-white" :aria-label="`Reset #${channel.name}`" @click="resetChannel(channel.id)">Reset</button>
+              <span class="min-w-0 flex-1"><span class="block truncate font-medium text-zinc-200">{{ channel.name }}</span><span class="text-xs text-zinc-500">{{ channel.text }}</span></span>
+              <button type="button" class="rounded-lg px-3 py-1.5 font-medium text-zinc-400 hover:bg-zinc-800 hover:text-white" :aria-label="`Reset ${channel.name}`" @click="resetChannel(channel.id)">Reset</button>
             </li>
           </ul>
         </div>

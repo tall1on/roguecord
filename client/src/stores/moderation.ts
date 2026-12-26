@@ -29,4 +29,4 @@ export const useModerationStore = defineStore('moderation', () => {
 })
 
 /** The accounts of the server itself, which nobody can moderate. */
-export const isBuiltInUser = (user: Pick<User, 'role'>) => user.role === 'system' || user.role === 'bot'
+export const isBuiltInUser = (user: Pick<User, 'role' | 'is_webhook'>) => user.role === 'system' || user.role === 'bot' || user.is_webhook === true

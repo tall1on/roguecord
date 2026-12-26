@@ -3,6 +3,7 @@ import { defineAsyncComponent } from 'vue'
 import { useChatStore, type Message, type User } from '../stores/chat'
 import { isBuiltInUser, useModerationStore } from '../stores/moderation'
 import { onServerEvent, onServerReset } from '../stores/serverEvents'
+import { useServerTagsStore } from '../stores/serverTags'
 import { openDialog } from '../ui/dialogs'
 import { addMenuSection, type MenuItem } from '../ui/menus'
 import MemberInfo from '../components/moderation/MemberInfo.vue'
@@ -55,6 +56,7 @@ export const startModeration = () => {
   const latest = (user: User) => chat.users.find((entry) => entry.id === user.id) ?? user
   const isSelf = (id: string) => id === chat.currentUser?.id
 
+  const serverTags = useServerTagsStore()
   onServerEvent('authenticated', () => { chat.requestModerationState() })
   onServerEvent('moderation_state', moderation.apply)
   onServerEvent('user_updated', ({ user }) => { if (user) renameInMessages(user) })
@@ -66,7 +68,7 @@ export const startModeration = () => {
     order: 50,
     items: ({ user }) => {
       const member = latest(user)
-      return member.nickname || moderation.timeouts.has(member.id) ? [{ id: 'info', label: 'Member', component: MemberInfo }] : []
+      return member.is_bot || member.nickname || moderation.timeouts.has(member.id) || serverTags.get(member.id) ? [{ id: 'info', label: 'Member', component: MemberInfo }] : []
     }
   })
 

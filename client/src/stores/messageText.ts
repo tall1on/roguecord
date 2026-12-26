@@ -4,12 +4,14 @@ import { createMentionDirectory, decodeMentions, encodeMentions, type MentionNam
 import { toPlainText } from '../utils/messageText'
 import { isAllUsersRoleKey } from '../utils/serverPermissions'
 import { useChatStore } from './chat'
+import { useExpressionsStore } from './expressions'
 
-const TOKEN = /<(@[&!]?|#)([\w-]{1,64})>/g
+const TOKEN = /<(@[&!]?|#|a?:\w{2,32}:)([\w-]{1,64})>/g
 
 /** The names behind the ids in messages: for showing them, for typing them and for text without markup. */
 export const useMessageTextStore = defineStore('messageText', () => {
   const chat = useChatStore()
+  const expressions = useExpressionsStore()
 
   /** The server's own accounts write messages, but nobody can mention them. */
   const members = computed(() => chat.users.filter(({ role }) => role !== 'system' && role !== 'bot'))
@@ -18,19 +20,23 @@ export const useMessageTextStore = defineStore('messageText', () => {
   const channelsById = computed(() => new Map(chat.channels.map((channel) => [channel.id, channel])))
   const mentionableRoles = computed(() => chat.serverRoles.filter(({ key }) => !isAllUsersRoleKey(key)))
   const directory = computed(() => createMentionDirectory(
-    members.value.map(({ id, username }) => ({ id, name: username })), mentionableRoles.value, chat.channels))
+    members.value.map(({ id, username }) => ({ id, name: username })), mentionableRoles.value, chat.channels, expressions.emojis))
 
   /** The names of everything that these texts mention, for the functions that build HTML or text from them. */
   const namesIn = (contents: readonly string[]): MentionNames => {
-    const names: MentionNames = { users: new Map(), roles: new Map(), channels: new Map() }
+    const names: MentionNames = { users: new Map(), roles: new Map(), channels: new Map(), emojis: new Map() }
     for (const content of contents) {
       for (const [, sign, id] of content.matchAll(TOKEN)) {
         if (sign === '#') {
           const channel = channelsById.value.get(id!)
           if (channel) names.channels.set(id!, channel.name)
+          else chat.askForThread(id!)
         } else if (sign === '@&') {
           const role = rolesById.value.get(id!)
           if (role) names.roles.set(id!, { name: role.name, color: role.color })
+        } else if (sign!.endsWith(':')) {
+          const emoji = expressions.get('emoji', id!)
+          if (emoji) names.emojis!.set(id!, { name: emoji.name, url: emoji.url })
         } else if (!names.users.has(id!)) {
           const user = usersById.value.get(id!)
           if (user) names.users.set(id!, { name: user.username, color: chat.getPrimaryServerRole(user)?.color ?? null })

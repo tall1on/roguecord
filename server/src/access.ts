@@ -1,5 +1,6 @@
 import { db } from './db';
-import type { Category, Channel } from './models/channels';
+import { threadPermissions } from './channelRules';
+import type { Category, Channel, ForumTag } from './models/channels';
 import {
   ALL_USERS_ROLE_KEY,
   explainChannelPermissions,
@@ -15,6 +16,7 @@ import {
   type PermissionReason,
   type ServerPermission
 } from './permissions';
+import { findThread, threadsLoaded } from './threadIndex';
 
 /** `until` is in milliseconds since 1970. */
 export type MemberTimeout = { user_id: string; until: number; reason: string | null; moderator_user_id: string };
@@ -42,8 +44,13 @@ export class AccessSnapshot {
     this.channelsById = new Map(channels.map((channel) => [channel.id, channel]));
   }
 
+  /** A channel or a thread. A thread is not in `channels`, because there can be thousands. */
   channel(channelId: string): Channel | undefined {
-    return this.channelsById.get(channelId);
+    const channel = this.channelsById.get(channelId);
+    if (channel) return channel;
+    const thread = findThread(channelId);
+    const parent = thread && this.channelsById.get(thread.parent_id);
+    return parent && { ...parent, id: thread.id, name: thread.name, type: 'thread', topic: null, tag_required: 0, tags: undefined, parent_id: parent.id };
   }
 
   rolesOf(userId: string): AccessRole[] {
@@ -59,21 +66,39 @@ export class AccessSnapshot {
     return timeout && !rolesIncludeAdmin(this.rolesOf(userId)) ? timeout : null;
   }
 
+  /** Members who still have to accept the rules of the server. */
+  newcomers: ReadonlySet<string> = new Set();
+
+  /** Until they do, they can only read, like in a timeout. Never admins. */
+  mustAcceptRules(userId: string): boolean {
+    return this.newcomers.has(userId) && !rolesIncludeAdmin(this.rolesOf(userId));
+  }
+
+  /** Whether a member keeps their roles but not their rights. */
+  isLimited(userId: string): boolean {
+    return this.timeoutOf(userId) !== null || this.mustAcceptRules(userId);
+  }
+
+  /** Why a limited member cannot do something that needs no right, or null. */
+  limitProblem(userId: string): string | null {
+    if (this.timeoutOf(userId)) return 'You are timed out';
+    return this.mustAcceptRules(userId) ? 'Accept the rules of this server first' : null;
+  }
+
   /** Permissions on the whole server, without any overrides. */
   serverPermissions(userId: string): ReadonlySet<ServerPermission> {
     let granted = this.byMember.get(userId);
     if (!granted) {
       granted = new Set(resolveUserPermissions(this.rolesOf(userId)));
-      if (this.timeoutOf(userId)) granted = limitToTimeout(granted);
+      if (this.isLimited(userId)) granted = limitToTimeout(granted);
       this.byMember.set(userId, granted);
     }
     return granted;
   }
 
-  /** Permissions in a channel. A channel that does not exist grants nothing. */
+  /** Permissions in a channel or thread. A channel that does not exist grants nothing. */
   channelPermissions(userId: string, channelId: string): ReadonlySet<ServerPermission> {
-    const channel = this.channelsById.get(channelId);
-    return channel ? this.resolve(userId, channel) : new Set();
+    return this.inPlace(channelId, (channel) => this.resolve(userId, channel)) ?? new Set();
   }
 
   /** Permissions a new channel in this category would have. Null is the part without a category. */
@@ -88,17 +113,18 @@ export class AccessSnapshot {
   /** Whether links of this author show a preview. The server's own accounts always may. A timeout changes nothing in old messages. */
   embedsLinksOf(author: { id: string; role?: string | null }, channelId: string): boolean {
     if (author.role === 'system' || author.role === 'bot') return true;
-    const channel = this.channelsById.get(channelId);
-    return !!channel && (this.timeoutOf(author.id) ? this.withoutTimeout(author.id, channel) : this.resolve(author.id, channel)).has('embed_links');
+    return !!this.inPlace(channelId, (channel) => this.isLimited(author.id) ? this.withoutTimeout(author.id, channel) : this.resolve(author.id, channel))?.has('embed_links');
   }
 
+  /** For a thread this explains its channel, which decides about it. */
   explain(userId: string, channelId: string): Map<ServerPermission, PermissionReason> | null {
-    const channel = this.channelsById.get(channelId);
+    const channel = this.channelsById.get(findThread(channelId)?.parent_id ?? channelId);
     if (!channel) return null;
     const reasons = explainChannelPermissions({ userId, roles: this.rolesOf(userId), channel, overrides: this.overrides });
-    if (this.timeoutOf(userId)) {
+    if (this.isLimited(userId)) {
+      const by = this.timeoutOf(userId) ? 'timeout' : 'rules';
       for (const [permission, { granted }] of reasons) {
-        if (granted && !TIMEOUT_PERMISSIONS.includes(permission)) reasons.set(permission, { granted: false, by: 'timeout' });
+        if (granted && !TIMEOUT_PERMISSIONS.includes(permission)) reasons.set(permission, { granted: false, by });
       }
     }
     return reasons;
@@ -114,12 +140,20 @@ export class AccessSnapshot {
     return this.categories.filter(({ id }) => used.has(id) || this.categoryPermissions(userId, id).has('view_channel'));
   }
 
+  /** The one place where a thread gets its rights: those of its channel, and none without it. */
+  private inPlace(channelId: string, resolve: (channel: Channel) => ReadonlySet<ServerPermission>): ReadonlySet<ServerPermission> | null {
+    const thread = findThread(channelId);
+    const channel = this.channelsById.get(thread?.parent_id ?? channelId);
+    if (!channel) return null;
+    return thread ? threadPermissions(resolve(channel), thread) : resolve(channel);
+  }
+
   private resolve(userId: string, channel: { id: string; category_id: string | null }): ReadonlySet<ServerPermission> {
     const key = `${userId} ${channel.id || `category:${channel.category_id}`}`;
     let granted = this.byChannel.get(key);
     if (!granted) {
       granted = this.withoutTimeout(userId, channel);
-      if (this.timeoutOf(userId)) granted = limitToTimeout(granted);
+      if (this.isLimited(userId)) granted = limitToTimeout(granted);
       this.byChannel.set(key, granted);
     }
     return granted;
@@ -152,8 +186,15 @@ function endTimeoutsOnTime(timeouts: readonly MemberTimeout[]) {
 }
 
 async function load(): Promise<AccessSnapshot> {
+  await threadsLoaded();
   const roles = await db.all<AccessRole>('SELECT id, key, name, permissions, position FROM server_roles WHERE server_id = (SELECT id FROM servers LIMIT 1)');
-  const channels = await db.all<Channel>('SELECT * FROM channels ORDER BY COALESCE(category_id, id) ASC, position ASC, name COLLATE NOCASE ASC');
+  const channels = await db.all<Channel>("SELECT * FROM channels WHERE type <> 'thread' ORDER BY COALESCE(category_id, id) ASC, position ASC, name COLLATE NOCASE ASC");
+  const forums = new Map(channels.filter(({ type }) => type === 'forum').map((channel) => [channel.id, channel.tags = [] as ForumTag[]]));
+  if (forums.size) {
+    for (const { channel_id, ...tag } of await db.all<ForumTag & { channel_id: string }>('SELECT channel_id, id, name, emoji FROM forum_tags ORDER BY position')) {
+      forums.get(channel_id)?.push(tag);
+    }
+  }
   const categories = await db.all<Category>('SELECT id, name, position FROM categories ORDER BY position ASC');
   const overrides = await db.all<Record<string, unknown>>('SELECT * FROM channel_permission_overrides');
   const members = await db.all<{ user_id: string; server_role_id: string }>('SELECT user_id, server_role_id FROM user_server_roles');
@@ -171,6 +212,9 @@ async function load(): Promise<AccessSnapshot> {
     new Map(timeouts.map((timeout) => [timeout.user_id, timeout])));
 }
 
+const loadNewcomers = async (): Promise<ReadonlySet<string>> =>
+  new Set((await db.all<{ user_id: string }>("SELECT user_id FROM member_steps WHERE step = 'rules'")).map(({ user_id }) => user_id));
+
 let version = 0;
 let current: AccessSnapshot | null = null;
 let loading: Promise<AccessSnapshot> | null = null;
@@ -186,6 +230,7 @@ export function getAccess(): Promise<AccessSnapshot> {
       for (;;) {
         const started = version;
         const snapshot = await load();
+        snapshot.newcomers = await loadNewcomers();
         // Something changed while loading, so parts of this can be old.
         if (started === version) return current = snapshot;
       }
@@ -196,7 +241,7 @@ export function getAccess(): Promise<AccessSnapshot> {
   return loading;
 }
 
-/** Call after every write to roles, their members, channels, categories, overrides or timeouts. */
+/** Call after every write to roles, their members, channels, categories, overrides, timeouts or `member_steps`. */
 export function invalidateAccess(): void {
   version++;
   current = null;

@@ -3,26 +3,24 @@ import { computed } from 'vue'
 import { Volume2 } from 'lucide-vue-next'
 import KeybindInput from '../access/KeybindInput.vue'
 import AppAvatar from '../common/AppAvatar.vue'
-import { useChatStore } from '../../stores/chat'
+import { useCallHostStore } from '../../stores/callHost'
 import { useKeybindsStore } from '../../stores/keybinds'
-import { useWebRtcStore } from '../../stores/webrtc'
 import { useWhisperStore } from '../../stores/whisper'
 import { isCallChannel } from '../../utils/voiceChannels'
 import DialogFrame from '../ui/DialogFrame.vue'
 
 const emit = defineEmits<{ close: [] }>()
-const chat = useChatStore()
-const rtc = useWebRtcStore()
+const host = useCallHostStore()
 const whisper = useWhisperStore()
 const keybinds = useKeybindsStore()
 
-const channels = computed(() => chat.activeServerChannels.filter((channel) => isCallChannel(channel) && chat.canInChannel(channel.id, 'whisper')))
+const channels = computed(() => host.channels.filter((channel) => isCallChannel(channel) && host.canInChannel(channel.id, 'whisper')))
 /** People in calls, and those chosen earlier. */
 const people = computed(() => {
-  const inCalls = new Set(channels.value.flatMap(({ id }) => (rtc.channelParticipants.get(id) ?? []).map((user) => user.id)))
-  return chat.users.filter(({ id }) => id !== chat.currentUser?.id && (inCalls.has(id) || whisper.targets.userIds.includes(id)))
+  const inCalls = new Set(channels.value.flatMap(({ id }) => (host.hostParticipants.get(id) ?? []).map((user) => user.id)))
+  return host.users.filter(({ id }) => id !== host.currentUser?.id && (inCalls.has(id) || whisper.targets.userIds.includes(id)))
 })
-const blocked = computed(() => chat.users.filter(({ id }) => whisper.blockedIds.includes(id)))
+const blocked = computed(() => host.users.filter(({ id }) => whisper.blockedIds.includes(id)))
 </script>
 
 <template>

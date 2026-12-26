@@ -1,10 +1,14 @@
 import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
+import { notify } from '../ui/notices'
 import { notificationPrivacy, showDesktopNotification } from '../utils/desktopNotifications'
+import { withThreadSettings } from '../utils/channelRules'
 import {
   isMuted, nextUnmute, resolveNotifications, wantsNotification, type NotificationLevel, type NotificationSetting
 } from '../utils/notificationRules'
+import { nameWithBadge } from '../utils/messageOrigins'
 import { storedRef } from '../utils/preferences'
+import { threadKey, type Letter } from '../utils/inboxTypes'
 import { playSound } from '../utils/sounds'
 import { useChatStore, type Message } from './chat'
 import { useMessageTextStore } from './messageText'
@@ -54,7 +58,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
   })
 
   const get = (channelId: string | null) => settings.value.find((entry) => (entry.channel_id ?? null) === channelId)
-  const isChannelMuted = (channelId: string) => resolveNotifications(settings.value, channelId, now.value).muted
+  /** A thread is like its channel, apart from what is set for it alone. */
+  const resolve = (channelId: string) => {
+    const parentId = chat.threads.get(channelId)?.parent_id
+    return resolveNotifications(parentId ? withThreadSettings(settings.value, channelId, parentId, now.value) : settings.value, channelId, now.value)
+  }
+  const isChannelMuted = (channelId: string) => resolve(channelId).muted
   const isServerMuted = computed(() => isMuted(get(null), now.value))
   const mutedChannelIds = computed(() => new Set(chat.channels.filter(({ id }) => isChannelMuted(id)).map(({ id }) => id)))
   /** Without the muted ones. */
@@ -65,12 +74,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
 
   const describe = (message: Message) => {
     const channel = chat.channels.find(({ id }) => id === message.channel_id)
-    const author = message.user?.username || 'Somebody'
+    const author = nameWithBadge(message.user)
     const server = chat.server?.title || 'Roguecord'
     if (notificationPrivacy.value === 'nothing') return { title: 'New message', body: server }
-    const title = `${author} in #${channel?.name ?? 'channel'}`
+    const title = `${author} in ${channel?.type === 'thread' ? '' : '#'}${channel?.name ?? 'channel'}`
     if (notificationPrivacy.value === 'sender') return { title, body: server }
-    const text = messageText.toPlain(message.content, { preview: true })
+    const text = messageText.toPlain(message.content || message.embed_text || '', { preview: true })
     return { title, body: text ? (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text) : 'Sent an attachment' }
   }
 
@@ -79,7 +88,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   /** For every new message of somebody else. */
   const notifyMessage = (message: Message) => {
     readClock()
-    if (doNotDisturb() || !wantsNotification(message, chat.currentUser, resolveNotifications(settings.value, message.channel_id, now.value))) return
+    if (doNotDisturb() || !wantsNotification(message, chat.currentUser, resolve(message.channel_id))) return
     const reading = chat.isReadingChannel(message.channel_id)
     if (!webrtc.isDeafened && (!reading || soundWhileReading.value)) playSound('message')
     if (reading) return
@@ -91,26 +100,66 @@ export const useNotificationsStore = defineStore('notifications', () => {
     })
   }
 
-  /** The member can be on another server by the time they click. */
-  const openChannel = async (channelId: string, address: string | undefined) => {
-    const { goToChannel, goToServer } = await loadNavigation()
-    if (chat.channels.some(({ id }) => id === channelId)) return goToChannel(channelId)
-    if (!address || !chat.savedConnections.some((connection) => connection.address === address)) return
-    const stop = onServerEvent('channels_list', () => {
-      stop()
-      goToChannel(channelId)
+  /** For messages on a server that is not open. That server already checked what the member wants to hear about. */
+  const notifyElsewhere = (address: string, serverName: string, message: { channel_id: string; channel: string; author: string; text: string }) => {
+    if (!webrtc.isDeafened) playSound('message')
+    const title = `${message.author} in #${message.channel}`
+    showDesktopNotification({
+      ...(notificationPrivacy.value === 'nothing' ? { title: 'New message', body: serverName }
+        : { title, body: notificationPrivacy.value === 'sender' ? serverName : `${message.text || 'Sent an attachment'}\n${serverName}` }),
+      tag: `channel:${message.channel_id}`,
+      onOpen: () => openChannel(message.channel_id, address)
     })
-    goToServer(address)
   }
 
-  const notifyPrivateMessage = () => {
+  /** Events in a channel follow its settings, all others those of the server. */
+  const wantsEvents = (channelId: string | null) => {
+    readClock()
+    const { muted, level } = resolveNotifications(settings.value, channelId ?? '', now.value)
+    return !doNotDisturb() && !muted && level !== 'none'
+  }
+
+  /** About an event that the member is interested in. With `channelId` they can join right away. */
+  const notifyEvent = (
+    { text, serverName, tag, address, eventId, channelId }: { text: string; serverName?: string; tag: string; address: string; eventId: string; channelId: string | null }
+  ) => {
+    if (!webrtc.isDeafened) playSound('message')
+    const join = () => openChannel(channelId!, address)
+    const showDetails = async () => (await import('../ui/eventDialogs')).openEventOn(address, eventId)
+    notify(serverName ? `${text} (${serverName})` : text, channelId ? { label: 'Join', run: join } : { label: 'Show', run: showDetails })
+    const server = serverName ?? chat.server?.title ?? 'Roguecord'
+    showDesktopNotification({
+      ...(notificationPrivacy.value === 'nothing' ? { title: 'An event', body: server } : { title: text, body: server }),
+      tag,
+      onOpen: channelId ? join : showDetails
+    })
+  }
+
+  /** The member can be on another server by the time they click. */
+  const openChannel = async (channelId: string, address: string | undefined) => (await loadNavigation()).goToChannelOn(address, channelId)
+
+  /** Something new in a private conversation. The text itself never leaves the app. */
+  const notifyPrivate = (event: string, letter: Letter, hint = 'Open Roguecord to read it.') => {
     if (doNotDisturb()) return
-    if (!webrtc.isDeafened) playSound('privateMessage')
-    showDesktopNotification({ title: 'New private message', body: 'Open Roguecord to read it.', tag: 'private', onOpen: async () => (await loadNavigation()).goToPrivateMessages() })
+    const thread = threadKey(letter.members)
+    const reading = chat.inbox.readThread === thread && document.hasFocus()
+    if (!webrtc.isDeafened && (!reading || soundWhileReading.value)) playSound('privateMessage')
+    if (reading) return
+    const name = chat.inbox.contacts.find(({ id }) => id === letter.sender)?.name ?? letter.names[letter.sender]
+    showDesktopNotification({
+      title: name && notificationPrivacy.value !== 'nothing' ? `${event} from ${name}` : event,
+      body: hint,
+      tag: `private:${thread}`,
+      onOpen: async () => (await loadNavigation()).goToConversation(thread)
+    })
+  }
+  const notifyPrivateMessage = (letter: Letter) => {
+    // Calls ring instead.
+    if (!letter.call) notifyPrivate('New private message', letter)
   }
 
   return {
     settings, available, isServerMuted, mutedChannelIds, unreadChannelIds,
-    get, isChannelMuted, change, markRead, notifyMessage, notifyPrivateMessage
+    get, isChannelMuted, change, markRead, notifyMessage, notifyElsewhere, notifyPrivate, notifyPrivateMessage, wantsEvents, notifyEvent, doNotDisturb
   }
 })

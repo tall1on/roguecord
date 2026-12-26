@@ -1,5 +1,6 @@
 import { Clock, Ear, EarOff, Headphones, MicOff, PhoneOff } from 'lucide-vue-next'
 import { defineAsyncComponent } from 'vue'
+import { useCallHostStore } from '../stores/callHost'
 import { useChatStore } from '../stores/chat'
 import { useVoiceControlStore } from '../stores/voiceControl'
 import { useWebRtcStore } from '../stores/webrtc'
@@ -13,6 +14,7 @@ const MoveMemberMenuItem = defineAsyncComponent(() => import('../components/voic
 
 export const startVoice = () => {
   const chat = useChatStore()
+  const host = useCallHostStore()
   const webrtc = useWebRtcStore()
   const control = useVoiceControlStore()
   const whisper = useWhisperStore()
@@ -42,7 +44,7 @@ export const startVoice = () => {
     id: 'whisper',
     order: 150,
     items: ({ user, channelId }) => {
-      if (!whisper.isSupported || user.id === chat.currentUser?.id) return []
+      if (!whisper.isSupported || !host.isViewed || user.id === chat.currentUser?.id) return []
       const isTarget = whisper.targets.userIds.includes(user.id)
       const isBlocked = whisper.blockedIds.includes(user.id)
       return [
@@ -90,6 +92,7 @@ export const startVoice = () => {
       // The channel list passes less than the whole channel.
       const channel = chat.channels.find((entry) => entry.id === id)
       if (!channel || !isCallChannel(channel) || channel.user_limit === undefined) return []
+      if (!host.isViewed) return []
       const isTarget = whisper.targets.channelIds.includes(channel.id)
       return [
         ...(isTarget || (whisper.canWhisper && chat.canInChannel(channel.id, 'whisper')) ? [{
@@ -104,7 +107,7 @@ export const startVoice = () => {
     supportsVoiceSettings(chat.channels) && chat.canInCategory(categoryId, 'create_temporary_channels')
       ? [{ id: 'create-temporary', label: 'Create temporary channel', icon: Clock, run: () => openCreateTemporaryChannel(categoryId) }]
       : []
-  addMenuSection('channel', { id: 'temporary', order: 510, items: ({ channel }) => temporaryItems(channel.category_id ?? null) })
+  addMenuSection('channel', { id: 'temporary', order: 510, items: ({ channel }) => channel.type === 'thread' ? [] : temporaryItems(channel.category_id ?? null) })
   addMenuSection('category', { id: 'temporary', order: 510, items: ({ categoryId }) => temporaryItems(categoryId) })
   addMenuSection('channelList', { id: 'temporary', order: 510, items: () => temporaryItems(null) })
 }

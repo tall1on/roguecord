@@ -3,6 +3,7 @@ import { storedRef } from './preferences'
 export const SOUNDS = {
   message: { label: 'New message', file: '/wav/new_notification.mp3' },
   privateMessage: { label: 'New private message', file: '/wav/new_notification.mp3' },
+  call: { label: 'Private call', file: '/wav/new_notification.mp3' },
   screenShare: { label: 'Somebody shares their screen', file: '/wav/screenshare.mp3' }
 } as const
 export type SoundId = keyof typeof SOUNDS

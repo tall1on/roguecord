@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { AtSign, Hash, Users } from 'lucide-vue-next'
+import { AtSign, Hash, SquareSlash, Users } from 'lucide-vue-next'
 import { ref, watch } from 'vue'
 import type { SuggestionCandidate } from '../../utils/composerSuggestions'
 import AppAvatar from '../common/AppAvatar.vue'
@@ -11,7 +11,7 @@ const emit = defineEmits<{ pick: [suggestion: SuggestionCandidate] }>()
 const list = ref<HTMLElement | null>(null)
 watch(active, (index) => list.value?.children[index]?.scrollIntoView({ block: 'nearest' }), { flush: 'post' })
 
-const icons = { role: Users, channel: Hash, everyone: AtSign }
+const icons = { role: Users, channel: Hash, everyone: AtSign, command: SquareSlash }
 </script>
 
 <template>
@@ -43,6 +43,7 @@ const icons = { role: Users, channel: Hash, everyone: AtSign }
         image-class="h-full w-full object-cover"
         :class="suggestion.online ? '' : 'opacity-50'"
       />
+      <img v-else-if="suggestion.imageUrl" :src="suggestion.imageUrl" alt="" class="h-6 w-6 shrink-0 object-contain" />
       <span v-else-if="suggestion.kind === 'emoji'" class="grid h-6 w-6 shrink-0 place-items-center text-lg leading-none">{{ suggestion.insert }}</span>
       <component :is="icons[suggestion.kind]" v-else class="mx-1 h-4 w-4 shrink-0 text-zinc-500" />
       <span class="min-w-0 truncate font-medium" :class="{ 'role-color': suggestion.color }" :style="suggestion.color ? { color: suggestion.color } : undefined">{{ suggestion.name }}</span>

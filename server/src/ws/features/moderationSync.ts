@@ -13,6 +13,7 @@ async function describeModeration(access: AccessSnapshot, userId: string) {
   const own = access.timeoutOf(userId);
   return {
     own_timeout: own && { until: own.until, reason: own.reason },
+    ...(access.mustAcceptRules(userId) ? { must_accept_rules: true } : {}),
     timeouts: access.serverPermissions(userId).has('timeout_members')
       ? [...access.timeouts.values()].filter((timeout) => access.timeoutOf(timeout.user_id))
       : null,

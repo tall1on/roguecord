@@ -27,6 +27,12 @@ function fixture(t: TestContext, sql?: string) {
     backups: () => readdirSync(dir).filter(name => name.endsWith('.bak')).map(name => join(dir, name)) };
 }
 
+/** Makes a database as it was before the expressions migration. */
+async function forgetExpressions(client: PrismaClient) {
+  for (const sql of ['DROP TRIGGER message_stickers_forget_message', 'DROP TABLE message_stickers', 'DROP TABLE expressions',
+    "DELETE FROM _prisma_migrations WHERE migration_name='0012_expressions'"]) await client.$executeRawUnsafe(sql);
+}
+
 test('fresh deployment creates defaults, then restarts without duplicating them', async t => {
   const { client, start, backups } = fixture(t);
   await start();
@@ -102,10 +108,14 @@ test('permissions keep what everybody could do, and later changes survive a rest
   await client.$executeRaw`UPDATE server_roles SET permissions='[]' WHERE key='all_users'`;
   await client.$executeRaw`DROP TABLE channel_permission_overrides`;
   await client.$executeRaw`DELETE FROM _prisma_migrations WHERE migration_name='0004_permissions'`;
+  // Later migrations add to these permissions.
+  await forgetExpressions(client);
   await client.$disconnect();
   await start();
   const everyone = () => client.server_roles.findFirstOrThrow({ where: { key: 'all_users' } });
-  assert.deepEqual(JSON.parse((await everyone()).permissions).sort(), [...DEFAULT_MEMBER_PERMISSIONS].sort());
+  // Rights that came later have migrations of their own.
+  const later = ['create_polls', 'create_threads', 'send_messages_in_threads'];
+  assert.deepEqual(JSON.parse((await everyone()).permissions).sort(), DEFAULT_MEMBER_PERMISSIONS.filter((key) => !later.includes(key)).sort());
   assert.deepEqual(JSON.parse((await client.server_roles.findUniqueOrThrow({ where: { id: mod.id } })).permissions),
     ['kick_members', 'ban_members', 'timeout_members', 'view_member_ips', 'manage_messages']);
   assert.equal(await client.channel_permission_overrides.count(), 0);
@@ -114,6 +124,27 @@ test('permissions keep what everybody could do, and later changes survive a rest
   await client.$disconnect();
   await start();
   assert.equal((await everyone()).permissions, '["view_channel"]');
+});
+
+test('everybody may use the soundboard of an existing server, and roles keep the rest', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const { id: server_id } = await client.servers.findFirstOrThrow();
+  await client.server_roles.create({ data: { id: 'mod', server_id, key: 'custom', name: 'Mod', position: 1, permissions: '["manage_messages"]' } });
+  await client.$executeRaw`UPDATE server_roles SET permissions='["view_channel","speak"]' WHERE key='all_users'`;
+  await forgetExpressions(client);
+  await client.$disconnect();
+  await start();
+  const permissionsOf = async (where: object) => JSON.parse((await client.server_roles.findFirstOrThrow({ where })).permissions);
+  assert.deepEqual(await permissionsOf({ key: 'all_users' }), ['view_channel', 'speak', 'use_soundboard']);
+  assert.deepEqual(await permissionsOf({ id: 'mod' }), ['manage_messages']);
+  assert.equal(await client.expressions.count(), 0);
+
+  // An admin who takes it away does not get it back.
+  await client.$executeRaw`UPDATE server_roles SET permissions='["view_channel"]' WHERE key='all_users'`;
+  await client.$disconnect();
+  await start();
+  assert.deepEqual(await permissionsOf({ key: 'all_users' }), ['view_channel']);
 });
 
 test('moderation keeps bans of an existing server for good, and names as they are', async t => {
@@ -169,4 +200,31 @@ test('a server from before the join settings keeps its data and stays open', asy
   await client.$executeRaw`INSERT INTO notification_settings (user_id, muted_until) VALUES ('old', 0)`;
   await client.$executeRaw`DELETE FROM users WHERE id='old'`;
   assert.equal(await client.notification_settings.count(), 0);
+});
+
+test('webhooks and bots leave the messages of an existing server as they were, and searchable', async t => {
+  const { client, start } = fixture(t);
+  await start();
+  const channel = await client.channels.findFirstOrThrow({ where: { type: 'text' } });
+  await client.$executeRaw`INSERT INTO users (id, username, public_key) VALUES ('old', 'old member', 'old key')`;
+  await client.$executeRaw`INSERT INTO messages (id, channel_id, user_id, content) VALUES ('m', ${channel.id}, 'old', 'platypus')`;
+  const [message, before] = [await client.messages.findUniqueOrThrow({ where: { id: 'm' } }), await client.users.findUniqueOrThrow({ where: { id: 'old' } })];
+  // As it was before the migration.
+  for (const sql of ['DROP TRIGGER webhooks_forget_channel', 'DROP TRIGGER message_origins_forget_message', 'DROP TRIGGER message_embeds_forget_message',
+    'DROP TRIGGER message_search_update', 'DROP TABLE bots', 'DROP TABLE bot_commands', 'DROP TABLE webhooks', 'DROP TABLE message_origins', 'DROP TABLE message_embeds', 'ALTER TABLE users DROP COLUMN is_bot',
+    `CREATE TRIGGER message_search_update AFTER UPDATE OF content ON messages BEGIN
+      UPDATE message_search SET content = NEW.content WHERE rowid = (SELECT id FROM message_search_entries WHERE message_id = NEW.id);
+    END`,
+    "DELETE FROM _prisma_migrations WHERE migration_name='0013_integrations'"]) await client.$executeRawUnsafe(sql);
+  await client.$disconnect();
+  await start();
+  assert.deepEqual(await client.messages.findUniqueOrThrow({ where: { id: 'm' } }), message);
+  assert.deepEqual(await client.users.findUniqueOrThrow({ where: { id: 'old' } }), before);
+  const search = async (word: string) => (await client.$queryRaw<unknown[]>`SELECT rowid FROM message_search WHERE message_search MATCH ${word}`).length;
+  assert.equal(await search('platypus'), 1);
+  await client.$executeRaw`UPDATE messages SET content='wombat' WHERE id='m'`;
+  await client.$executeRaw`INSERT INTO message_embeds (message_id, embeds, search_text) VALUES ('m', '[]', 'numbat')`;
+  assert.deepEqual([await search('platypus'), await search('wombat'), await search('numbat')], [0, 1, 1]);
+  await client.$executeRaw`DELETE FROM messages WHERE id='m'`;
+  assert.deepEqual([await search('wombat'), await search('numbat')], [0, 0]);
 });

@@ -24,6 +24,21 @@ model audit_log {
   @@index([created_at], map: "idx_audit_log_created")
 }
 
+model automod_rules {
+  id                 String  @id
+  name               String
+  kind               String
+  enabled            Int     @default(1)
+  config             String
+  exempt_role_ids    String  @default("[]")
+  exempt_channel_ids String  @default("[]")
+  block              Int     @default(1)
+  alert_channel_id   String?
+  timeout_seconds    Int?
+  message            String?
+  created_at         BigInt
+}
+
 model ban_rules {
   id                                       String    @id
   target_user_id                           String?
@@ -42,6 +57,24 @@ model ban_rules {
 
   @@index([target_ip, active], map: "idx_ban_rules_ip")
   @@index([target_user_id, target_public_key, active], map: "idx_ban_rules_identity")
+}
+
+model bot_commands {
+  bot_id      String
+  name        String
+  description String
+  options     String @default("[]")
+  position    Int    @default(0)
+
+  @@id([bot_id, name])
+}
+
+model bots {
+  user_id      String  @id
+  token_hash   String
+  owner_id     String
+  created_at   BigInt
+  last_used_at BigInt?
 }
 
 model categories {
@@ -93,6 +126,7 @@ model channels {
   has_password         Int                    @default(0)
   temporary_owner_id   String?
   afk_minutes          Int?
+  tag_required         Int                    @default(0)
   channel_read_states  channel_read_states[]
   categories           categories?            @relation(fields: [category_id], references: [id], onDelete: NoAction, onUpdate: NoAction)
   folder_channel_files folder_channel_files[]
@@ -104,6 +138,11 @@ model channels {
 }
 
 // The index idx_complaints_open_pair, one open complaint per pair, exists only in the migration: it is partial.
+model community_settings {
+  name  String @id
+  value String
+}
+
 model complaints {
   id                  Int     @id @default(autoincrement())
   reporter_user_id    String
@@ -130,6 +169,18 @@ model channel_slowmode {
   posted_at  BigInt
 
   @@id([channel_id, user_id])
+}
+
+model dm_files {
+  name     String @id
+  owner    String
+  size     Int
+  received Int    @default(0)
+  created  BigInt
+  expires  BigInt
+
+  @@index([owner], map: "dm_files_owner")
+  @@index([expires], map: "dm_files_expires")
 }
 
 model dm_members {
@@ -262,6 +313,15 @@ model invites {
   @@index([creator_id], map: "idx_invites_creator")
 }
 
+model member_steps {
+  user_id    String
+  step       String
+  created_at BigInt
+
+  @@id([user_id, step])
+  @@index([step], map: "idx_member_steps_step")
+}
+
 model member_timeouts {
   user_id           String  @id
   until             BigInt
@@ -315,6 +375,30 @@ model message_reactions {
   @@index([emoji], map: "idx_message_reactions_emoji")
   @@index([user_id], map: "idx_message_reactions_user_id")
   @@index([message_id], map: "idx_message_reactions_message_id")
+}
+
+/// Its triggers add `search_text` to the full text index.
+model message_embeds {
+  message_id  String @id
+  embeds      String
+  search_text String
+}
+
+model message_origins {
+  message_id      String  @id
+  webhook_id      String?
+  name            String?
+  avatar_url      String?
+  command         String?
+  command_user_id String?
+}
+
+model member_tags {
+  user_id   String  @id
+  server_id String
+  text      String
+  emoji     String?
+  address   String
 }
 
 model messages {
@@ -376,6 +460,13 @@ model notification_settings {
 
   @@id([user_id, channel_id])
   @@index([channel_id], map: "idx_notification_settings_channel")
+}
+
+model onboarding_answers {
+  user_id   String
+  choice_id String
+
+  @@id([user_id, choice_id])
 }
 
 model privilege_keys {
@@ -452,6 +543,17 @@ model servers {
   storage_migration_updated_at DateTime?
   join_mode                    String         @default("open")
   join_password                String?
+  dm_files                     Int            @default(1)
+  dm_calls                     Int            @default(1)
+  dm_file_size                 Int            @default(25)
+  dm_file_quota                Int            @default(250)
+  dm_file_days                 Int            @default(30)
+  open_mcp                     Int            @default(0)
+  tag_text                     String?
+  tag_emoji                    String?
+  tag_description              String         @default("")
+  tag_invite_id                String?
+  foreign_tags                 Int            @default(1)
   server_roles                 server_roles[]
 }
 
@@ -490,6 +592,7 @@ model users {
   public_key_id                                                  String?                @unique(map: "idx_users_public_key_id")
   nickname                                                       String?
   must_rejoin                                                    Int                    @default(0)
+  is_bot                                                         Int                    @default(0)
   ban_rules_ban_rules_moderator_user_idTousers                   ban_rules[]            @relation("ban_rules_moderator_user_idTousers")
   ban_rules_ban_rules_target_user_idTousers                      ban_rules[]            @relation("ban_rules_target_user_idTousers")
   channel_read_states                                            channel_read_states[]
@@ -526,4 +629,146 @@ model voice_whisper_blocks {
   blocked_user_id String
 
   @@id([user_id, blocked_user_id])
+}
+
+model expressions {
+  id               String  @id
+  kind             String
+  name             String
+  emoji            String?
+  volume           Int     @default(100)
+  animated         Int     @default(0)
+  mime_type        String
+  size_bytes       Int
+  storage_provider String
+  storage_key      String?
+  storage_name     String  @unique
+  creator_id       String
+  created_at       BigInt
+
+  @@unique([kind, name], map: "idx_expressions_kind_name")
+}
+
+model message_stickers {
+  message_id String @id
+  sticker_id String
+}
+
+model polls {
+  message_id        String  @id
+  question          String
+  answers           String
+  multiple          Int     @default(0)
+  anonymous         Int     @default(0)
+  results           String  @default("always")
+  ends_at           BigInt?
+  ended_at          BigInt?
+  result_message_id String?
+
+  @@index([ended_at, ends_at], map: "idx_polls_ends")
+}
+
+model poll_votes {
+  message_id String
+  user_id    String
+  answer     Int
+
+  @@id([message_id, user_id, answer])
+  @@index([message_id, answer], map: "idx_poll_votes_answer")
+  @@index([user_id], map: "idx_poll_votes_user")
+}
+
+model events {
+  id                     String  @id
+  creator_id             String
+  name                   String
+  description            String  @default("")
+  channel_id             String?
+  location               String?
+  first_starts_at        BigInt
+  starts_at              BigInt
+  ends_at                BigInt?
+  time_zone              String
+  recurrence             String?
+  status                 String  @default("planned")
+  reminder_minutes       Int?
+  reminded_for           BigInt?
+  finished_at            BigInt?
+  image_storage_provider String?
+  image_storage_key      String?
+  image_storage_name     String?
+  image_mime_type        String?
+  created_at             BigInt
+
+  @@index([status, starts_at], map: "idx_events_status")
+  @@index([channel_id], map: "idx_events_channel")
+}
+
+model event_interests {
+  event_id String
+  user_id  String
+
+  @@id([event_id, user_id])
+  @@index([user_id], map: "idx_event_interests_user")
+}
+
+/// Belongs to the row with the same id in channels. Times are milliseconds since 1970.
+model threads {
+  channel_id           String  @id
+  parent_id            String
+  creator_id           String
+  starter_message_id   String?
+  created_at           BigInt
+  last_activity_at     BigInt
+  message_count        Int     @default(0)
+  archived             Int     @default(0)
+  auto_archive_minutes Int     @default(4320)
+  locked               Int     @default(0)
+  pinned_at            BigInt?
+
+  @@index([parent_id, last_activity_at, channel_id], map: "idx_threads_activity")
+  @@index([parent_id, created_at, channel_id], map: "idx_threads_created")
+  @@index([parent_id, archived, last_activity_at, channel_id], map: "idx_threads_archived")
+  @@index([creator_id, created_at], map: "idx_threads_creator")
+}
+
+model thread_followers {
+  user_id   String
+  thread_id String
+
+  @@id([user_id, thread_id])
+  @@index([thread_id], map: "idx_thread_followers_thread")
+}
+
+model forum_tags {
+  id         String  @id
+  channel_id String
+  name       String
+  emoji      String?
+  position   Int     @default(0)
+
+  @@index([channel_id, position], map: "idx_forum_tags_channel")
+}
+
+model thread_tags {
+  thread_id String
+  tag_id    String
+
+  @@id([thread_id, tag_id])
+  @@index([tag_id], map: "idx_thread_tags_tag")
+}
+
+model webhooks {
+  id               String  @id
+  channel_id       String
+  name             String
+  avatar           String?
+  avatar_mime_type String?
+  avatar_version   String?
+  token_hash       String
+  owner_id         String
+  created_at       BigInt
+  last_used_at     BigInt?
+
+  @@index([channel_id], map: "idx_webhooks_channel")
 }

@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onMounted, onUnmounted, ref } from 'vue'
 import { Activity, Camera, CameraOff, Car, LocateFixed, MonitorUp, PhoneOff, RotateCw, Volume2 } from 'lucide-vue-next'
-import { useChatStore } from '../../../stores/chat'
+import { useCallHostStore } from '../../../stores/callHost'
 import { useDriveStore } from '../../../stores/drive'
 import { useWebRtcStore } from '../../../stores/webrtc'
+import { goToCall } from '../../../ui/navigation'
 import { formatBinding } from '../../../utils/keybinds'
 import { canShareScreen } from '../../../utils/screenShare'
 import CallTools from '../../voice/CallTools.vue'
@@ -12,12 +13,13 @@ import CallTools from '../../voice/CallTools.vue'
 defineProps<{ phoneLayout: boolean }>()
 const emit = defineEmits<{ 'reopen-voice': [channelId: string] }>()
 
-const chatStore = useChatStore()
+const callHost = useCallHostStore()
 const webrtcStore = useWebRtcStore()
 const driveStore = useDriveStore()
 const CallDurationLabel = defineAsyncComponent(() => import('../../voice/CallDurationLabel.vue'))
 const VoiceRoomAnalyticsModal = defineAsyncComponent(() => import('../../voice/VoiceRoomAnalyticsModal.vue'))
 const showVoiceStats = ref(false)
+const channelName = computed(() => callHost.channels.find(({ id }) => id === webrtcStore.activeVoiceChannelId)?.name || 'Voice Channel')
 const showRoomAnalytics = ref(false)
 const voiceStatsContainerRef = ref<HTMLElement | null>(null)
 
@@ -50,9 +52,10 @@ onUnmounted(() => document.removeEventListener('click', closeStatsFromOutside))
           <Volume2 class="w-5 h-5" />
         </div>
         <div class="flex-1 min-w-0">
-          <div class="text-xs font-bold uppercase tracking-wider truncate" :class="{ 'text-green-400': webrtcStore.connectionQuality === 'good', 'text-yellow-400': webrtcStore.connectionQuality === 'warning', 'text-red-400': webrtcStore.connectionQuality === 'bad' }">Voice Connected</div>
+          <div class="text-xs font-bold uppercase tracking-wider truncate" :class="{ 'text-green-400': webrtcStore.connectionQuality === 'good', 'text-yellow-400': webrtcStore.connectionQuality === 'warning', 'text-red-400': webrtcStore.connectionQuality === 'bad' }">{{ callHost.isViewed ? 'Voice Connected' : callHost.serverName }}</div>
           <div class="text-[11px] text-zinc-400 font-medium truncate mt-[1px] flex items-center gap-1.5">
-            <span class="truncate">{{ chatStore.activeServerChannels.find(c => c.id === webrtcStore.activeVoiceChannelId)?.name || 'Voice Channel' }}</span>
+            <button v-if="!callHost.isViewed" type="button" class="truncate hover:underline" :title="`Back to ${channelName} on ${callHost.serverName}`" @click.stop="goToCall()">{{ channelName }}</button>
+            <span v-else class="truncate">{{ channelName }}</span>
             <CallDurationLabel
               v-if="webrtcStore.activeVoiceChannelId && webrtcStore.getCallStartedAt(webrtcStore.activeVoiceChannelId)"
               :channel-id="webrtcStore.activeVoiceChannelId!"
@@ -82,7 +85,7 @@ onUnmounted(() => document.removeEventListener('click', closeStatsFromOutside))
     <button
       v-if="phoneLayout"
       class="w-full flex items-center justify-center gap-2 px-3 text-xs font-medium text-indigo-300 bg-zinc-900/50 hover:bg-zinc-800 transition-colors border-t border-white/5"
-      @click="emit('reopen-voice', webrtcStore.activeVoiceChannelId)"
+      @click="callHost.isViewed ? emit('reopen-voice', webrtcStore.activeVoiceChannelId) : goToCall()"
     >
       <component :is="webrtcStore.isDriveChannel ? Car : Volume2" class="w-4 h-4 shrink-0" />
       {{ webrtcStore.isDriveChannel ? 'Open Drive Together' : 'Open voice channel' }}
@@ -132,7 +135,7 @@ onUnmounted(() => document.removeEventListener('click', closeStatsFromOutside))
       v-if="showRoomAnalytics"
       v-model:visible="showRoomAnalytics"
       :channel-id="webrtcStore.activeVoiceChannelId"
-      :channel-name="chatStore.activeServerChannels.find(c => c.id === webrtcStore.activeVoiceChannelId)?.name || 'Voice Channel'"
+      :channel-name="channelName"
     />
   </div>
 </template>

@@ -1,9 +1,12 @@
 import { ref } from 'vue'
 import { useChatStore, type User } from '../stores/chat'
+import { useServerTagsStore } from '../stores/serverTags'
 import { addMenuSection } from '../ui/menus'
 
 export const startMembers = () => {
   const chat = useChatStore()
+  // Tells servers which tag this member wears.
+  useServerTagsStore()
   const isAssigningRoles = ref(false)
   /** A menu keeps the member it was opened for, whose roles can have changed since. */
   const latest = (user: User) => chat.users.find((entry) => entry.id === user.id) ?? user

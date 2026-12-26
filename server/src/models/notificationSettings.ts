@@ -1,17 +1,10 @@
 import { db } from '../db';
+import type { NotificationLevel, NotificationSetting } from '../notificationRules';
+import { memberStateChanged } from '../signals';
 
-export const NOTIFICATION_LEVELS = ['all', 'mentions', 'none'] as const;
-export type NotificationLevel = typeof NOTIFICATION_LEVELS[number];
+export type { NotificationLevel, NotificationSetting };
 
-export interface NotificationSetting {
-  /** Null for the whole server. */
-  channel_id: string | null;
-  /** Null in a channel means like the server. */
-  level: NotificationLevel | null;
-  suppress_everyone: boolean | null;
-  /** When a mute ends, in milliseconds. 0 is for good, null is not muted. */
-  muted_until: number | null;
-}
+export const NOTIFICATION_LEVELS = ['all', 'mentions', 'none'] as const satisfies readonly NotificationLevel[];
 
 type Row = Omit<NotificationSetting, 'channel_id' | 'suppress_everyone'> & { channel_id: string; suppress_everyone: number | null };
 
@@ -38,4 +31,5 @@ export const changeNotificationSetting = async (
     ON CONFLICT (user_id, channel_id) DO UPDATE SET ${fields.map((field) => `${field} = excluded.${field}`).join(', ')}`,
     [userId, channelId ?? '', ...fields.map((field) => typeof changes[field] === 'boolean' ? Number(changes[field]) : changes[field])]);
   await db.run('DELETE FROM notification_settings WHERE user_id = ? AND level IS NULL AND suppress_everyone IS NULL AND muted_until IS NULL', [userId]);
+  memberStateChanged.emit(userId);
 };

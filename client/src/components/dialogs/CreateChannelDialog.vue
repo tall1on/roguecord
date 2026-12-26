@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref } from 'vue'
 import { useChatStore, type Channel } from '../../stores/chat'
-import { channelTypes, getChannelIcon } from '../../utils/channelTypes'
+import { getChannelIcon, getChannelTypes } from '../../utils/channelTypes'
 import DialogFrame from '../ui/DialogFrame.vue'
 
 const props = withDefaults(defineProps<{ categoryId: string | null; type?: Channel['type'] }>(), { type: 'text' })
@@ -42,7 +42,7 @@ const create = async () => {
       <fieldset class="space-y-2">
         <legend class="mb-3 text-xs font-bold uppercase tracking-wider text-zinc-400">Channel Type</legend>
         <label
-          v-for="entry in channelTypes"
+          v-for="entry in getChannelTypes()"
           :key="entry.type"
           class="flex cursor-pointer items-center gap-3 rounded-xl border border-white/5 p-3 transition-all hover:border-white/10 hover:bg-zinc-800/80"
           :class="selectedType === entry.type ? 'bg-zinc-800/50 ring-1 ring-indigo-500/50' : 'bg-zinc-900'"

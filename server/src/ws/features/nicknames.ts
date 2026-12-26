@@ -3,6 +3,7 @@ import { recordAudit } from '../../audit';
 import { setUserNickname, type User } from '../../models';
 import { userHasPermission } from '../../permissions';
 import type { ClientConnection } from '../connectionManager';
+import { nameProblem } from '../shared/automod';
 import { broadcastSerializedUserUpdate, getResolvedUser } from '../shared/members';
 import { requireLowerMember, sendError, sendTo } from '../shared/moderation';
 import { getPermissionContext, requireServerPermission } from '../shared/permissionContext';
@@ -55,6 +56,8 @@ const handleSetNickname = async (client: ClientConnection, payload: any) => {
   if (nickname === user.account_name) nickname = null;
   if (nickname !== (user.nickname ?? null)) {
     if (isOwn && changesTooOften(user.id)) return sendError(client, 'You changed your nickname too often. Try again in a minute');
+    const problem = isOwn && nickname ? await nameProblem(nickname, user.id) : null;
+    if (problem) return sendError(client, problem);
     await setUserNickname(user.id, nickname);
     if (!isOwn) await recordAudit({
       actorId: client.userId, action: 'member.nickname', targetType: 'member', targetId: user.id, targetName: user.account_name,

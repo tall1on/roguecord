@@ -3,6 +3,7 @@ import { type AccessSnapshot, getAccess } from '../../access';
 import { setAuditWriter } from '../../audit';
 import { type AuditLogEntry, getAuditActions, getAuditEntries, writeAuditEntry } from '../../models';
 import { rolesIncludeAdmin } from '../../permissions';
+import { findThread, threadsIn } from '../../threadIndex';
 import type { ClientConnection } from '../connectionManager';
 import { readCursor, requestIdOf, sendTo } from '../shared/moderation';
 import { requireServerPermission } from '../shared/permissionContext';
@@ -22,17 +23,22 @@ function createFilter(access: AccessSnapshot, userId: string) {
   const channels = new Set(access.visibleChannels(userId).map(({ id }) => id));
   const categories = new Set(access.visibleCategories(userId).map(({ id }) => id));
   const hidden = isAdmin ? [] : [...access.channels.filter(({ id }) => !channels.has(id)), ...access.categories.filter(({ id }) => !categories.has(id))];
-  const names = new Set(hidden.flatMap(({ id, name }) => [id, name, `#${name}`]));
+  const names = new Set(hidden.flatMap(({ id, name }) => [id, name, `#${name}`, ...[...threadsIn(id)].map((thread) => thread.id)]));
 
   return (entry: AuditLogEntry): AuditLogEntry | null => {
     // Nobody hears that they were reported, not even admins.
     if (entry.action.startsWith('complaint.') && entry.target_id === userId) return null;
     if (isAdmin) return entry;
-    const isPlace = entry.target_type === 'channel' || entry.target_type === 'category';
+    const isPlace = entry.target_type === 'channel' || entry.target_type === 'category' || entry.target_type === 'thread';
+    const inChannel = entry.details.channel_id;
     if ([entry.target_id, isPlace ? entry.target_name : null, ...strings(entry.details)].some((value) => !!value && names.has(value))) return null;
-    const known = !!entry.target_id && (channels.has(entry.target_id) || categories.has(entry.target_id));
+    // Threads are as visible as their channel. The entry keeps its id for when the thread is gone.
+    const place = entry.target_type === 'thread' ? inChannel : findThread(entry.target_id ?? '')?.parent_id ?? entry.target_id;
+    const known = typeof place === 'string' && (channels.has(place) || categories.has(place));
     // Nobody can tell any more whether the member could see a channel that is gone.
-    return isPlace && !known ? { ...entry, target_name: null, reason: null, details: {} } : entry;
+    if (isPlace && !known) return { ...entry, target_name: null, reason: null, details: {} };
+    const isGone = typeof inChannel === 'string' && !channels.has(findThread(inChannel)?.parent_id ?? inChannel);
+    return isGone ? { ...entry, details: { ...entry.details, channel_name: null } } : entry;
   };
 }
 

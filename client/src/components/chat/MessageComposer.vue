@@ -7,12 +7,15 @@ import { useChatStore, type Channel } from '../../stores/chat'
 import { useComposerStore } from '../../stores/composer'
 import { useSlowmodeStore } from '../../stores/slowmode'
 import { useMessageTextStore } from '../../stores/messageText'
-import { formatFileSize, getFolderFileIconClass, getReplyAuthorName, getReplyPreviewText } from '../../utils/chatViewCore'
+import { formatFileSize, getFolderFileIconClass, getReplyPreviewText } from '../../utils/chatViewCore'
+import { getMenuSections, openedMenu, openMenu } from '../../ui/menus'
 import { getFileIcon } from '../../utils/fileIcons'
 import { canAttachFiles, getPostingProblem } from '../../utils/messageRights'
 import { MAX_MESSAGE_LENGTH } from '../../utils/messageText'
 import EmojiPickerPanel, { preloadEmojiPicker } from '../common/EmojiPickerPanel.vue'
+import { nameWithBadge } from '../../utils/messageOrigins'
 import SlowmodeNotice from './SlowmodeNotice.vue'
+import StickerButton from './StickerButton.vue'
 import MessageTextField from './MessageTextField.vue'
 
 const props = defineProps<{ channel: Channel }>()
@@ -26,7 +29,8 @@ const messageText = useMessageTextStore()
 const draft = computed(() => composer.getDraft(props.channel.id))
 const postingProblem = computed(() => getPostingProblem(props.channel))
 const mayAttach = computed(() => canAttachFiles(props.channel))
-const messagePlaceholder = computed(() => postingProblem.value ?? `Message #${props.channel.name}`)
+const fieldLabel = computed(() => props.channel.type === 'thread' ? `Message in “${props.channel.name}”` : `Message #${props.channel.name}`)
+const messagePlaceholder = computed(() => postingProblem.value ?? fieldLabel.value)
 const messageAttachmentInput = ref<HTMLInputElement | null>(null)
 const textField = ref<InstanceType<typeof MessageTextField> | null>(null)
 const messageEmojiPickerOpen = ref(false)
@@ -54,6 +58,35 @@ const onOpenMessageAttachmentPicker = () => {
   if (!mayAttach.value || composer.isSending) return
   messageAttachmentInput.value?.click()
 }
+
+/** With more than files to add, the + opens a menu. */
+const addMenuButton = ref<HTMLButtonElement | null>(null)
+const addSections = computed(() => getMenuSections('composer', { channel: props.channel }).filter(({ id }) => id !== 'files'))
+const isAddMenuOpen = computed(() => openedMenu.value?.kind === 'composer')
+/** A press on the button closes an open menu before the click arrives, which must not open it again. */
+let wasAddMenuOpen = false
+const onAddPress = () => { wasAddMenuOpen = isAddMenuOpen.value }
+const openedByKeyboard = ref(false)
+const onAdd = (event: MouseEvent) => {
+  const byKeyboard = event.detail === 0
+  if (!byKeyboard && wasAddMenuOpen) return
+  if (!addSections.value.length) return onOpenMessageAttachmentPicker()
+  const { left, top } = addMenuButton.value!.getBoundingClientRect()
+  openMenu(new MouseEvent('contextmenu', { clientX: left, clientY: top - 8 }), 'composer', { channel: props.channel }, 'above')
+  // Without a pointer, the focus goes along and comes back.
+  openedByKeyboard.value = byKeyboard && isAddMenuOpen.value
+  if (openedByKeyboard.value) void nextTick(() => document.querySelector<HTMLElement>('[role="menu"] button:enabled')?.focus())
+}
+watch(isAddMenuOpen, (isOpen) => {
+  if (isOpen || !openedByKeyboard.value) return
+  openedByKeyboard.value = false
+  void nextTick(() => { if (document.activeElement === document.body) addMenuButton.value?.focus() })
+})
+watch(() => composer.fileRequest, (channelId) => {
+  if (channelId !== props.channel.id) return
+  composer.fileRequest = null
+  onOpenMessageAttachmentPicker()
+}, { flush: 'sync' })
 
 const closeMessageEmojiPicker = () => {
   messageEmojiPickerOpen.value = false
@@ -190,8 +223,8 @@ const sendMessage = async () => {
     />
     <div v-if="draft.replyTo" class="mb-2 flex items-start justify-between gap-3 rounded-lg border border-indigo-500/20 bg-indigo-500/5 p-2.5">
       <div class="min-w-0">
-        <p class="text-xs font-semibold text-indigo-300">Replying to {{ getReplyAuthorName(draft.replyTo) }}</p>
-        <p class="text-xs text-zinc-400 truncate">{{ getReplyPreviewText(draft.replyTo, messageText.namesIn([draft.replyTo.content ?? ''])) }}</p>
+        <p class="text-xs font-semibold text-indigo-300">Replying to {{ nameWithBadge(draft.replyTo.user, 'Unknown User') }}</p>
+        <p class="text-xs text-zinc-400 truncate">{{ getReplyPreviewText(draft.replyTo, messageText.namesIn([draft.replyTo.content || draft.replyTo.embed_text || ''])) }}</p>
       </div>
       <button
         type="button"
@@ -237,7 +270,7 @@ const sendMessage = async () => {
       </p>
     </div>
     <div class="phone:relative bg-zinc-900/60 border border-white/5 rounded-lg py-2.5 px-3 phone:p-1.5 flex items-end gap-2.5 phone:gap-1.5 shadow-xs focus-within:ring-1 focus-within:ring-indigo-500/50 focus-within:border-indigo-500/30 transition-all duration-200 focus-within:bg-zinc-900/90" :class="postingProblem ? 'opacity-80' : ''">
-      <button type="button" aria-label="Attach files" class="w-8 h-8 phone:w-9 phone:h-9 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="!mayAttach || composer.isSending" :title="mayAttach || postingProblem ? undefined : 'You cannot attach files in this channel'" @click="onOpenMessageAttachmentPicker">
+      <button ref="addMenuButton" type="button" :aria-label="addSections.length ? 'Add to the message' : 'Attach files'" :aria-haspopup="addSections.length ? 'menu' : undefined" :aria-expanded="addSections.length ? isAddMenuOpen : undefined" class="w-8 h-8 phone:w-9 phone:h-9 rounded-full bg-zinc-800 flex items-center justify-center text-zinc-400 hover:text-white hover:bg-zinc-700 shrink-0 transition-colors disabled:opacity-50" :disabled="(!mayAttach && !addSections.length) || composer.isSending" :title="mayAttach || postingProblem || addSections.length ? undefined : 'You cannot attach files in this channel'" @pointerdown="onAddPress" @click="onAdd">
         <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"></path></svg>
       </button>
       <MessageTextField
@@ -245,12 +278,14 @@ const sendMessage = async () => {
         v-model="draft.text"
         class="my-1.5 phone:my-2"
         :channel-id="channel.id"
-        :label="`Message #${channel.name}`"
+        :label="fieldLabel"
         :placeholder="messagePlaceholder"
+        commands
         :disabled="!!postingProblem || composer.isSending"
         @paste="onMessageInputPaste"
         @submit="sendMessage"
       />
+      <StickerButton :channel="channel" :disabled="!!postingProblem || composer.isSending" />
       <div ref="messageEmojiPickerRef" class="relative phone:static shrink-0">
         <button
           type="button"
@@ -270,6 +305,7 @@ const sendMessage = async () => {
           :open="messageEmojiPickerOpen"
           class="bottom-full right-0 mb-3"
           action="Close"
+          with-custom
           @action="closeMessageEmojiPicker"
           @select="handleMessageEmojiSelection"
         />

@@ -1,4 +1,5 @@
 import type { HandlerMap } from '../registry';
+import { serverLookChanged } from '../../signals';
 import {
   getServer,
   getServerStorageSettings,
@@ -370,6 +371,7 @@ const handleUpdateServerSettings = async (client: ClientConnection, payload: { s
       payload: { server: updatedServer }
     });
 
+    serverLookChanged.emit();
     connectionManager.broadcastToAuthenticated({
       type: 'SERVER_UPDATED',
       payload: { server: updatedServer }

@@ -18,6 +18,7 @@ import {
 import { computeChannelListViewInWorker, isChannelListWorkerAvailable } from '../../utils/channelListWorkerClient'
 import { openCreateChannel } from '../../ui/channelDialogs'
 import ChannelListItem from './sidebar/ChannelListItem.vue'
+import EventsButton from '../events/EventsButton.vue'
 import UserPanel from './sidebar/UserPanel.vue'
 import VoiceConnectionPanel from './sidebar/VoiceConnectionPanel.vue'
 
@@ -124,6 +125,7 @@ const toChannelListChannel = (channel: Channel): ChannelListChannelInput => {
     type: channel.type,
     position: Number.isFinite(channel.position) ? channel.position : 0,
     feed_url: channel.feed_url ?? null,
+    ...(channel.parent_id ? { parent_id: channel.parent_id, locked: channel.locked } : {}),
     ...(allowedRoleIds ? { allowed_role_ids: allowedRoleIds } : {}),
     ...(requiredPermissions ? { required_permissions: requiredPermissions } : {})
   }
@@ -139,6 +141,12 @@ const voiceParticipantChannelIds = computed<string[]>(() => {
   return channelIds.sort()
 })
 
+/** Followed threads that are open or have something unread, and the one that is being looked at. Oldest first, so that they stay in their place. */
+const listedThreads = computed(() => chatStore.channels
+  .filter(({ id, type, archived }) => type === 'thread' && (id === chatStore.activeMainPanel.channelId
+    || (chatStore.followedThreadIds.has(id) && (!archived || chatStore.unreadChannelIds.has(id)))))
+  .sort((a, b) => (chatStore.threads.get(a.id)?.created_at ?? 0) - (chatStore.threads.get(b.id)?.created_at ?? 0)))
+
 const channelListViewInput = computed<ChannelListViewInput>(() => {
   const currentUser = chatStore.currentUser
   const currentUserRoles = currentUser ? chatStore.resolveUserServerRoles(currentUser) : []
@@ -150,6 +158,7 @@ const channelListViewInput = computed<ChannelListViewInput>(() => {
       position: category.position
     })),
     channels: chatStore.activeServerChannels.map(toChannelListChannel),
+    threads: listedThreads.value.map(toChannelListChannel),
     roles: chatStore.serverRoles.map((role: ServerRole) => ({
       id: role.id,
       key: role.key,
@@ -460,12 +469,10 @@ const activeServer = computed(() => {
 })
 
 const handleChannelClick = (channel: Channel) => {
-  if (channel.type === 'text' || channel.type === 'rss' || channel.type === 'folder') {
-    chatStore.setActiveChannel(channel.id)
-  } else if (channel.type === 'voice' || channel.type === 'drive') {
+  if (channel.type === 'voice' || channel.type === 'drive') {
     chatStore.setActiveVoicePanel(channel.id)
     if (voiceControl.canJoin(channel.id)) webrtcStore.joinVoiceChannel(channel.id)
-  }
+  } else chatStore.setActiveChannel(channel.id)
   emit('open-channel')
 }
 
@@ -496,6 +503,7 @@ onUnmounted(() => {
       </header>
 
       <div class="channel-scroll min-h-0 flex-1 overflow-auto p-3 space-y-1 custom-scrollbar" @contextmenu="openMenu($event, 'channelList', {})">
+        <EventsButton />
         <div
           v-for="category in channelListView.categories"
           :key="category.id"
