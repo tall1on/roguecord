@@ -1,7 +1,7 @@
 import { useChatStore, type Channel, type Message } from '../stores/chat'
 import { formatMoment } from './dateText'
 
-type PostChannel = Pick<Channel, 'id' | 'type'>
+type PostChannel = Pick<Channel, 'id' | 'type' | 'locked'>
 
 /** Why the signed-in member cannot write in a channel, or null if they can. The server checks the same again. */
 export const getPostingProblem = (channel: PostChannel): string | null => {
@@ -9,7 +9,8 @@ export const getPostingProblem = (channel: PostChannel): string | null => {
   if (chat.ownTimeout) return `You are timed out until ${formatMoment(chat.ownTimeout.until)}`
   if (chat.mustAcceptRules) return 'Accept the rules of this server to write here'
   if (channel.type === 'rss') return chat.canInChannel(channel.id, 'send_rss_messages') ? null : 'This RSS channel is read-only for your role'
-  return chat.canInChannel(channel.id, 'send_messages') ? null : 'You cannot write in this channel'
+  if (chat.canInChannel(channel.id, 'send_messages')) return null
+  return channel.locked ? 'This thread is locked' : `You cannot write in this ${channel.type === 'thread' ? 'thread' : 'channel'}`
 }
 
 export const canAttachFiles = (channel: PostChannel) => !getPostingProblem(channel) && useChatStore().canInChannel(channel.id, 'attach_files')
@@ -29,11 +30,16 @@ export const canManageMessages = (channelId: string) => {
   return chat.hasMessageTools && chat.canInChannel(channelId, 'manage_messages')
 }
 
+/** Members can only be moderated by somebody with a higher role. Whoever left has none. */
+export const canModerateAuthor = (userId: string): boolean => {
+  const chat = useChatStore()
+  if (userId === chat.currentUser?.id) return true
+  const author = chat.users.find((user) => user.id === userId)
+  return !author || chat.getUserHighestRolePosition(author) < chat.getUserHighestRolePosition(chat.currentUser)
+}
+
 export const canDeleteMessage = (message: Message) => {
   const chat = useChatStore()
   if (message.user_id === chat.currentUser?.id) return true
-  if (!chat.canInChannel(message.channel_id, 'manage_messages')) return false
-  // Members can only be moderated by somebody with a higher role. Whoever left has none.
-  const author = chat.users.find((user) => user.id === message.user_id)
-  return !author || chat.getUserHighestRolePosition(author) < chat.getUserHighestRolePosition(chat.currentUser)
+  return chat.canInChannel(message.channel_id, 'manage_messages') && canModerateAuthor(message.user_id)
 }

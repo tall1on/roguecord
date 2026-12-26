@@ -78,6 +78,15 @@ Members who still have to accept the rules of the server (`member_steps`) are li
 
 `src/automod/` checks texts and knows nothing of the server: `text.ts` undoes tricks, `words.ts` finds all words of all rules in one pass, `engine.ts` puts the rules together. Every step has to stay linear, because members write the texts. `ws/shared/automod.ts` registers it with `addMessageFilter` and does what a rule asks for. So a new way to write messages is checked as soon as it calls `filterMessage`. Messages of bots and webhooks do not call it. Names that members choose go through `nameProblem`.
 
+### Threads and forums
+A thread is a row in `channels` of type `thread` with a row in `threads` (its channel, creator, archive state); a post in a forum is one too. Messages, files, reactions, search and unread states therefore work for threads as for channels. What to know:
+
+- **Rights.** A thread has none of its own. `access.ts` answers for it with those of its channel (`threadPermissions` in `channelRules.ts`), so `canInChannel(threadId, …)` and `broadcastToChannel(threadId, …)` are all that a feature needs. In the client, `chatStore.canInChannel` does the same.
+- **Types.** Ask `hasMessages(type)` and `hasThreads(type)` from `channelRules.ts` instead of comparing with `'text'`. The client uses the same file.
+- **Lists.** Threads are not in the list of channels that members get. Clients that announce `threads` with `get_channels` get the followed ones and ask for others (`get_threads`, `get_thread_names`, `get_thread`). Older clients get neither threads nor forums. In the client, `chatStore.channels` contains the threads that are known, `activeServerChannels` does not.
+- **Followers.** `thread_followers` decides who gets unread states and notifications.
+- **Deleting.** `models/threads.ts` and the triggers of the migration `0011_threads` remove what belongs to a thread, also when its channel or category is deleted.
+
 ## 2. Database Schema (SQLite)
 
 The server uses SQLite for data storage. Below is the Entity-Relationship diagram and table definitions.

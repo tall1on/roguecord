@@ -2,14 +2,14 @@ import { Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { useChatStore } from '../stores/chat'
 import { openChannelSettings, openCreateCategory, openCreateChannel } from '../ui/channelDialogs'
 import { addMenuSection, type MenuItem } from '../ui/menus'
-import { channelTypes } from '../utils/channelTypes'
+import { getChannelTypes } from '../utils/channelTypes'
 
 export const startChannels = () => {
   const chat = useChatStore()
 
   const createItems = (categoryId: string | null): MenuItem[] => {
     const items: MenuItem[] = chat.canInCategory(categoryId, 'manage_channels')
-      ? channelTypes.map(({ type, icon, createLabel }) => ({ id: `create-${type}`, label: createLabel, icon, run: () => openCreateChannel({ categoryId, type }) }))
+      ? getChannelTypes().map(({ type, icon, createLabel }) => ({ id: `create-${type}`, label: createLabel, icon, run: () => openCreateChannel({ categoryId, type }) }))
       : []
     if (chat.currentUserHasPermission('manage_channels')) items.push({ id: 'create-category', label: 'Create category', icon: Plus, run: openCreateCategory })
     return items
@@ -68,7 +68,7 @@ export const startChannels = () => {
   })
 
   // New channels go where the menu was opened.
-  addMenuSection('channel', { id: 'create', order: 500, items: ({ channel }) => createItems(channel.category_id ?? null) })
+  addMenuSection('channel', { id: 'create', order: 500, items: ({ channel }) => channel.type === 'thread' ? [] : createItems(channel.category_id ?? null) })
   addMenuSection('category', { id: 'create', order: 500, items: ({ categoryId }) => createItems(categoryId) })
   addMenuSection('channelList', { id: 'create', order: 500, items: () => createItems(null) })
 }

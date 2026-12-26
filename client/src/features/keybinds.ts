@@ -42,7 +42,7 @@ export const startKeybinds = () => {
   /** Text channels in the order of the list. */
   const readableChannels = () => [null, ...sortChannels(chat.categories).map(({ id }) => id)]
     .flatMap((categoryId) => sortChannels(chat.channels.filter((channel) => (channel.category_id ?? null) === categoryId)))
-    .filter(({ type }) => type === 'text' || type === 'rss' || type === 'folder')
+    .filter(({ type }) => type === 'text' || type === 'rss' || type === 'folder' || type === 'forum')
 
   const step = (direction: 1 | -1, onlyUnread = false) => {
     const all = readableChannels()

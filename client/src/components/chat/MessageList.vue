@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { ArrowDown } from 'lucide-vue-next'
+import { ArrowDown, MessageSquareText } from 'lucide-vue-next'
 import { useMessageEntries } from '../../composables/useMessageEntries'
 import { useChatStore, type Channel } from '../../stores/chat'
 import { navigationNotice, returnToNewest, scrollTarget, setReadingPosition } from '../../ui/messageNavigation'
@@ -176,11 +176,11 @@ watch([container, content], ([box, inner], _, onCleanup) => {
       <div ref="content" class="space-y-1.5" :class="chatStore.activeChannelMessages.length ? '' : 'h-full'">
         <div v-if="chatStore.activeChannelMessages.length === 0" class="flex flex-col justify-end h-full pb-6">
           <div class="w-14 h-14 rounded-2xl bg-zinc-900 border border-white/5 flex items-center justify-center mb-4 shadow-xs">
-            <span class="text-2xl text-zinc-400 font-medium">#</span>
+            <span class="text-2xl text-zinc-400 font-medium"><MessageSquareText v-if="channel.type === 'thread'" class="h-6 w-6" /><template v-else>#</template></span>
           </div>
-          <h1 class="text-2xl font-bold text-white mb-1.5 tracking-tight">Welcome to #{{ channel.name }}!</h1>
+          <h1 class="text-2xl font-bold text-white mb-1.5 tracking-tight">{{ channel.type === 'thread' ? channel.name : `Welcome to #${channel.name}!` }}</h1>
           <p v-if="historyHidden" class="text-zinc-400 text-sm">You cannot read older messages in this channel.</p>
-          <p v-else class="text-zinc-400 text-sm">This is the start of the #{{ channel.name }} channel.</p>
+          <p v-else class="text-zinc-400 text-sm">{{ channel.type === 'thread' ? 'Nobody has written here yet.' : `This is the start of the #${channel.name} channel.` }}</p>
         </div>
 
         <template v-for="entry in entries" :key="entry.key">

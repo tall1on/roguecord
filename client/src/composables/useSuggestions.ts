@@ -38,8 +38,10 @@ export const useSuggestions = (channelId: () => string) => {
   })
   const channels = computed((): SuggestionCandidate[] => chat.channels.flatMap((channel) => {
     const insert = messageText.directory.labels.get(mentionToken('channel', channel.id))
-    const category = chat.activeServerCategories.find(({ id }) => id === channel.category_id)
-    return insert ? [{ key: channel.id, name: channel.name, insert, detail: category?.name, kind: 'channel' as const }] : []
+    const detail = channel.parent_id
+      ? `Thread in ${chat.channels.find(({ id }) => id === channel.parent_id)?.name}`
+      : chat.activeServerCategories.find(({ id }) => id === channel.category_id)?.name
+    return insert ? [{ key: channel.id, name: channel.name, insert, detail, kind: 'channel' as const }] : []
   }))
 
   const customEmojis = computed((): SuggestionCandidate[] => expressions.emojis.map(({ id, name, url }) =>

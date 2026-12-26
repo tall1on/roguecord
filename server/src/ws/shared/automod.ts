@@ -6,6 +6,7 @@ import { fingerprint, RecentPosts } from '../../automod/spam';
 import { db } from '../../db';
 import { addMessageFilter, type MessageDraft } from '../../messages/filters';
 import { createMessage, getAutomodRules, getOrCreateAutomodUser, setMemberTimeout } from '../../models';
+import { findThread } from '../../threadIndex';
 import { syncAccess } from '../features/accessSync';
 import { publishMessage } from './publish';
 
@@ -20,10 +21,14 @@ export const getAutomod = (): Promise<Automod> => {
 /** Call after every change of the rules. */
 export const automodChanged = (): void => { compiled = null; };
 
+/** Rules know channels. What is said in a thread counts as said in its channel. */
+const placeOf = (channelId: string): string => findThread(channelId)?.parent_id ?? channelId;
+
 /** Which rules count for a member. Without a channel it is about their name. */
 export const rulesFor = (access: AccessSnapshot, userId: string, channelId?: string) => {
   const roles = new Set(access.rolesOf(userId).map(({ id }) => id));
-  return (rule: AutomodRule): boolean => !(channelId && rule.exempt_channel_ids.includes(channelId)) && !rule.exempt_role_ids.some((id) => roles.has(id));
+  const place = channelId && placeOf(channelId);
+  return (rule: AutomodRule): boolean => !(place && rule.exempt_channel_ids.includes(place)) && !rule.exempt_role_ids.some((id) => roles.has(id));
 };
 
 const ALERT_EVERY_MS = 15_000;
@@ -105,7 +110,7 @@ addMessageFilter(async (draft) => {
   const access = await getAccess();
   if (access.can(draft.userId, draft.channelId, 'manage_messages')) return null;
   const posts = draft.isEdit || !automod.keepMs ? undefined
-    : recent.add(draft.userId, { at: Date.now(), channelId: draft.channelId, text: fingerprint(draft.content) }, automod.keepMs);
+    : recent.add(draft.userId, { at: Date.now(), channelId: placeOf(draft.channelId), text: fingerprint(draft.content) }, automod.keepMs);
   const hits = automod.check({ content: draft.content, fileNames: draft.fileNames, posts }, rulesFor(access, draft.userId, draft.channelId));
   if (!hits.length) return null;
   const blocking = hits.find(({ rule }) => rule.block);

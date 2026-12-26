@@ -34,6 +34,8 @@ import { profileHandlers } from './features/profile';
 import { roleHandlers } from './features/roles';
 import { serverSettingsHandlers } from './features/serverSettings';
 import { soundboardHandlers } from './features/soundboard';
+import { forumHandlers } from './features/forums';
+import { threadHandlers } from './features/threads';
 import { timeoutHandlers } from './features/timeouts';
 import { typingHandlers } from './features/typing';
 import { uploadHandlers } from './features/uploads';
@@ -85,6 +87,8 @@ const registry = createRegistry(
   roleHandlers,
   serverSettingsHandlers,
   soundboardHandlers,
+  threadHandlers,
+  forumHandlers,
   timeoutHandlers,
   typingHandlers,
   uploadHandlers,

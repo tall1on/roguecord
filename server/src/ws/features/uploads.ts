@@ -1,37 +1,26 @@
 import type { HandlerMap } from '../registry';
 import { filterMessage } from '../../messages/filters';
-import {
-  createFolderChannelFile,
-  createMessage,
-  createMessageAttachment,
-  getChannelById,
-  getMessageById,
-  getUserById,
-  markChannelReadUpToMessage
-} from '../../models';
-import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../../storage/localFiles';
+import { createFolderChannelFile, getChannelById, getMessageById, getUserById } from '../../models';
 import {
   abortPendingUpload,
   appendPendingUploadChunk,
   createPendingUpload,
-  finalizePendingUpload,
   getPendingUpload,
   MAX_UPLOAD_CHUNK_SIZE_BYTES,
   MAX_UPLOAD_FILE_SIZE_BYTES,
   sanitizeUploadFileName
 } from '../../uploads';
 import type { ClientConnection } from '../connectionManager';
-import { broadcastToChannel, canInChannel, postingProblem, requireChannelPermission } from '../shared/channelAccess';
+import { broadcastToChannel, canInChannel, newThreadProblem, postingProblem, requireChannelPermission } from '../shared/channelAccess';
 import { claimSlowmode } from '../shared/slowmode';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
-  deleteStoredFiles,
   getNormalizedFileExtension,
   storeFile
 } from '../shared/files';
 import { messageTextProblem } from '../shared/messageTargets';
+import { discardUploads, findUploads, saveMessage, storeUploads, type StoredUpload } from '../shared/posting';
 import { publishMessage } from '../shared/publish';
-import { getStorageRuntimeConfig } from '../shared/storageConfig';
 
 const handleBeginFileUpload = async (
   client: ClientConnection,
@@ -66,7 +55,8 @@ const handleBeginFileUpload = async (
       return;
     }
   } else {
-    const problem = channel.type === 'text' || channel.type === 'rss' ? await postingProblem(client.userId, channel, true) : 'Message channel not found';
+    // The files of a new post are uploaded before there is a thread for it.
+    const problem = channel.type === 'forum' ? await newThreadProblem(client.userId, channel, true) : await postingProblem(client.userId, channel, true);
     if (problem) {
       client.ws.send(JSON.stringify({ type: 'error', payload: { message: problem } }));
       return;
@@ -167,8 +157,6 @@ const handleUploadFileChunk = async (
   payload: { upload_id?: string; offset?: number; data_base64?: string }
 ) => appendUploadChunk(client, payload, 'file_upload_chunk_ack');
 
-const MAX_MESSAGE_ATTACHMENTS = 50;
-
 const handleCompleteFileUpload = async (
   client: ClientConnection,
   payload: { upload_id?: string; upload_ids?: string[]; content?: string; reply_to_message_id?: string | null }
@@ -180,39 +168,18 @@ const handleCompleteFileUpload = async (
     .map((id) => typeof id === 'string' ? id.trim() : '');
   const uploadId = uploadIds[0] || '';
   const sendError = (message: string) => client.ws.send(JSON.stringify({ type: 'error', payload: { message, upload_id: uploadId } }));
-  if (!uploadId || uploadIds.length > MAX_MESSAGE_ATTACHMENTS) return sendError('Upload ID is required');
-
-  const uploads = uploadIds.flatMap((id) => getPendingUpload(id) ?? []);
-  const [pendingUpload] = uploads;
-  if (!pendingUpload || uploads.length !== uploadIds.length || uploads.some((upload) => upload.userId !== client.userId
-    || upload.channelId !== pendingUpload.channelId || (uploads.length > 1 && upload.kind !== 'message_attachment'))) {
-    return sendError('Upload session not found');
-  }
-  if (uploads.some((upload) => upload.receivedBytes !== upload.expectedSize)) return sendError('Upload is incomplete');
+  const uploads = findUploads(client.userId, uploadIds);
+  if (typeof uploads === 'string') return sendError(uploads);
+  const pendingUpload = uploads[0]!;
 
   if (pendingUpload.kind === 'folder_file' && !(await canInChannel(client.userId, pendingUpload.channelId, 'manage_folder_files'))) {
     return sendError('Insufficient permissions to upload files');
   }
 
-  const stored: Awaited<ReturnType<typeof finalizePendingUpload>>[] = [];
+  const stored: StoredUpload[] = [];
   let recorded = false;
   try {
-    const storageRuntime = await getStorageRuntimeConfig();
-    for (const upload of uploads) {
-      stored.push(storageRuntime.storageType === 's3' && storageRuntime.s3Config
-        ? await finalizePendingUpload(upload.uploadId, {
-            storageType: 's3',
-            s3Config: storageRuntime.s3Config,
-            s3Prefix: storageRuntime.s3Config.prefix
-          })
-        : await finalizePendingUpload(upload.uploadId, {
-            storageType: 'data_dir',
-            localTargetPath: (() => {
-              ensureChannelFilesDir(upload.channelId);
-              return resolveSafeStoredFilePath(upload.channelId, upload.storageName);
-            })()
-          }));
-    }
+    await storeUploads(uploads, stored);
     const finalized = stored[0]!;
 
     if (pendingUpload.kind === 'folder_file') {
@@ -281,35 +248,12 @@ const handleCompleteFileUpload = async (
     const tooSoon = await claimSlowmode(client.userId, channelId);
     if (tooSoon) throw new Error(tooSoon);
 
-    const message = await createMessage(channelId, client.userId, content || '', replyToMessageId);
-    recorded = true;
-    for (const upload of stored) {
-      await createMessageAttachment({
-        messageId: message.id,
-        originalName: upload.originalName,
-        storageName: upload.storageName,
-        storageProvider: upload.storageProvider,
-        storageKey: upload.storageKey,
-        mimeType: upload.mimeType,
-        sizeBytes: upload.expectedSize
-      });
-    }
-
-    await markChannelReadUpToMessage({
-      userId: client.userId,
-      channelId,
-      messageId: message.id,
-      messageCreatedAt: message.created_at
-    });
-
-    await publishMessage(message);
+    await publishMessage(await saveMessage({
+      userId: client.userId, channelId, content, replyTo: replyToMessageId, files: stored, onCreated: () => { recorded = true; }
+    }));
     client.ws.send(JSON.stringify({ type: 'file_upload_completed', payload: { upload_id: uploadId } }));
   } catch (error) {
-    // Nothing refers to these files yet, so nobody could ever see or delete them.
-    if (!recorded) await deleteStoredFiles(stored.map((upload) => ({
-      channel_id: upload.channelId, storage_provider: upload.storageProvider, storage_key: upload.storageKey, storage_name: upload.storageName
-    })));
-    for (const upload of uploads) abortPendingUpload(upload.uploadId);
+    await discardUploads(uploads, recorded ? [] : stored);
     sendError(error instanceof Error ? error.message : 'Failed to finalize upload');
   }
 };

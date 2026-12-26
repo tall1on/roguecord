@@ -1,14 +1,18 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from 'vue'
 import { X } from 'lucide-vue-next'
-import type { Channel } from '../../stores/chat'
+import { useChatStore, type Channel } from '../../stores/chat'
 import { messagePanel } from '../../ui/messageTools'
 
-defineProps<{ channel: Channel }>()
+const props = defineProps<{ channel: Channel }>()
+const chatStore = useChatStore()
+/** The threads next to a thread are those of its channel. */
+const threadsChannel = computed(() => props.channel.parent_id ? chatStore.channels.find(({ id }) => id === props.channel.parent_id) : props.channel)
 
 const MessageSearch = defineAsyncComponent(() => import('./MessageSearch.vue'))
 const PinnedMessages = defineAsyncComponent(() => import('./PinnedMessages.vue'))
-const title = computed(() => messagePanel.value === 'pins' ? 'Pinned messages' : 'Search')
+const ThreadsPanel = defineAsyncComponent(() => import('../threads/ThreadsPanel.vue'))
+const title = computed(() => messagePanel.value === 'pins' ? 'Pinned messages' : messagePanel.value === 'threads' ? 'Threads' : 'Search')
 const close = () => { messagePanel.value = null }
 </script>
 
@@ -26,6 +30,7 @@ const close = () => { messagePanel.value = null }
       </button>
     </header>
     <PinnedMessages v-if="messagePanel === 'pins'" :key="channel.id" :channel="channel" />
+    <ThreadsPanel v-else-if="messagePanel === 'threads'" :channel="threadsChannel ?? channel" />
     <MessageSearch v-else />
   </section>
 </template>

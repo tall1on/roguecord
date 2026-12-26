@@ -30,6 +30,7 @@ export const useMessageTextStore = defineStore('messageText', () => {
         if (sign === '#') {
           const channel = channelsById.value.get(id!)
           if (channel) names.channels.set(id!, channel.name)
+          else chat.askForThread(id!)
         } else if (sign === '@&') {
           const role = rolesById.value.get(id!)
           if (role) names.roles.set(id!, { name: role.name, color: role.color })

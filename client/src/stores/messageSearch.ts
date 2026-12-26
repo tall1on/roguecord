@@ -61,9 +61,11 @@ export const useMessageSearchStore = defineStore('messageSearch', () => {
     const deleted = new Set<string>(message_ids ?? [message_id])
     change(results.value.filter((entry) => !deleted.has(entry.id)))
   })
-  onServerEvent('channel_deleted', ({ channel_id }) => {
-    change(results.value.filter((entry) => entry.channel_id !== channel_id))
-    if (filters.channelId === channel_id) filters.channelId = null
+  // The threads of a channel are gone with it, and are not known anymore either.
+  onServerEvent(['channel_deleted', 'thread_deleted'], () => {
+    const known = new Set(chat.channels.map(({ id }) => id))
+    change(results.value.filter((entry) => known.has(entry.channel_id)))
+    if (filters.channelId && !known.has(filters.channelId)) filters.channelId = null
   })
   onServerReset(reset)
 

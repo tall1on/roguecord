@@ -29,9 +29,13 @@ export const groupPermissions = (search = '', keys?: readonly ServerPermission[]
 
 const EVERYWHERE: ServerPermission[] = ['view_channel', 'manage_channels']
 const MESSAGES: ServerPermission[] = ['read_message_history', 'attach_files', 'embed_links', 'add_reactions', 'mention_everyone', 'manage_messages', 'bypass_slowmode']
+const THREADS: ServerPermission[] = ['create_threads', 'send_messages_in_threads', 'manage_threads']
 const VOICE = SERVER_PERMISSION_METADATA.filter(({ category, channel }) => category === 'voice' && channel).map(({ key }) => key)
 const BY_TYPE: Record<Channel['type'], ServerPermission[]> = {
-  text: [...EVERYWHERE, 'send_messages', 'create_polls', ...MESSAGES],
+  text: [...EVERYWHERE, 'send_messages', 'create_polls', ...MESSAGES, ...THREADS],
+  forum: [...EVERYWHERE, 'create_polls', ...MESSAGES, ...THREADS],
+  // Threads have those of their channel.
+  thread: [],
   rss: [...EVERYWHERE, 'send_rss_messages', ...MESSAGES],
   folder: [...EVERYWHERE, 'manage_folder_files'],
   voice: [...EVERYWHERE, ...VOICE],

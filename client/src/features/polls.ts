@@ -5,6 +5,7 @@ import { usePollsStore } from '../stores/polls'
 import { addMenuSection } from '../ui/menus'
 import { addMessageBlock } from '../ui/messageBlocks'
 import { openCreatePoll } from '../ui/pollDialogs'
+import { canHavePolls } from '../utils/channelRules'
 import { getPostingProblem } from '../utils/messageRights'
 
 const PollBlock = defineAsyncComponent(() => import('../components/polls/PollBlock.vue'))
@@ -18,7 +19,7 @@ export const startPolls = () => {
     id: 'poll',
     order: 200,
     // Servers without permissions per channel do not know polls either.
-    items: ({ channel }) => channel.type === 'text' && chat.hasChannelPermissions && chat.canInChannel(channel.id, 'create_polls') && !getPostingProblem(channel)
+    items: ({ channel }) => canHavePolls(channel.type) && chat.hasChannelPermissions && chat.canInChannel(channel.id, 'create_polls') && !getPostingProblem(channel)
       ? [{ id: 'poll', label: 'Create poll', icon: ChartBar, run: () => openCreatePoll(channel) }]
       : []
   })

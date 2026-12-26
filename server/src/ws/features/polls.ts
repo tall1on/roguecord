@@ -3,6 +3,7 @@ import { WebSocket } from 'ws';
 import { getAccess } from '../../access';
 import { createAttemptLimit } from '../../attemptLimit';
 import { recordAudit } from '../../audit';
+import { canHavePolls } from '../../channelRules';
 import { isUnicodeEmoji } from '../../emojiText';
 import { filterMessage } from '../../messages/filters';
 import { escapeMessageText } from '../../messageText';
@@ -79,7 +80,7 @@ const handleCreatePoll = async (client: ClientConnection, payload: any) => {
   const target = await requireMessageChannel(client, payload?.channel_id);
   if (!target) return;
   const { channel } = target;
-  if (channel.type !== 'text') return sendError(client, 'Polls are only possible in text channels');
+  if (!canHavePolls(channel.type)) return sendError(client, 'Polls are not possible in this channel');
   if (!(await requireChannelPermission(client, channel.id, 'create_polls', 'You cannot create polls in this channel', NOT_FOUND))) return;
   const problem = await postingProblem(userId, channel, false);
   if (problem) return sendError(client, problem);

@@ -12,6 +12,7 @@ import { startModeration } from './moderation'
 import { startPermissions } from './permissions'
 import { startPolls } from './polls'
 import { startNotifications } from './notifications'
+import { startThreads } from './threads'
 import { startVoice } from './voice'
 
 let started = false
@@ -38,4 +39,5 @@ export const startFeatures = () => {
   startExpressions()
   startAutomod()
   startCommunity()
+  startThreads()
 }

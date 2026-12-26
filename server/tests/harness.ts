@@ -77,7 +77,7 @@ export async function startServer() {
     const role = (await models.getServerRoles(serverId)).find(({ key }) => key === 'admin')!;
     await models.setUserServerRoles(serverId, userId, [role.id]);
   };
-  const channel = (type: 'text' | 'voice' | 'folder' | 'rss' | 'drive' = 'text', categoryId: string | null = null) =>
+  const channel = (type: 'text' | 'voice' | 'folder' | 'rss' | 'drive' | 'forum' = 'text', categoryId: string | null = null) =>
     models.createChannel(categoryId, `c-${crypto.randomUUID()}`, type);
   /** A call that needs no media worker. */
   const room = (id: string, type: 'voice' | 'drive' = 'voice') => {

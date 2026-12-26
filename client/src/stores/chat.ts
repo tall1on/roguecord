@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { useIdentityVault } from '../utils/identityVault';
 import { formatMoment } from '../utils/dateText';
+import { hasMessages } from '../utils/channelRules';
 import { rememberServer, unexpectedAddress } from '../utils/knownServers';
 import { removeLegacyStoredAvatar } from '../utils/avatarStorage';
 import {
@@ -31,6 +32,7 @@ import { useMessages } from './chat/messages';
 import { useLocalProfile } from './chat/profile';
 import { useRoles } from './chat/roles';
 import { useServerAdmin } from './chat/serverAdmin';
+import { useThreads } from './chat/threads';
 import { createHeartbeat, createIncoming, reconnectDelay } from './chat/socket';
 import { createSocketWait } from './chat/socketWait';
 import type {
@@ -68,7 +70,12 @@ export const useChatStore = defineStore('chat', () => {
   const connectionError = ref<string | null>(null);
   const moderationNotice = ref<ModerationNotice | null>(null);
   const categories = ref<Category[]>([]);
-  const channels = ref<Channel[]>([]);
+  const serverChannels = ref<Channel[]>([]);
+  /** With the threads that are known, which always come after the channels. */
+  const channels = computed<Channel[]>({
+    get: () => threadChannels.value.length ? [...serverChannels.value, ...threadChannels.value] : serverChannels.value,
+    set: (next) => { serverChannels.value = next.filter(({ type }) => type !== 'thread'); }
+  });
   let inboxOpen = false;
   const activeChannelId = ref<string | null>(null);
   const activeMainPanel = ref<ActiveMainPanel>({ type: 'text', channelId: null });
@@ -182,8 +189,26 @@ export const useChatStore = defineStore('chat', () => {
       updateInitialSyncPending();
     }
   });
+  const socketWait = createSocketWait({ ws, send, addMessageListener, removeMessageListener });
   const {
-    handlers: messageHandlers, clearChannelUnread, markActiveChannelReadFromMessages, applyUnreadStatesFromServer, pruneUnreadChannels,
+    handlers: threadHandlers, threadChannels, forgetThreadsOf, applyThreadList, resetThreads, ...threads
+  } = useThreads({
+    serverChannels,
+    canInServerChannel: roles.canInChannel,
+    request: socketWait.request,
+    onUnread: (id) => markChannelUnread(id),
+    onRead: (id) => clearChannelUnread(id),
+    onGone: (ids, parentId) => {
+      ids.forEach(forgetChannelMessages);
+      if (!activeMainPanel.value.channelId || !ids.includes(activeMainPanel.value.channelId)) return;
+      if (channels.value.some(({ id }) => id === parentId)) setActiveChannel(parentId);
+      else setFallbackActiveTextChannel(channels.value);
+    },
+    onChanged: (thread) => showThread(thread),
+    onDeleted: (threadId, parentId) => removeThread(threadId, parentId)
+  });
+  const {
+    handlers: messageHandlers, markChannelUnread, showThread, removeThread, clearChannelUnread, markActiveChannelReadFromMessages, applyUnreadStatesFromServer, pruneUnreadChannels,
     getMessages, showHistoryWhenAllowed, forgetChannelMessages, resetMessages, ...channelMessages
   } = useMessages({
     currentUser,
@@ -192,14 +217,15 @@ export const useChatStore = defineStore('chat', () => {
     activeMainPanel,
     lastError,
     isInboxOpen: () => inboxOpen,
-    canInChannel: roles.canInChannel,
+    isFollowed: (threadId) => threads.followedThreadIds.value.has(threadId),
+    hasThreads: () => threads.hasThreadSupport.value,
+    canInChannel: threads.canInChannel,
     send,
     normalizeMessageReactions,
     normalizeIncomingMessage,
     normalizeIncomingMessages,
     playNewMessageNotificationSound
   });
-  const socketWait = createSocketWait({ ws, send, addMessageListener, removeMessageListener });
   const { uploadFileOverWebSocket, completeUploads, ...uploads } = useUploads({ ...socketWait, isSocketOpen, send, sendRaw });
   const { handlers: folderHandlers, ...folders } = useFolders({ lastError, send, uploadFileOverWebSocket, completeUploads });
   const { handlers: adminHandlers, resetServerAdmin, ...serverAdmin } = useServerAdmin({
@@ -212,7 +238,7 @@ export const useChatStore = defineStore('chat', () => {
   });
 
   const handlers: MessageHandlers = {
-    ...roleHandlers, ...memberHandlers, ...messageHandlers, ...folderHandlers, ...adminHandlers, ...joinHandlers,
+    ...roleHandlers, ...memberHandlers, ...messageHandlers, ...folderHandlers, ...adminHandlers, ...joinHandlers, ...threadHandlers,
     channels_marked_read: ({ channel_ids }: { channel_ids: string[] }) => channel_ids.forEach(clearChannelUnread),
     channel_permissions: (payload) => {
       applyChannelPermissions(payload);
@@ -256,11 +282,20 @@ export const useChatStore = defineStore('chat', () => {
       return null;
     }
 
-    return availableChannels.find((channel: Channel) => channel.id === savedChannelId && (channel.type === 'text' || channel.type === 'rss')) || null;
+    return availableChannels.find((channel: Channel) => channel.id === savedChannelId && canStayOpen(channel)) || null;
   };
 
+  /** Whether it is still open after a reconnect or a restart. */
+  const canStayOpen = (channel: Channel) => hasMessages(channel.type) || channel.type === 'forum';
+
   const activateChannel = (channel: Channel | null) => {
-    if (channel && (channel.type === 'text' || channel.type === 'rss')) {
+    if (channel?.type === 'forum') {
+      activeChannelId.value = channel.id;
+      activeMainPanel.value = { type: 'forum', channelId: channel.id };
+      persistActiveChannelId(channel.id);
+      return;
+    }
+    if (channel && hasMessages(channel.type)) {
       activeChannelId.value = channel.id;
       activeMainPanel.value = { type: 'text', channelId: channel.id };
       persistActiveChannelId(channel.id);
@@ -471,6 +506,7 @@ export const useChatStore = defineStore('chat', () => {
     activeConnectionId.value = null;
     categories.value = [];
     channels.value = [];
+    resetThreads();
     uncategorizedCategoryDeleted.value = false;
     activeChannelId.value = null;
     activeMainPanel.value = { type: 'text', channelId: null };
@@ -602,24 +638,25 @@ export const useChatStore = defineStore('chat', () => {
         channels.value = sortChannels(payload.channels);
         uncategorizedCategoryDeleted.value = payload.uncategorized_category_deleted === true;
         applyChannelPermissions(payload.permissions);
+        applyThreadList(payload);
         applyUnreadStatesFromServer(payload.unreadStates as ChannelUnreadState[] | undefined);
-        pruneUnreadChannels(payload.channels || []);
+        pruneUnreadChannels(channels.value);
         hasReceivedInitialChannels.value = true;
         updateInitialSyncPending();
         
         if (!activeChannelId.value) {
-          const restoredChannel = getValidSavedActiveTextChannel(payload.channels || []);
+          const restoredChannel = getValidSavedActiveTextChannel(channels.value);
           if (restoredChannel) {
             activateChannel(restoredChannel);
           } else {
             setFallbackActiveTextChannel(payload.channels || []);
           }
         } else {
-          const activeChannel = (payload.channels || []).find((c: Channel) => c.id === activeChannelId.value);
-          if (activeChannel && (activeChannel.type === 'text' || activeChannel.type === 'rss')) {
+          const activeChannel = channels.value.find((c: Channel) => c.id === activeChannelId.value);
+          if (activeChannel && canStayOpen(activeChannel)) {
             // Re-fetch messages for active channel in case we missed any while disconnected
             persistActiveChannelId(activeChannel.id);
-            getMessages(activeChannelId.value);
+            if (hasMessages(activeChannel.type)) getMessages(activeChannelId.value);
           } else {
             setFallbackActiveTextChannel(payload.channels || []);
           }
@@ -672,10 +709,11 @@ export const useChatStore = defineStore('chat', () => {
 
         const deletedChannel = channels.value.find((c: Channel) => c.id === deletedChannelId);
         channels.value = channelsAfter(channels.value, type, payload)!;
+        forgetThreadsOf(deletedChannelId);
         forgetChannelMessages(deletedChannelId);
         delete folders.folderFiles.value[deletedChannelId];
 
-        if ((deletedChannel?.type === 'text' || deletedChannel?.type === 'rss') && activeChannelId.value === deletedChannelId) {
+        if (deletedChannel && canStayOpen(deletedChannel) && activeChannelId.value === deletedChannelId) {
           setFallbackActiveTextChannel(channels.value);
         } else if (deletedChannel?.type === 'folder' && activeMainPanel.value.type === 'folder' && activeMainPanel.value.channelId === deletedChannelId) {
           setFallbackActiveTextChannel(channels.value);
@@ -743,7 +781,8 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const getChannels = () => {
-    send('get_channels');
+    // Says that this app can show threads and forums. Older servers ignore it.
+    send('get_channels', { threads: true });
   };
 
   const requestModerationState = () => {
@@ -772,7 +811,7 @@ export const useChatStore = defineStore('chat', () => {
       return;
     }
 
-    activateChannel(channel && (channel.type === 'text' || channel.type === 'rss') ? channel : null);
+    activateChannel(channel && canStayOpen(channel) ? channel : null);
   };
 
   /** Whether the member has the messages of this channel in front of them. */
@@ -784,8 +823,9 @@ export const useChatStore = defineStore('chat', () => {
   };
 
   const activeServerChannels = computed(() => {
-    return (channels.value || []).filter((channel) => roles.isChannelShown(channel.id));
+    return serverChannels.value.filter((channel) => roles.isChannelShown(channel.id));
   });
+  const isChannelShown = (channelId: string) => roles.isChannelShown(threads.threads.value.get(channelId)?.parent_id ?? channelId);
 
   const activeServerCategories = computed(() => {
     return (categories.value || []).filter((category) => roles.isCategoryShown(category.id));
@@ -810,6 +850,8 @@ export const useChatStore = defineStore('chat', () => {
     ...connections,
     ...profile,
     ...roles,
+    ...threads,
+    isChannelShown,
     ...members,
     ...channelMessages,
     ...uploads,

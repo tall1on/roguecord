@@ -16,8 +16,9 @@ export const editLastMessage = () => {
 }
 
 /** What is open next to the messages. */
-export const messagePanel = ref<'search' | 'pins' | null>(null)
-export const toggleMessagePanel = (panel: 'search' | 'pins') => { messagePanel.value = messagePanel.value === panel ? null : panel }
+type MessagePanel = 'search' | 'pins' | 'threads'
+export const messagePanel = ref<MessagePanel | null>(null)
+export const toggleMessagePanel = (panel: MessagePanel) => { messagePanel.value = messagePanel.value === panel ? null : panel }
 
 /** Messages chosen to be deleted together, in the open channel. */
 export const messageSelection = shallowRef<{ channelId: string; ids: Set<string> } | null>(null)

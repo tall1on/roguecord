@@ -1,7 +1,8 @@
 import type { HandlerMap } from '../registry';
 import { getAccess } from '../../access';
 import { recordAudit } from '../../audit';
-import { getNextChannelPosition, renameCategory, updateChannel, type Channel, type ChannelChanges } from '../../models';
+import { hasMessages } from '../../channelRules';
+import { getNextChannelPosition, renameCategory, updateChannel, type ChannelChanges } from '../../models';
 import type { ClientConnection } from '../connectionManager';
 import { requireChannelPermission, sendError } from '../shared/channelAccess';
 import { MAX_SLOWMODE_SECONDS, slowmodeRemaining } from '../shared/slowmode';
@@ -54,8 +55,6 @@ function readSlowmode(value: unknown): number {
   return value;
 }
 
-const hasMessages = (channel: Channel) => channel.type === 'text' || channel.type === 'rss';
-
 /** Changes only the fields that are there. */
 const updateChannelDetails = async (client: ClientConnection, payload: Record<string, unknown>) => {
   const { userId } = client;
@@ -74,7 +73,8 @@ const updateChannelDetails = async (client: ClientConnection, payload: Record<st
     changes.feed_url = readFeedUrl(payload.feed_url);
   }
   if (payload.slowmode_seconds !== undefined) {
-    if (!hasMessages(channel)) throw new InputError('Only channels with messages have slowmode');
+    // In a forum it is about new posts, and about the messages in each post.
+    if (!hasMessages(channel.type) && channel.type !== 'forum') throw new InputError('Only channels with messages have slowmode');
     changes.slowmode_seconds = readSlowmode(payload.slowmode_seconds);
   }
   const categoryName = (categoryId: string | null) => access.categories.find((category) => category.id === categoryId)?.name ?? null;

@@ -1,6 +1,7 @@
 import type { HandlerMap } from '../registry';
 import { getAccess } from '../../access';
 import { recordAudit } from '../../audit';
+import { CREATABLE_CHANNEL_TYPES, hasMessages } from '../../channelRules';
 import { rooms } from '../../mediasoup';
 import {
   categoryHasChannels,
@@ -12,14 +13,15 @@ import {
   getChannelById,
   getChannels,
   getChannelUnreadStatesForUser,
+  getFollowedThreads,
   getNextChannelPosition,
   getServer,
   markChannelReadUpToMessage,
   reorderCategories,
   reorderChannels,
-  updateServerSettings,
-  type Channel
+  updateServerSettings
 } from '../../models';
+import { isFollowing } from '../../threadIndex';
 import { logVoiceCallEnded } from '../../voice/callTimer';
 import { clearVoiceChannelStats } from '../../voiceAnalytics';
 import { ClientConnection, connectionManager } from '../connectionManager';
@@ -29,12 +31,14 @@ import { abandonDriveRunsForChannel } from '../driveTracks';
 import { canInChannel, requireChannelPermission } from '../shared/channelAccess';
 import { deleteStoredFiles } from '../shared/files';
 import { requireServerPermission } from '../shared/permissionContext';
+import { unreadIds } from '../shared/threads';
 import { closeRouterSafely } from '../shared/voiceRooms';
-import { rememberView, sendVoiceParticipants, syncAccess } from './accessSync';
+import { listedChannels, rememberView, sendVoiceParticipants, syncAccess } from './accessSync';
 import { InputError, readFeedUrl, readName, withInputErrors } from './channelDetails';
 
-const handleGetChannels = async (client: ClientConnection) => {
+const handleGetChannels = async (client: ClientConnection, payload?: { threads?: unknown }) => {
   if (!client.userId) return;
+  client.threads = payload?.threads === true;
 
   // Create default category and channel if none exist
   let access = await getAccess();
@@ -49,9 +53,10 @@ const handleGetChannels = async (client: ClientConnection) => {
     }
   }
   const allUnreadStates = await getChannelUnreadStatesForUser(client.userId);
+  const threads = client.threads ? await getFollowedThreads(client.userId, unreadIds(allUnreadStates)) : null;
   access = await getAccess();
-  const channels = access.visibleChannels(client.userId);
-  const visible = new Set(channels.map(({ id }) => id));
+  const channels = listedChannels(client, access, client.userId);
+  const visible = new Set([...channels, ...threads?.filter(({ id }) => access.can(client.userId, id, 'view_channel')) ?? []].map(({ id }) => id));
 
   client.ws.send(JSON.stringify({
     type: 'channels_list',
@@ -60,6 +65,8 @@ const handleGetChannels = async (client: ClientConnection) => {
       channels,
       unreadStates: allUnreadStates.filter(({ channel_id }) => visible.has(channel_id)),
       permissions: rememberView(client, access, client.userId),
+      // Tells the app that there are threads here.
+      ...(threads ? { threads: threads.filter(({ id }) => visible.has(id)) } : {}),
       uncategorized_category_deleted: !channels.some((channel) => channel.category_id == null)
     }
   }));
@@ -82,9 +89,11 @@ const handleMarkChannelRead = async (
   }
 
   const channel = await getChannelById(channelId);
-  if (!channel || (channel.type !== 'text' && channel.type !== 'rss')) {
+  if (!channel || !hasMessages(channel.type)) {
     return;
   }
+  // Nothing is unread in a thread for those who do not follow it.
+  if (channel.type === 'thread' && !isFollowing(client.userId, channelId)) return;
 
   if (!(await canInChannel(client.userId, channelId, 'view_channel'))) return;
 
@@ -96,17 +105,15 @@ const handleMarkChannelRead = async (
   });
 };
 
-const CHANNEL_TYPES: Channel['type'][] = ['text', 'voice', 'rss', 'folder', 'drive'];
-
 const addChannel = async (
   client: ClientConnection,
-  payload: { category_id?: string | null, name?: string, type?: Channel['type'], feed_url?: string }
+  payload: { category_id?: string | null, name?: string, type?: string, feed_url?: string }
 ) => {
   const { userId } = client;
   if (!userId) return;
   const name = readName(payload?.name, 'Channel');
-  const type = payload.type!;
-  if (!CHANNEL_TYPES.includes(type)) throw new InputError('Invalid channel type');
+  const type = CREATABLE_CHANNEL_TYPES.find((entry) => entry === payload.type);
+  if (!type) throw new InputError('Invalid channel type');
   const feedUrl = type === 'rss' ? readFeedUrl(payload.feed_url) : null;
   const categoryId = payload.category_id ?? null;
 

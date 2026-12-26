@@ -64,7 +64,7 @@ const SENTENCES: Record<string, string> = {
 }
 
 const NOUNS: Record<string, string> = {
-  channel: 'channel', category: 'category', role: 'role', override: 'channel permissions', message: 'message', voice: 'voice', invite: 'invite',
+  channel: 'channel', category: 'category', role: 'role', override: 'channel permissions', message: 'message', thread: 'thread', voice: 'voice', invite: 'invite',
   emoji: 'emoji', sticker: 'sticker', sound: 'sound', key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint', event: 'event', poll: 'poll',
   automod: 'AutoMod', raid: 'raid protection', community: 'new members'
 }

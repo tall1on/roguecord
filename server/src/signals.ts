@@ -1,3 +1,5 @@
+import type { Thread } from './models/threads';
+
 /** Lets parts of the server react to a change without the part that makes it knowing about them. */
 export function signal<T>() {
   const listeners = new Set<(value: T) => void>();
@@ -11,3 +13,5 @@ export function signal<T>() {
 export const memberStateChanged = signal<string>();
 /** The name or icon of the server. */
 export const serverLookChanged = signal<void>();
+/** Members started or stopped to follow a thread. */
+export const threadFollowed = signal<{ thread: Thread; userIds: string[]; following: boolean }>();

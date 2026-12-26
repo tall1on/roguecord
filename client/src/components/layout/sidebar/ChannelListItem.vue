@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent } from 'vue'
-import { Camera, Car, Folder, Hash, Headphones, MicOff, MonitorUp, Rss, Settings, Volume2 } from 'lucide-vue-next'
+import { Camera, Headphones, MicOff, MonitorUp, Settings } from 'lucide-vue-next'
 import AppAvatar from '../../common/AppAvatar.vue'
 import { useChatStore, type User } from '../../../stores/chat'
 import { useDriveStore } from '../../../stores/drive'
@@ -8,11 +8,13 @@ import { useUnreadMentionsStore } from '../../../stores/unreadMentions'
 import { useWebRtcStore } from '../../../stores/webrtc'
 import { openChannelSettings } from '../../../ui/channelDialogs'
 import { openMenu } from '../../../ui/menus'
+import { getChannelIcon } from '../../../utils/channelTypes'
 import type { ChannelListViewChannel } from '../../../utils/channelListCore'
 import { getPresenceStatusColorClass } from '../../../utils/presence'
 import MentionBadge from '../../common/MentionBadge.vue'
 import { useMemberDrag } from '../../voice/memberDrag'
 import VoiceChannelBadge from '../../voice/VoiceChannelBadge.vue'
+import ThreadListItem from './ThreadListItem.vue'
 
 // Class, dragging and clicks are for the row, not for the people below it.
 defineOptions({ inheritAttrs: false })
@@ -24,7 +26,7 @@ const webrtcStore = useWebRtcStore()
 const driveStore = useDriveStore()
 const unreadMentions = useUnreadMentionsStore()
 
-const icon = computed(() => ({ text: Hash, rss: Rss, folder: Folder, drive: Car, voice: Volume2 })[props.channel.type])
+const icon = computed(() => getChannelIcon(props.channel.type))
 const canEdit = computed(() => chatStore.hasChannelPermissions && chatStore.canInChannel(props.channel.id, 'manage_channels'))
 const pressRow = (event: KeyboardEvent) => (event.currentTarget as HTMLElement).click()
 const isCall = computed(() => props.channel.type === 'voice' || props.channel.type === 'drive')
@@ -52,6 +54,8 @@ const isVoiceUserSpeaking = (userId: string) => webrtcStore.isUserSpeaking(userI
         <Settings class="h-3.5 w-3.5" />
       </button>
     </div>
+
+    <ThreadListItem v-for="thread in channel.threads" :key="thread.id" :thread="thread" />
 
     <div v-if="channel.showVoiceParticipants" class="pl-8 pr-2 pb-2 pt-1 space-y-1">
     <div

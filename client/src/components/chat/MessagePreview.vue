@@ -37,7 +37,7 @@ const open = (event: MouseEvent) => { if (!(event.target as Element).closest('a,
       <Paperclip class="h-3 w-3 shrink-0" /><span class="truncate">{{ files }}</span>
     </p>
     <div class="mt-1.5 flex items-center gap-1 text-xs">
-      <span v-if="channelName" class="min-w-0 truncate text-zinc-500">#{{ channelName }}</span>
+      <span v-if="channelName" class="min-w-0 truncate text-zinc-500">{{ channelName }}</span>
       <span class="ml-auto flex shrink-0 gap-1">
         <slot />
         <button type="button" class="rounded-md px-2 py-1 font-medium text-indigo-300 hover:bg-zinc-800 hover:text-white phone:px-3 phone:py-2.5" @click="emit('open')">Jump</button>

@@ -33,6 +33,7 @@ test('startup waits for schema before listening and never logs GPS payloads', as
     './ws/features/events': { startEvents: async () => {} },
     './ws/features/polls': { startPolls: async () => {} },
     './ws/features/voiceActivity': { startAfkCheck: () => {} },
+    './ws/features/threads': { startAutoArchive: () => {} },
     './ws/features/voiceChannels': { startTemporaryChannels: async () => {} },
     './admin': {},
     './rssPolling': {},

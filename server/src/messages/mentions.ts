@@ -2,7 +2,9 @@ import { getAccess } from '../access';
 import { findMentions, parseMessageText } from '../messageText';
 import { getMessageMentions, type MessageMentions, setMessageMentions } from '../models/mentions';
 import { dbAll } from '../models/store';
+import { followThread, reopenForFollowers } from '../models/threads';
 import { ALL_USERS_ROLE_KEY } from '../permissions';
+import { findThread } from '../threadIndex';
 import { connectionManager } from '../ws/connectionManager';
 
 type StoredMessage = { id: string; channel_id: string; user_id: string; content: string };
@@ -32,16 +34,23 @@ const resolveMentions = async (message: StoredMessage): Promise<{ mentions: Mess
 
   const named = new Set(users);
   const connected = new Set(everyone && !found.everyone ? connectionManager.getOnlineUserIds() : []);
+  // Everybody in a thread are those who follow it.
+  const thread = findThread(message.channel_id);
   const recipients = members.filter((id) => id !== message.user_id && (
-    named.has(id) || (everyone && (found.everyone || connected.has(id))) || (roles.length && access.rolesOf(id).some((role) => roles.includes(role.id)))
+    named.has(id) || (everyone && (found.everyone || connected.has(id)) && (!thread || thread.followers.has(id))) || (roles.length && access.rolesOf(id).some((role) => roles.includes(role.id)))
   ));
   return { mentions: { users, roles, everyone }, recipients };
 };
 
-/** For a new message: stores its mentions, so that they count as unread for whom it notifies. */
+/** For a new message: stores its mentions, so that they count as unread for whom it notifies. In a thread, they and the author follow it from now on. */
 export const announceMentions = async (message: StoredMessage): Promise<MessageMentions> => {
   const { mentions, recipients } = await resolveMentions(message);
   if (mentions.users.length || mentions.roles.length || mentions.everyone) await setMessageMentions(message, mentions, recipients, true);
+  // After that, because following marks everything before as read for those who were not notified.
+  if (findThread(message.channel_id)) {
+    await reopenForFollowers(message.channel_id);
+    await followThread(message.channel_id, [message.user_id, ...recipients]);
+  }
   return mentions;
 };
 

@@ -10,6 +10,7 @@ import { useMessageTextStore } from '../stores/messageText'
 import { addMenuSection, type MenuItem } from '../ui/menus'
 import { keepReadingPosition, resetMessageNavigation, returnToNewest, showNavigationNotice } from '../ui/messageNavigation'
 import { editedMessageId, messagePanel, resetMessageTools, startMessageSelection, stopMessageSelection } from '../ui/messageTools'
+import { hasMessages } from '../utils/channelRules'
 import { canAttachFiles, canDeleteMessage, canEditMessage, canManageMessages, canReactInChannel, getPostingProblem } from '../utils/messageRights'
 
 const QuickReactions = defineAsyncComponent(() => import('../components/chat/QuickReactions.vue'))
@@ -114,7 +115,7 @@ export const startMessages = () => {
   addMenuSection('channel', {
     id: 'cleanup',
     order: 800,
-    items: ({ channel }) => (channel.type === 'text' || channel.type === 'rss') && canManageMessages(channel.id)
+    items: ({ channel }) => hasMessages(channel.type) && canManageMessages(channel.id)
       ? [{ id: 'cleanup', label: 'Clean up messages', icon: Eraser, run: () => openDialog(CleanupMessagesDialog, { channel }) }]
       : []
   })

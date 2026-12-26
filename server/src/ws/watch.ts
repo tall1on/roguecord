@@ -1,10 +1,12 @@
 import { WebSocket } from 'ws';
 import { getAccess, type AccessSnapshot } from '../access';
+import { withThreadSettings } from '../channelRules';
 import { findMentions, parseMessageText, type TextNode } from '../messageText';
 import { getChannelUnreadStatesForUser, getNotificationSettings, getServer, getServerRoles, getUserById, type Message } from '../models';
 import { mentionsUser, nextUnmute, resolveNotifications, wantsNotification, type NotificationSetting } from '../notificationRules';
 import { plainTextOf, type MentionNames } from '../plainText';
-import { memberStateChanged, serverLookChanged } from '../signals';
+import { memberStateChanged, serverLookChanged, threadFollowed } from '../signals';
+import { findThread, isFollowing } from '../threadIndex';
 import { connectionManager, type ClientConnection } from './connectionManager';
 import { channelEvents } from './shared/channelAccess';
 import { broadcastPresenceUpdate } from './shared/members';
@@ -41,11 +43,21 @@ const send = (client: ClientConnection, data: string) => {
   if (client.ws.readyState === WebSocket.OPEN) client.ws.send(data);
 };
 
+/** What counts in a channel. A thread follows its channel where nothing else is set. */
+function settingsIn(settings: readonly NotificationSetting[], channelId: string, now: number) {
+  const thread = findThread(channelId);
+  return resolveNotifications(thread ? withThreadSettings(settings, channelId, thread.parent_id, now) : settings, channelId, now);
+}
+
+/** Threads count for those who follow them, if one of their apps can show them. */
+const isWatched = ({ userId, clients }: Watcher, channelId: string) =>
+  !findThread(channelId) || (isFollowing(userId, channelId) && [...clients].some((client) => client.threads));
+
 function announce(watcher: Watcher) {
   const now = Date.now();
   let mentions = 0;
   for (const count of watcher.mentions.values()) mentions += count;
-  const unread = [...watcher.unread].some((id) => !resolveNotifications(watcher.settings, id, now).muted);
+  const unread = [...watcher.unread].some((id) => !settingsIn(watcher.settings, id, now).muted);
   const data = JSON.stringify({ type: 'dm:watch_state', payload: { server: watcher.look, unread, mentions } });
   if (data === watcher.sent) return;
   watcher.sent = data;
@@ -63,7 +75,7 @@ async function refresh(watcher: Watcher) {
       watcher.stale = false;
       const { userId } = watcher;
       const access = await getAccess();
-      const states = (await getChannelUnreadStatesForUser(userId)).filter(({ channel_id }) => access.can(userId, channel_id, 'view_channel'));
+      const states = (await getChannelUnreadStatesForUser(userId)).filter(({ channel_id }) => access.can(userId, channel_id, 'view_channel') && isWatched(watcher, channel_id));
       const settings = await getNotificationSettings(userId);
       const user = await getUserById(userId);
       const server = await getServer();
@@ -110,6 +122,7 @@ export async function startWatching(client: ClientConnection, userId: string) {
   if (watcher) {
     watcher.clients.add(client);
     if (watcher.sent !== null) send(client, watcher.sent);
+    if (client.threads) refreshSoon(watcher);
   } else {
     watcher = {
       userId, clients: new Set([client]), unread: new Set(), mentions: new Map(), settings: [], doNotDisturb: false, look: {}, sent: null, loading: false, stale: false
@@ -167,7 +180,8 @@ async function notify(targets: { watcher: Watcher; mention: boolean }[], message
         mention
       }
     });
-    for (const client of watcher.clients) send(client, data);
+    const isThread = !!findThread(message.channel_id);
+    for (const client of watcher.clients) if (!isThread || client.threads) send(client, data);
   }
 }
 
@@ -176,7 +190,7 @@ function countMessage(message: NewMessage, access: AccessSnapshot) {
   const targets: { watcher: Watcher; mention: boolean }[] = [];
   for (const watcher of watchers.values()) {
     const { userId, settings } = watcher;
-    if (userId === message.user_id || !access.can(userId, message.channel_id, 'view_channel')) continue;
+    if (userId === message.user_id || !access.can(userId, message.channel_id, 'view_channel') || !isWatched(watcher, message.channel_id)) continue;
     if (watcher.loading) watcher.stale = true;
     if (watcher.sent === null) continue;
     const user = { id: userId, role_ids: access.rolesOf(userId).map(({ id }) => id) };
@@ -184,7 +198,7 @@ function countMessage(message: NewMessage, access: AccessSnapshot) {
     watcher.unread.add(message.channel_id);
     if (mention) watcher.mentions.set(message.channel_id, (watcher.mentions.get(message.channel_id) ?? 0) + 1);
     announce(watcher);
-    if (!watcher.doNotDisturb && wantsNotification(message, user, resolveNotifications(settings, message.channel_id, now))) targets.push({ watcher, mention });
+    if (!watcher.doNotDisturb && wantsNotification(message, user, settingsIn(settings, message.channel_id, now))) targets.push({ watcher, mention });
   }
   if (targets.length) notify(targets, message, access).catch((error) => console.error('Could not announce a message to other apps:', error));
 }
@@ -213,3 +227,4 @@ memberStateChanged.on((userId) => {
   if (watcher) refreshSoon(watcher);
 });
 serverLookChanged.on(refreshWatchers);
+threadFollowed.on(({ userIds, following }) => { if (!following) for (const id of userIds) memberStateChanged.emit(id); });

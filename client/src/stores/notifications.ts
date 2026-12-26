@@ -2,6 +2,7 @@ import { defineStore } from 'pinia'
 import { computed, ref, watch } from 'vue'
 import { notify } from '../ui/notices'
 import { notificationPrivacy, showDesktopNotification } from '../utils/desktopNotifications'
+import { withThreadSettings } from '../utils/channelRules'
 import {
   isMuted, nextUnmute, resolveNotifications, wantsNotification, type NotificationLevel, type NotificationSetting
 } from '../utils/notificationRules'
@@ -55,7 +56,12 @@ export const useNotificationsStore = defineStore('notifications', () => {
   })
 
   const get = (channelId: string | null) => settings.value.find((entry) => (entry.channel_id ?? null) === channelId)
-  const isChannelMuted = (channelId: string) => resolveNotifications(settings.value, channelId, now.value).muted
+  /** A thread is like its channel, apart from what is set for it alone. */
+  const resolve = (channelId: string) => {
+    const parentId = chat.threads.get(channelId)?.parent_id
+    return resolveNotifications(parentId ? withThreadSettings(settings.value, channelId, parentId, now.value) : settings.value, channelId, now.value)
+  }
+  const isChannelMuted = (channelId: string) => resolve(channelId).muted
   const isServerMuted = computed(() => isMuted(get(null), now.value))
   const mutedChannelIds = computed(() => new Set(chat.channels.filter(({ id }) => isChannelMuted(id)).map(({ id }) => id)))
   /** Without the muted ones. */
@@ -69,7 +75,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
     const author = message.user?.username || 'Somebody'
     const server = chat.server?.title || 'Roguecord'
     if (notificationPrivacy.value === 'nothing') return { title: 'New message', body: server }
-    const title = `${author} in #${channel?.name ?? 'channel'}`
+    const title = `${author} in ${channel?.type === 'thread' ? '' : '#'}${channel?.name ?? 'channel'}`
     if (notificationPrivacy.value === 'sender') return { title, body: server }
     const text = messageText.toPlain(message.content, { preview: true })
     return { title, body: text ? (text.length > MAX_TEXT ? `${text.slice(0, MAX_TEXT)}…` : text) : 'Sent an attachment' }
@@ -80,7 +86,7 @@ export const useNotificationsStore = defineStore('notifications', () => {
   /** For every new message of somebody else. */
   const notifyMessage = (message: Message) => {
     readClock()
-    if (doNotDisturb() || !wantsNotification(message, chat.currentUser, resolveNotifications(settings.value, message.channel_id, now.value))) return
+    if (doNotDisturb() || !wantsNotification(message, chat.currentUser, resolve(message.channel_id))) return
     const reading = chat.isReadingChannel(message.channel_id)
     if (!webrtc.isDeafened && (!reading || soundWhileReading.value)) playSound('message')
     if (reading) return

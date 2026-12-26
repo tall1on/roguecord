@@ -114,7 +114,7 @@ test('permissions keep what everybody could do, and later changes survive a rest
   await start();
   const everyone = () => client.server_roles.findFirstOrThrow({ where: { key: 'all_users' } });
   // Rights that came later have migrations of their own.
-  const later = ['create_polls'];
+  const later = ['create_polls', 'create_threads', 'send_messages_in_threads'];
   assert.deepEqual(JSON.parse((await everyone()).permissions).sort(), DEFAULT_MEMBER_PERMISSIONS.filter((key) => !later.includes(key)).sort());
   assert.deepEqual(JSON.parse((await client.server_roles.findUniqueOrThrow({ where: { id: mod.id } })).permissions),
     ['kick_members', 'ban_members', 'timeout_members', 'view_member_ips', 'manage_messages']);
