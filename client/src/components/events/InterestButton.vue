@@ -32,7 +32,7 @@ const toggle = async () => {
     class="flex items-center gap-2 rounded-lg px-3 py-2 text-sm font-medium transition-colors disabled:opacity-50 phone:min-h-11"
     :class="isInterested ? 'bg-indigo-600 text-white hover:bg-indigo-500' : 'bg-zinc-800 text-zinc-100 hover:bg-zinc-700'"
     :aria-pressed="isInterested"
-    :disabled="busy || !!chat.ownTimeout"
+    :disabled="busy || chat.isLimited"
     title="You are told when it starts"
     @click="toggle"
   >

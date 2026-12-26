@@ -29,6 +29,7 @@ const definitions = {
   manage_invites: { category: 'administration', label: 'Manage invites', description: 'See and revoke the invites of everybody.' },
   manage_expressions: { category: 'administration', label: 'Manage emoji, stickers and sounds', description: 'Upload them, and change or delete their own and those of lower members.' },
   view_audit_log: { category: 'administration', label: 'View audit log', description: 'See who changed what on this server.' },
+  manage_automod: { category: 'administration', label: 'Manage AutoMod', description: 'Edit the rules that check messages and names of everybody except admins and those who manage messages, and pause joining.' },
 
   kick_members: { category: 'moderation', label: 'Kick members', description: 'Kick lower members and optionally remove their message history.' },
   ban_members: { category: 'moderation', label: 'Ban members', description: 'Ban lower members, see the ban list, and lift bans.' },
@@ -267,7 +268,7 @@ export type ChannelPermissionInput = {
 
 /** Why a member has a permission in a channel or not: the last step that decided it. */
 export type PermissionReason =
-  | { granted: boolean; by: 'admin' | 'hidden' | 'timeout' }
+  | { granted: boolean; by: 'admin' | 'hidden' | 'timeout' | 'rules' }
   | { granted: boolean; by: 'roles'; roleIds: string[] }
   | { granted: boolean; by: 'override'; target_type: OverrideTarget; subject_type: OverrideSubject; subjectIds: string[] };
 

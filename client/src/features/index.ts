@@ -1,6 +1,8 @@
+import { startAutomod } from './automod'
 import { startChannels } from './channels'
 import { startExpressions } from './expressions'
 import { startEvents } from './events'
+import { startCommunity } from './community'
 import { startJoining } from './joining'
 import { startKeybinds } from './keybinds'
 import { startMembers } from './members'
@@ -34,4 +36,6 @@ export const startFeatures = () => {
   startJoining()
   startKeybinds()
   startExpressions()
+  startAutomod()
+  startCommunity()
 }

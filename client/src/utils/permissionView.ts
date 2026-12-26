@@ -101,5 +101,6 @@ export const describeReason = (reason: PermissionReason, names: ReasonNames): st
   }
   if (reason.by === 'roles') return reason.granted ? `Allowed by ${roles(reason.roleIds)}` : 'No role allows it'
   if (reason.by === 'timeout') return 'Not possible during a timeout'
+  if (reason.by === 'rules') return 'Not possible before accepting the rules of the server'
   return reason.by === 'admin' ? 'Admins can do everything' : 'Not possible, because the channel is hidden'
 }

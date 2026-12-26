@@ -25,7 +25,7 @@ export const getPermissionContext = async (userId: string, requestedServerId?: s
   if (!user) return null;
 
   const roles = await getUserServerRoles(serverId, user.id, user.role);
-  return { serverId, user, roles: (await getAccess()).timeoutOf(userId) ? limitRolesToTimeout(roles) : roles };
+  return { serverId, user, roles: (await getAccess()).isLimited(userId) ? limitRolesToTimeout(roles) : roles };
 };
 
 export const hasResolvedPermission = async (userId: string, permission: ServerPermission, serverId?: string | null) => {

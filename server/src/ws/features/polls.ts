@@ -143,7 +143,8 @@ const handleVote = async (client: ClientConnection, payload: any) => {
   const target = await requirePoll(client, payload);
   if (!target) return;
   const { access, channel, poll } = target;
-  if (access.timeoutOf(userId)) return sendError(client, 'You cannot vote while you are timed out');
+  const limited = access.limitProblem(userId);
+  if (limited) return sendError(client, limited);
   const answers: unknown = payload.answers;
   if (!Array.isArray(answers) || answers.length > poll.answers.length || new Set(answers).size !== answers.length
     || !answers.every((answer) => poll.answers.some(({ id }) => id === answer))) return sendError(client, 'Invalid vote');
@@ -224,7 +225,8 @@ const handleEndPoll = async (client: ClientConnection, payload: any) => {
   if (!target) return;
   const { access, channel, message, poll } = target;
   const isAuthor = message.user_id === userId;
-  if (access.timeoutOf(userId)) return sendError(client, 'You cannot end polls while you are timed out');
+  const limited = access.limitProblem(userId);
+  if (limited) return sendError(client, limited);
   if (!isAuthor) {
     if (!(await requireChannelPermission(client, channel.id, 'manage_messages', 'Only its author and moderators can end a poll', NOT_FOUND))) return;
     if (!(await moderatableAuthors(access, userId, [message.user_id])).size) return sendError(client, 'You can only end polls of members below your highest role');

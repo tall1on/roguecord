@@ -5,7 +5,8 @@ import type { getServer, getServerStorageSettings } from '../../models';
 type Server = Awaited<ReturnType<typeof getServer>>;
 type Storage = Awaited<ReturnType<typeof getServerStorageSettings>>;
 
-const changes = (before: Record<string, unknown>, after: Record<string, unknown>) => Object.fromEntries(Object.keys(after)
+/** What is different now, for the details of an entry. */
+export const changes = (before: Record<string, unknown>, after: Record<string, unknown>) => Object.fromEntries(Object.keys(after)
   .filter((key) => (before[key] ?? null) !== (after[key] ?? null))
   .map((key) => [key, { from: before[key] ?? null, to: after[key] ?? null }]));
 

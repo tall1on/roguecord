@@ -5,7 +5,8 @@ import { useWebRtcStore } from '../../../stores/webrtc'
 import { userSettingsSection } from '../../../ui/settings'
 import { userSettingsSections } from '../../settings/userSections'
 
-const section = computed(() => userSettingsSections.find((entry) => entry.id === userSettingsSection.value) ?? userSettingsSections[0]!)
+const sections = computed(() => userSettingsSections.filter((entry) => entry.shown?.() ?? true))
+const section = computed(() => sections.value.find((entry) => entry.id === userSettingsSection.value) ?? sections.value[0]!)
 const select = (id: string) => { userSettingsSection.value = id }
 const close = () => { userSettingsSection.value = null }
 
@@ -24,7 +25,7 @@ watch([sectionTabs, section], ([tabs]) => {
       <div class="contents phone:flex phone:shrink-0 phone:items-center phone:gap-1 phone:border-b phone:border-white/5 phone:bg-zinc-900 phone:pr-2">
         <aside ref="sectionTabs" class="w-64 bg-zinc-900 border-r border-white/5 p-3 phone:p-2 flex flex-col phone:flex-row gap-1 overflow-y-auto custom-scrollbar phone:w-auto phone:min-w-0 phone:flex-1 phone:border-r-0 phone:overflow-x-auto phone:[scrollbar-width:none]">
           <div class="phone:hidden px-3 py-2 text-xs font-bold text-zinc-400 uppercase tracking-widest mb-1">User Settings</div>
-          <template v-for="entry in userSettingsSections" :key="entry.id">
+          <template v-for="entry in sections" :key="entry.id">
             <div v-if="entry.divided" class="phone:hidden my-2 border-t border-white/5"></div>
             <button
               type="button"

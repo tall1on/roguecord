@@ -7,6 +7,7 @@ import { getResolvedUser } from '../shared/members';
 import { describePermissions, sendRolePreview } from '../shared/permissionView';
 import { voiceState } from '../shared/voiceState';
 import { refreshWatchers } from '../watch';
+import { syncAllCommunity } from './communitySync';
 import { syncAllModeration } from './moderationSync';
 import { enforceVoiceAccess } from './voice';
 
@@ -47,6 +48,7 @@ export async function sendVoiceParticipants(client: ClientConnection) {
 async function syncClients() {
   // First, so that clients know why they lose rights.
   await syncAllModeration();
+  await syncAllCommunity();
   const access = await getAccess();
   const missingCalls: ClientConnection[] = [];
   for (const client of connectionManager.getClients()) {

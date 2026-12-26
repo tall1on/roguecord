@@ -72,6 +72,12 @@ A role allows a set of rights. Rights marked with `channel: true` in `SERVER_PER
 
 Members in a timeout keep their rank, but `TIMEOUT_PERMISSIONS` is all they can still do; the snapshot applies it, so handlers need no check of their own. `access.ts` keeps this calculated for all members. Whatever changes roles, overrides, channels or categories calls `invalidateAccess()`; `syncAccess()` then sends each client what appeared, changed or disappeared for them.
 
+Members who still have to accept the rules of the server (`member_steps`) are limited in the same way. Ask `access.isLimited(userId)` for both, and `timeoutOf` or `mustAcceptRules` only to say why.
+
+### AutoMod
+
+`src/automod/` checks texts and knows nothing of the server: `text.ts` undoes tricks, `words.ts` finds all words of all rules in one pass, `engine.ts` puts the rules together. Every step has to stay linear, because members write the texts. `ws/shared/automod.ts` registers it with `addMessageFilter` and does what a rule asks for. So a new way to write messages is checked as soon as it calls `filterMessage`. Messages of bots and webhooks do not call it. Names that members choose go through `nameProblem`.
+
 ## 2. Database Schema (SQLite)
 
 The server uses SQLite for data storage. Below is the Entity-Relationship diagram and table definitions.

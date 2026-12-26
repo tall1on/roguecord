@@ -299,7 +299,8 @@ const handleSetInterest = async (client: ClientConnection, payload: any) => {
   const { access, event, userId } = target;
   const { interested } = payload;
   if (typeof interested !== 'boolean') return sendError(client, 'Invalid event');
-  if (access.timeoutOf(userId)) return sendError(client, 'You cannot do this while you are timed out');
+  const limited = access.limitProblem(userId);
+  if (limited) return sendError(client, limited);
   if (interested && event.status !== 'planned' && event.status !== 'running') return sendError(client, 'This event is over');
   if (!interests.start(userId)) return sendError(client, 'Too many changes. Wait a moment');
   const changed = await setEventInterest(event.id, userId, interested);

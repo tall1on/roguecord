@@ -30,7 +30,7 @@ export const requestIdOf = (payload: any): string | null =>
 
 /** The accounts of the server itself. */
 export const isBuiltInUser = (user: Pick<User, 'public_key' | 'role'>): boolean =>
-  user.role === 'system' || user.role === 'bot' || user.public_key === '__system__' || user.public_key === '__rss_bot__';
+  user.role === 'system' || user.role === 'bot' || user.public_key === '__system__' || user.public_key === '__rss_bot__' || user.public_key === '__automod__';
 
 /**
  * Finds somebody that a moderator wants to act on, and answers the client if they may not: only members below the own

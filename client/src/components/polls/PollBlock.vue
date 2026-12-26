@@ -24,9 +24,9 @@ const hasEnded = computed(() => poll.value.ended_at !== null)
 const hasVoted = computed(() => !!own.value?.answers.length)
 const rows = computed(() => readPollRows(poll.value, own.value))
 const canSeeResults = computed(() => rows.value[0]?.votes !== null)
-const mayVote = computed(() => !hasEnded.value && !chat.ownTimeout && chat.canInChannel(props.message.channel_id, 'read_message_history'))
+const mayVote = computed(() => !hasEnded.value && !chat.isLimited && chat.canInChannel(props.message.channel_id, 'read_message_history'))
 /** Those who may delete it may also end it. */
-const mayEnd = computed(() => !hasEnded.value && !chat.ownTimeout && canDeleteMessage(props.message))
+const mayEnd = computed(() => !hasEnded.value && !chat.isLimited && canDeleteMessage(props.message))
 
 const chosen = ref<number[]>([])
 /** Voting, or looking at the results. By default whoever has not voted yet votes. */

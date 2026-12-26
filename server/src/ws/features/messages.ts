@@ -28,6 +28,7 @@ import { ensureChannelFilesDir, resolveSafeStoredFilePath } from '../../storage/
 import { buildS3StorageKey, uploadFileToS3 } from '../../storage/s3Storage';
 import type { ClientConnection } from '../connectionManager';
 import { broadcastToChannel, postingProblem, requireChannelPermission, sendError } from '../shared/channelAccess';
+import { replyError } from '../shared/reply';
 import { claimSlowmode } from '../shared/slowmode';
 import {
   BLOCKED_FOLDER_UPLOAD_EXTENSIONS,
@@ -120,12 +121,12 @@ const handleSendMessage = async (client: ClientConnection, payload: { channel_id
     return;
   }
 
-  const replyError = await replyProblem(client.userId, channel_id, replyToMessageId);
-  if (replyError) return sendError(client, replyError);
+  const wrongReply = await replyProblem(client.userId, channel_id, replyToMessageId);
+  if (wrongReply) return sendError(client, wrongReply);
 
   const fileNames = attachments.map((attachment) => sanitizeFileName(typeof attachment?.file_name === 'string' ? attachment.file_name : 'attachment'));
   const refusal = await filterMessage({ userId: client.userId, channelId: channel_id, content, fileNames, isEdit: false });
-  if (refusal) return sendError(client, refusal);
+  if (refusal) return replyError(client, refusal, { refused: { channel_id, content, reply_to_message_id: replyToMessageId } });
 
   const tooSoon = await claimSlowmode(client.userId, channel_id);
   if (tooSoon) {

@@ -59,12 +59,31 @@ export class AccessSnapshot {
     return timeout && !rolesIncludeAdmin(this.rolesOf(userId)) ? timeout : null;
   }
 
+  /** Members who still have to accept the rules of the server. */
+  newcomers: ReadonlySet<string> = new Set();
+
+  /** Until they do, they can only read, like in a timeout. Never admins. */
+  mustAcceptRules(userId: string): boolean {
+    return this.newcomers.has(userId) && !rolesIncludeAdmin(this.rolesOf(userId));
+  }
+
+  /** Whether a member keeps their roles but not their rights. */
+  isLimited(userId: string): boolean {
+    return this.timeoutOf(userId) !== null || this.mustAcceptRules(userId);
+  }
+
+  /** Why a limited member cannot do something that needs no right, or null. */
+  limitProblem(userId: string): string | null {
+    if (this.timeoutOf(userId)) return 'You are timed out';
+    return this.mustAcceptRules(userId) ? 'Accept the rules of this server first' : null;
+  }
+
   /** Permissions on the whole server, without any overrides. */
   serverPermissions(userId: string): ReadonlySet<ServerPermission> {
     let granted = this.byMember.get(userId);
     if (!granted) {
       granted = new Set(resolveUserPermissions(this.rolesOf(userId)));
-      if (this.timeoutOf(userId)) granted = limitToTimeout(granted);
+      if (this.isLimited(userId)) granted = limitToTimeout(granted);
       this.byMember.set(userId, granted);
     }
     return granted;
@@ -89,16 +108,17 @@ export class AccessSnapshot {
   embedsLinksOf(author: { id: string; role?: string | null }, channelId: string): boolean {
     if (author.role === 'system' || author.role === 'bot') return true;
     const channel = this.channelsById.get(channelId);
-    return !!channel && (this.timeoutOf(author.id) ? this.withoutTimeout(author.id, channel) : this.resolve(author.id, channel)).has('embed_links');
+    return !!channel && (this.isLimited(author.id) ? this.withoutTimeout(author.id, channel) : this.resolve(author.id, channel)).has('embed_links');
   }
 
   explain(userId: string, channelId: string): Map<ServerPermission, PermissionReason> | null {
     const channel = this.channelsById.get(channelId);
     if (!channel) return null;
     const reasons = explainChannelPermissions({ userId, roles: this.rolesOf(userId), channel, overrides: this.overrides });
-    if (this.timeoutOf(userId)) {
+    if (this.isLimited(userId)) {
+      const by = this.timeoutOf(userId) ? 'timeout' : 'rules';
       for (const [permission, { granted }] of reasons) {
-        if (granted && !TIMEOUT_PERMISSIONS.includes(permission)) reasons.set(permission, { granted: false, by: 'timeout' });
+        if (granted && !TIMEOUT_PERMISSIONS.includes(permission)) reasons.set(permission, { granted: false, by });
       }
     }
     return reasons;
@@ -119,7 +139,7 @@ export class AccessSnapshot {
     let granted = this.byChannel.get(key);
     if (!granted) {
       granted = this.withoutTimeout(userId, channel);
-      if (this.timeoutOf(userId)) granted = limitToTimeout(granted);
+      if (this.isLimited(userId)) granted = limitToTimeout(granted);
       this.byChannel.set(key, granted);
     }
     return granted;
@@ -171,6 +191,9 @@ async function load(): Promise<AccessSnapshot> {
     new Map(timeouts.map((timeout) => [timeout.user_id, timeout])));
 }
 
+const loadNewcomers = async (): Promise<ReadonlySet<string>> =>
+  new Set((await db.all<{ user_id: string }>("SELECT user_id FROM member_steps WHERE step = 'rules'")).map(({ user_id }) => user_id));
+
 let version = 0;
 let current: AccessSnapshot | null = null;
 let loading: Promise<AccessSnapshot> | null = null;
@@ -186,6 +209,7 @@ export function getAccess(): Promise<AccessSnapshot> {
       for (;;) {
         const started = version;
         const snapshot = await load();
+        snapshot.newcomers = await loadNewcomers();
         // Something changed while loading, so parts of this can be old.
         if (started === version) return current = snapshot;
       }
@@ -196,7 +220,7 @@ export function getAccess(): Promise<AccessSnapshot> {
   return loading;
 }
 
-/** Call after every write to roles, their members, channels, categories, overrides or timeouts. */
+/** Call after every write to roles, their members, channels, categories, overrides, timeouts or `member_steps`. */
 export function invalidateAccess(): void {
   version++;
   current = null;

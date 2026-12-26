@@ -44,6 +44,17 @@ const SENTENCES: Record<string, string> = {
   'server.update': 'changed the server settings',
   'server.storage': 'changed the storage settings',
   'server.join_settings': 'changed who can join',
+  'automod.create': 'created the AutoMod rule {target}',
+  'automod.update': 'changed the AutoMod rule {target}',
+  'automod.delete': 'deleted the AutoMod rule {target}',
+  'raid.update': 'changed the raid protection',
+  'raid.alert': 'noticed many new members',
+  'raid.pause': 'paused joining',
+  'raid.resume': 'allowed joining again',
+  'community.rules': 'changed the rules for new members',
+  'community.ask_again': 'asked everybody to accept the rules again',
+  'community.questions': 'changed the questions for new members',
+  'community.welcome': 'changed the welcome of new members',
   'invite.create': 'created an invite',
   'invite.revoke': 'revoked an invite',
   'invite.use': 'joined with an invite',
@@ -54,7 +65,8 @@ const SENTENCES: Record<string, string> = {
 
 const NOUNS: Record<string, string> = {
   channel: 'channel', category: 'category', role: 'role', override: 'channel permissions', message: 'message', voice: 'voice', invite: 'invite',
-  emoji: 'emoji', sticker: 'sticker', sound: 'sound', key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint', event: 'event', poll: 'poll'
+  emoji: 'emoji', sticker: 'sticker', sound: 'sound', key: 'privilege key', member: 'member', server: 'server', complaint: 'complaint', event: 'event', poll: 'poll',
+  automod: 'AutoMod', raid: 'raid protection', community: 'new members'
 }
 const VERBS: Record<string, string> = { create: 'created', update: 'changed', delete: 'deleted', reorder: 'reordered', use: 'used' }
 

@@ -80,7 +80,7 @@ export const useEventsStore = defineStore('events', () => {
   const upcoming = computed(() => [...events.values()].filter(isOpenEvent).sort(byTime))
   const past = computed(() => [...events.values()].filter((event) => !isOpenEvent(event)).sort(byLatest))
   const canManage = computed(() => chat.currentUserHasPermission('manage_events'))
-  const canCreate = computed(() => available.value && !chat.ownTimeout && (canManage.value || chat.currentUserHasPermission('create_events')))
+  const canCreate = computed(() => available.value && !chat.isLimited && (canManage.value || chat.currentUserHasPermission('create_events')))
 
   /** The server decides, and also looks at the roles. This only hides what would be refused. */
   const canChange = (event: ServerEvent) => {

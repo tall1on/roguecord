@@ -99,7 +99,9 @@ export const handleDriveTracks = async (client: ClientConnection, type: string, 
 
     await databaseReady();
     // Tracks and their names are for everybody, like messages.
-    if (writeTypes.has(type) && (await getAccess()).timeoutOf(userId!)) throw new DriveTrackError('You are timed out.');
+    const access = writeTypes.has(type) ? await getAccess() : null;
+    if (access?.timeoutOf(userId!)) throw new DriveTrackError('You are timed out.');
+    if (access?.isLimited(userId!)) throw new DriveTrackError('Accept the rules of this server first.');
     if (!active()) return;
 
     if (type === 'drive_tracks_list') {

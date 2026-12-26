@@ -3,8 +3,12 @@ import { connectionManager, type ClientConnection } from './connectionManager';
 import { driveParticipants } from './drive';
 import { auditLogHandlers } from './features/auditLog';
 import { authHandlers } from './features/auth';
+import { automodHandlers } from './features/automod';
 import { channelDetailHandlers } from './features/channelDetails';
 import { channelHandlers } from './features/channels';
+import { communityHandlers } from './features/community';
+import { communitySettingsHandlers } from './features/communitySettings';
+import { communitySyncHandlers } from './features/communitySync';
 import { complaintHandlers } from './features/complaints';
 import { driveHandlers } from './features/drive';
 import { driveRecordingHandlers } from './features/driveRecordings';
@@ -50,7 +54,11 @@ const registry = createRegistry(
   { ping: client => client.ws.send(JSON.stringify({ type: 'pong', payload: {} })) },
   auditLogHandlers,
   authHandlers,
+  automodHandlers,
   channelHandlers,
+  communityHandlers,
+  communitySettingsHandlers,
+  communitySyncHandlers,
   complaintHandlers,
   channelDetailHandlers,
   driveHandlers,
